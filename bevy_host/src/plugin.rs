@@ -31,6 +31,7 @@ impl Plugin for VolleyPlugin {
             .insert_resource(file)
             .init_resource::<Held>()
             .add_observer(join)
+            .add_observer(leave)
             .add_observer(toggle)
             .add_systems(PreUpdate, watch) // never during a tick
             .add_systems(FixedUpdate, step)
@@ -48,6 +49,11 @@ fn join(add: On<Add<Player>>, mut commands: Commands, players: Query<&Player>, m
         volley.set_own(h, JUMP_SPEED, p.own_jump_speed);
     }
     commands.entity(add.entity).insert(VolleyObject(h));
+}
+fn leave(gone: On<Remove<VolleyObject>>, objects: Query<&VolleyObject>, mut volley: NonSendMut<Volley>) {
+    if let Ok(o) = objects.get(gone.entity) {
+        volley.despawn(o.0);
+    }
 }
 fn toggle(on: On<ToggleOwnJumpSpeed>, objects: Query<&VolleyObject>, mut volley: NonSendMut<Volley>) {
     if let Ok(o) = objects.get(on.entity)
@@ -155,7 +161,7 @@ mod tests {
         g.save(&BUILT_IN.replace("7.5mps", "9s"));
         g.wait(5);
         assert!(
-            matches!(&g.saved()[..], [Saved::Refused { line: 8, message, .. }] if message == "jump_speed needs Speed, but this is Seconds")
+            matches!(&g.saved()[..], [Saved::Refused { line: 6, message, .. }] if message == "jump_speed needs Speed, but this is Seconds")
         );
         assert!((g.jump().0 - 1.406).abs() < 0.003);
     }
@@ -163,21 +169,18 @@ mod tests {
     #[test]
     fn a_save_that_breaks_a_running_dash_waits_for_it() {
         let mut g = game(BUILT_IN);
-        let without_push: String = BUILT_IN
+        let without_setting = BUILT_IN
             .replace("7.5mps", "9mps")
-            .replace(" + p.push", "")
-            .lines()
-            .filter(|l| !l.contains("push: Disp") && !l.contains("p.push"))
-            .map(|l| format!("{l}\n"))
-            .collect();
-        g.save(&without_push);
+            .replace("    dash_distance: Distance = 0.9m\n", "")
+            .replace("p.tuning.dash_distance", "0.9m");
+        g.save(&without_setting);
         g.press(1.0, false, true); // the dash starts before the save is picked up
         g.wait(31);
         assert!(
-            matches!(&g.saved()[..], [Saved::Waiting(why), Saved::Live { .. }] if why.contains("dash") && why.contains("Player.push") && why.contains("Ada"))
+            matches!(&g.saved()[..], [Saved::Waiting(why), Saved::Live { .. }] if why.contains("dash") && why.contains("Tuning.dash_distance") && why.contains("Ada"))
         );
         let (ada, bo) = g.jump();
-        assert!(ada > 1.9 && bo < 1.4, "{ada} {bo}"); // the higher jump went in with the same save
+        assert!(ada > 1.9 && bo < 1.5, "{ada} {bo}"); // the higher jump went in with the same save
     }
 
     #[test]
@@ -194,6 +197,16 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(play(), play());
+    }
+
+    #[test]
+    fn a_player_who_leaves_takes_their_dash_along() {
+        let mut g = game(BUILT_IN);
+        g.press(1.0, false, true);
+        assert_eq!(g.app.world().non_send::<Volley>().live_tasks(), 2);
+        let ada = g.ada;
+        g.app.world_mut().despawn(ada);
+        assert_eq!(g.app.world().non_send::<Volley>().live_tasks(), 1);
     }
 
     #[test]

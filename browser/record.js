@@ -1,5 +1,5 @@
 // Writes a script for the C host and the answers the browser version gives, bit for bit.
-const V=require('./volley.js'),fs=require('fs'),src=fs.readFileSync(__dirname+'/../game/player.vol','utf8'),lab=require('./checks.js')(V,src);
+const V=require('./volley.js'),fs=require('fs'),src=fs.readFileSync(__dirname+'/player.vol','utf8'),lab=require('./checks.js')(V,src);
 const S=[],A=[],b=new Float32Array(1),u=new Uint32Array(b.buffer),bits=x=>{if(x!==x)return'7fc00000';b[0]=x;return u[0].toString(16).padStart(8,'0')},cut=s=>{let t=Buffer.from(s);if(t.length<256)return s;let n=255;while((t[n]&0xc0)===0x80)n--;return t.subarray(0,n).toString()};
 let w,P,seed=5;const R=m=>(seed=seed*48271%2147483647)%m;
 const text=(c,s,pre='')=>S.push(`${c} ${pre}${Buffer.byteLength(s)}\n${s}`);

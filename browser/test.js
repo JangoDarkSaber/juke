@@ -1,4 +1,4 @@
-const V=require('./volley.js'),src=require('fs').readFileSync(__dirname+'/../game/player.vol','utf8'),c=require('./checks.js')(V,src);
+const V=require('./volley.js'),src=require('fs').readFileSync(__dirname+'/player.vol','utf8'),c=require('./checks.js')(V,src);
 const r=c.run();for(const x of r)console.log(x.ok?'ok  ':'FAIL',x.name,'->',x.detail);
 console.log(r.filter(x=>x.ok).length+'/'+r.length);
 for(const hz of[30,60,120,240]){const w=new V.World(src,{hz}),a=w.spawn('Player','A');let t=0;for(let i=0;i<hz*1.5;i++){w.tick({jump:i==2});t=Math.max(t,w.lookup(w.lookup(a).f.body).pos[1])}console.log(hz+' Hz jump apex',t.toFixed(3))}

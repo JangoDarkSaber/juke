@@ -5,9 +5,10 @@ The jump lab exists three times: with its gameplay in Volley, in plain Rust and 
 **The short version**
 
 - **Lua matches Volley on live editing.** Both took in all six trial solutions while the game ran, and 10,000 generated edits each without a silent fault. Rust with hot patching took in two of the six.
-- **Lua needs about a quarter of the code underneath:** 807 lines of library and connecting code, against 3,127 for Volley. Lua itself comes on top, but other people maintain it.
+- **Lua needs about a quarter of the code underneath:** 807 lines of library and connecting code, against 3,427 for Volley. Lua itself comes on top, but other people maintain it.
 - **Volley notices mistakes earlier.** Of ten easy mistakes it refused nine when saving. Lua refused one, found five only when that code ran, and never noticed four. A free type checker brings that to four in the editor, two when run and four never.
-- Lua and Volley are about equally fast, and both are far slower than Rust.
+- With the same kind of library, Volley's gameplay is about as short as Lua's: 42 lines and 33. Without one it was 62.
+- Volley is now about twice as fast as Lua with many characters. Both are far slower than Rust.
 
 So the case for Volley over Lua is no longer live editing. It is **catching mistakes before they reach the game**, and whatever people turn out to prefer.
 
@@ -17,9 +18,11 @@ Measured on 24 December 2026 on a two-core Linux machine with no graphics card, 
 
 `rust_host/tests/parity.rs` plays all three with the same controls. Over 30,000 random ticks at four tick rates, positions stayed within 0.02 mm. The tests also cover jump height, dash distance, late jumps, live settings, broken saves, and removing a player in mid-dash.
 
+Volley's library is held to more than that. The longer player from before it existed is kept in `browser/player.vol`, and both must put every player in exactly the same place, to the last bit.
+
 There is one known difference. When a jump lasts an exact number of ticks, rounding decides which tick it lands on, and Lua can land one tick later than the other two.
 
-Writing the tests also found a fault in the first two versions. Rounding could cost a player the last tick of the late-jump allowance: at 30 and 240 ticks a second in Volley, and at 60 and 240 in Rust. Both now have a one-line correction. The two copies of the gameplay in Draft 2.1 do not have it yet. The Lua library counts whole ticks, so it never had the fault.
+Writing the tests also found a fault in the first two versions. Rounding could cost a player the last tick of the late-jump allowance: at 30 and 240 ticks a second in Volley, and at 60 and 240 in Rust. Both now have a one-line correction. The two copies of the gameplay in Draft 2.1 do not have it yet. Both libraries count whole ticks, so gameplay code no longer has to think about it.
 
 ## Size and what is underneath
 
@@ -27,17 +30,21 @@ Lines of code, without blank lines, comments or tests.
 
 | | Volley | Rust | Lua |
 | --- | --- | --- | --- |
-| Gameplay and its numbers | 62 | 193 | 33 |
-| Gameplay library | 0 | 0 | 534 |
-| Connecting it to Bevy | 358 | 23 | 273 |
-| Compiler and runtime we maintain | 2,769 | 0 | 0 |
+| Gameplay and its numbers | 42 | 193 | 33 |
+| Gameplay library | In the runtime, 287 | 0 | 534 |
+| Connecting it to Bevy | 371 | 23 | 273 |
+| Compiler and runtime we maintain | 3,056, with the library | 0 | 0 |
 | Maintained by others | Nothing | Bevy only | Lua (29,000 lines of C) and mlua (31,000 of Rust) |
 
-Lua's gameplay is the shortest because clocks, falling and dashing are in its library. Volley could have the same library, and then its gameplay would be about as short. That is what the simpler design proposes, so **do not read 62 against 33 as a fact about the languages.**
+**Most of the difference in length came from the library, not the language.** Clocks, boosts, falling and sliding took Volley from 62 lines to 42 without any new syntax. The nine lines that are left between Volley and Lua are mostly types, checks that a player is still there, and the check that a dash could start.
+
+The solutions to the six trial tasks are now nearly the same size in Volley and Lua, from 1 to 9 new lines each. In Rust they take 1 to 27.
+
+Volley's library is smaller because reloading, tasks and removing objects were in its runtime already. Part of its 287 lines is the checking that Lua does not do.
 
 Of the 534 lines in the Lua library, 192 take in edited files, 114 are what the host calls, 70 run functions that take time, 55 define kinds of object, and the rest are clocks, vectors and movement. The editor also gets 108 lines that describe the library to it. Those never run.
 
-**The library is new code with its own faults.** Writing its tests found five, all fixed. In one, a single character with a broken speed stopped the whole game. In another, the guard against endless loops mistook a save with thousands of characters for an endless loop. Volley's runtime went through the same stage, with more code to go wrong.
+**The Lua library is new code with its own faults.** Writing its tests found five, all fixed. In one, a single character with a broken speed stopped the whole game. In another, the guard against endless loops mistook a save with thousands of characters for an endless loop. Volley's runtime went through the same stage, with more code to go wrong.
 
 ## Live editing
 
@@ -108,20 +115,22 @@ Microseconds per tick with nothing drawn, average and 99th percentile. At 60 fra
 
 | Players | Bevy alone | Rust | Volley | Lua |
 | --- | --- | --- | --- | --- |
-| 2 | 160 / 236 | 265 / 381 | 170 / 241 | 175 / 252 |
-| 100 | 160 / 235 | 270 / 386 | 375 / 470 | 373 / 1,008 |
-| 1,000 | 158 / 229 | 291 / 426 | 2,215 / 3,137 | 2,397 / 9,247 |
-| 10,000 | 169 / 240 | 462 / 1,782 | 21,416 / 31,229 | 24,469 / 117,526 |
+| 2 | 164 / 235 | 272 / 382 | 174 / 243 | 183 / 261 |
+| 100 | 166 / 234 | 275 / 386 | 283 / 389 | 376 / 962 |
+| 1,000 | 166 / 239 | 301 / 415 | 1,280 / 2,341 | 2,451 / 9,925 |
+| 10,000 | 177 / 245 | 486 / 2,033 | 11,869 / 22,793 | 23,725 / 113,953 |
 
 Five minutes with 300 players:
 
 | | Average | Slowest 1 in 1,000 | Slowest |
 | --- | --- | --- | --- |
-| Rust | 279 | 475 | 1,873 |
-| Volley | 773 | 1,336 | 3,850 |
-| Lua | 769 | 2,908 | 4,005 |
+| Rust | 270 | 495 | 5,187 |
+| Volley | 499 | 1,045 | 2,378 |
+| Lua | 770 | 3,114 | 3,551 |
 
 Both languages stay inside the proposed budget of 4 ms in 99.9% of ticks and 8 ms at worst. Lua is less even. Its slowest ticks are the ones where every player starts a dash at once, because starting a function that waits costs more there.
+
+Before it had a library, Volley was about as fast as Lua. The library does in Rust what the player used to do step by step in Volley. The slowest tick of all is one measurement in 18,000 and changes from run to run, as Rust's shows.
 
 Neither has had much speed work. LuaJIT and Luau are faster kinds of Lua, and have not been tried. `cargo bench-both` repeats these tests.
 
@@ -143,4 +152,4 @@ The first development build of Bevy takes 9 to 12 minutes for every version. A b
 - **Claude wrote all three versions**, both libraries and the tests. Someone who works in Bevy or Lua every day might do better, and should try. An experienced Lua developer should review `game/player.lua` and `lua_host/src/gameplay.lua` before anyone is tested on them.
 - The lab is tiny. Large projects patch more slowly in Rust, and nobody knows how either library behaves there.
 - Ten mistakes are a sample chosen by the author, not a measure of how often people make each one.
-- Nobody else has used Volley or this Lua library. None of this shows that people prefer either.
+- Nobody else has used Volley or either library. None of this shows that people prefer either.

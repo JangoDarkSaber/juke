@@ -86,6 +86,8 @@ unsafe extern "C" {
         host_id: u64,
         out: *mut Handle,
     ) -> Status;
+    fn volley_despawn(world: *mut RawWorld, object: Handle) -> Status;
+    fn volley_live_tasks(world: *const RawWorld) -> u32;
     fn volley_tick(world: *mut RawWorld, inputs: *const Input, count: usize) -> Status;
     fn volley_moves(world: *mut RawWorld, out: *mut *const Move, count: *mut usize) -> Status;
     fn volley_reload(world: *mut RawWorld, source: *const c_char, length: usize, why: *mut RawDiagnostic) -> Status;
@@ -168,6 +170,13 @@ impl Volley {
         } == OK)
             .then_some(h)
     }
+    /// Removes an object and everything it was doing. Returns false if it was already gone.
+    pub fn despawn(&mut self, h: Handle) -> bool {
+        unsafe { volley_despawn(self.raw.as_ptr(), h) == OK }
+    }
+    pub fn live_tasks(&self) -> u32 {
+        unsafe { volley_live_tasks(self.raw.as_ptr()) }
+    }
     /// Advances one step and returns the movement the gameplay code asked for.
     pub fn tick(&mut self, inputs: &[Input]) -> Option<&[Move]> {
         let (mut out, mut n) = (std::ptr::null(), 0);
@@ -223,7 +232,6 @@ impl Volley {
         }
         out
     }
-    #[cfg_attr(not(test), allow(dead_code))]
     pub fn hash(&self) -> u64 {
         unsafe { volley_state_hash(self.raw.as_ptr()) }
     }

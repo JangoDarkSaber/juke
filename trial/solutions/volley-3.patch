@@ -1,17 +1,16 @@
 --- a/game/player.vol
 +++ b/game/player.vol
-@@ -20,4 +20,5 @@ struct Player {
-     air_time: Seconds = LONG_AGO
-     press_age: Seconds = LONG_AGO
-+    since_dash: Seconds = LONG_AGO
+@@ -17,4 +17,5 @@
+     last_on_ground: Stopwatch
+     last_jump_press: Stopwatch
++    dash_cooldown: Countdown
  }
  
-@@ -50,5 +51,7 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
+@@ -37,5 +38,6 @@
+     }
  
-     let dir = Vec3(input.move.x, 0.0, input.move.y)
--    if input.dash.pressed && !dir.is_zero() {
-+    p.since_dash += dt
-+    if input.dash.pressed && !dir.is_zero() && p.since_dash >= 1s {
-+        p.since_dash = 0s
-         let action = dash(me, dir.normalized(), p.tuning.dash_speed)
+-    if input.dash.pressed && !input.direction.is_zero() {
++    if input.dash.pressed && !input.direction.is_zero() && p.dash_cooldown.finished() {
++        p.dash_cooldown.start(1s)
+         let action = dash(me, input.direction.normalized())
          if me.replace("dash", action).is_err() { log.warn("Dash unavailable") }
