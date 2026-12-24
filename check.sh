@@ -1,0 +1,15 @@
+#!/bin/sh
+# Checks that three hosts agree: the browser version, and the Rust runtime driven from plain C.
+set -e
+cd "$(dirname "$0")"
+work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
+cargo build -p volley_runtime --release
+node browser/test.js
+for name in replay misuse; do
+    cc -std=c11 -Wall -Wextra -Wno-unused-result -O1 "c_host/$name.c" "${CARGO_TARGET_DIR:-target}/release/libvolley_runtime.a" -lm -lpthread -ldl -o "$work/$name"
+done
+"$work/misuse" game/player.vol
+node browser/record.js 12000 "$work"
+"$work/replay" < "$work/script.txt" > "$work/got.txt"
+cmp "$work/expected.txt" "$work/got.txt"
+echo "The C host and the browser version agree on $(wc -l < "$work/got.txt") lines of output."

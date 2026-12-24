@@ -1,0 +1,8 @@
+[package]
+name = "volley_runtime"
+version = "0.2.1"
+edition = "2024"
+description = "The Volley play runtime. Its only public interface is the C one in include/volley.h."
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]

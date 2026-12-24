@@ -1,0 +1,13 @@
+[package]
+name = "volley_jump_lab"
+version = "0.2.1"
+edition = "2024"
+description = "The jump lab in Bevy, talking to Volley only through its C interface."
+
+[dependencies]
+volley_runtime = { path = "../runtime" }
+# Only what the lab uses. Leaving out gamepads and native Wayland means Linux needs no extra packages.
+bevy = { version = "0.20.1", default-features = false, features = [
+    "std", "async_executor", "multi_threaded", "bevy_asset", "bevy_log", "bevy_state", "bevy_winit", "x11",
+    "default_font", "2d_bevy_render", "ui_bevy_render", "bevy_picking", "ui_picking", "bevy_ui_widgets",
+] }

@@ -1,0 +1,238 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Volley jump lab</title>
+<meta name="claude:search" content="A playable prototype of the Volley game language. Two bouncing volleyball characters run a real gameplay script on a blue court; you change the jump speed with buttons or in the code editor and it takes effect without restarting. Includes a refused hot reload demo and a list of live rule checks. Also: language playground, live tuning demo, hot reload prototype.">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<link href="https://fonts.googleapis.com/css2?family=Outfit:wght@500;700&family=Inter:wght@400;600&family=JetBrains+Mono:wght@400;600&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#14161c);--ink:light-dark(#0d1533,#eef1fb);--dim:light-dark(#4b5474,#a9b1cb);--line:light-dark(#cdd6f2,#343a4d);--soft:light-dark(#eef3ff,#1e222d);--blue:light-dark(#1746d1,#8fadff);--red:light-dark(#c42a14,#ff8a76);--yel:#ffd42a}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;overflow-x:clip}
+h1,h2{font-family:Outfit,system-ui,sans-serif;font-weight:700;line-height:1.1;margin:0;text-wrap:balance}h2{font-size:23px}p{margin:0;max-width:68ch}
+button,input{font:600 16px/1 Inter,system-ui,sans-serif;color:inherit;border:0;border-radius:10px;min-height:44px}
+button{cursor:pointer;padding:0 16px;background:var(--soft);touch-action:manipulation;-webkit-user-select:none;user-select:none}button:active{transform:translateY(1px)}button:disabled{opacity:.45;cursor:default}
+:focus-visible{outline:3px solid var(--yel);outline-offset:2px;box-shadow:0 0 0 6px #0d1533}
+code{font-family:"JetBrains Mono",monospace;font-size:.92em;overflow-wrap:anywhere}
+.go{background:#1746d1;color:#fff}.pad{padding-inline:max(16px,4vw,calc(50vw - 620px))}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<style>
+.stage{background:#1746d1;color:#fff}
+.stage header{padding-block:22px 14px;display:grid;gap:6px}.stage h1{font-size:clamp(32px,6vw,46px)}
+canvas{display:block;width:100%;height:clamp(290px,42vh,420px);touch-action:none}
+.keys{background:#ffd42a;color:#0d1533;padding-block:12px;display:flex;flex-wrap:wrap;gap:8px}
+.keys>button{background:#fff;color:#0d1533;flex:1 1 84px}#main{flex:1 1 100%}#main:empty{display:none}.keys>.jump{background:#0d1533;color:#fff;flex-grow:2}.keys>button[aria-pressed=true]{background:#1746d1;color:#fff}
+#say{padding-block:14px;background:var(--soft);min-height:76px;display:flex;align-items:center;gap:8px 14px;flex-wrap:wrap}#say p{flex:1 1 260px}#say.bad{background:#c42a14;color:#fff}#say button{background:#fff;color:#0d1533}
+</style>
+<section class="stage">
+  <header class="pad"><h1>Volley jump lab</h1><p>Raise the jump speed until Ada reaches the star. She keeps playing while you do it.</p></header>
+  <canvas id="court" role="img" aria-label="Two volleyball characters, Ada and Bo, jumping toward a star. A line marks how high each one last jumped."></canvas>
+</section>
+<div class="keys pad" id="keys">
+  <div id="main"></div>
+  <button data-k="left" aria-label="Move left">Left</button><button data-k="right" aria-label="Move right">Right</button><button class="jump" data-k="jump">Jump</button><button data-k="dash">Dash</button><button id="auto" aria-pressed="true">Auto jump</button><button id="pause" aria-pressed="false">Pause</button>
+</div>
+<div id="say" class="pad" role="status"><p>Starting…</p></div>
+
+<style>
+main{display:grid;gap:36px;padding-block:28px 40px}
+.tune{display:grid;gap:14px;align-content:start}.row{display:grid;grid-template-columns:minmax(0,1fr) 44px 76px 44px 44px;gap:6px;align-items:center;border-top:1px solid var(--line);padding-top:6px}
+.row label{font-weight:600}.row input{width:100%;text-align:center;background:var(--bg);box-shadow:inset 0 0 0 1px var(--line);appearance:textfield;-moz-appearance:textfield}.row input::-webkit-inner-spin-button{display:none}
+.row button{padding:0;font-size:22px}.row span{color:var(--dim);font-size:14px}.row.star{background:var(--yel);color:#0d1533;border:0;padding:0 0 4px;font-size:18px;max-width:560px}.row.star input{background:#fff;color:#0d1533}.row.star button{background:#0d1533;color:#fff}.row.star span{color:#0d1533}
+.who{display:grid;gap:8px}.who div{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;border-top:1px solid var(--line);padding-top:8px}.who span{flex:1 1 170px}
+.code{display:grid;gap:12px;align-content:start}.bar{display:flex;flex-wrap:wrap;gap:8px;align-items:center}.bar h2{flex:1 1 180px}
+.ed{overflow:auto;max-height:560px;border-radius:12px;background:var(--soft);display:grid;grid-template-columns:auto minmax(0,1fr);font:14px/1.6 "JetBrains Mono",monospace;font-variant-ligatures:none;overscroll-behavior:auto}
+.ed pre{margin:0;padding:12px 14px 12px 10px;font:inherit;white-space:pre;overflow:visible}.ed #nums{color:var(--dim);text-align:right;padding:12px 6px 12px 12px;position:sticky;left:0;background:var(--soft);z-index:2;user-select:none}
+.ed div{position:relative;width:max-content;min-width:100%}.ed textarea{position:absolute;inset:0;width:100%;height:100%;padding:12px 14px 12px 10px;margin:0;border:0;resize:none;overflow:hidden;background:none;color:transparent;caret-color:var(--ink);font:inherit;font-variant-ligatures:none;white-space:pre;outline-offset:-3px}
+.ed i{font-style:normal;color:var(--blue);font-weight:600}.ed u{text-decoration:none;color:var(--red)}.ed s{text-decoration:none;color:var(--dim)}.ed mark{background:#ffd42a;color:#0d1533}
+@media(max-width:600px){.ed{font-size:16px;max-height:420px}}
+@media(min-width:980px){main{grid-template-columns:minmax(0,5fr) minmax(0,7fr);column-gap:48px}.wide{grid-column:1/-1}}
+</style>
+<main class="pad">
+  <section class="tune" aria-labelledby="t1">
+    <h2 id="t1">Live tuning</h2>
+    <p>These numbers are the defaults in the <code>@tuning</code> block of the code. Changing one, or the jump speed above, edits the code and saves it.</p>
+    <div id="rows" style="display:grid;gap:8px"></div>
+    <div class="who" id="who"></div>
+  </section>
+  <section class="code" aria-labelledby="t2">
+    <div class="bar"><h2 id="t2">The code they run</h2><button class="go" id="save">Save</button><button id="undo">Undo save</button><button id="reset">Start over</button></div>
+    <div class="ed" id="ed"><pre id="nums" aria-hidden="true"></pre><div><pre id="hl" aria-hidden="true"></pre><textarea id="src" aria-label="Volley source code" spellcheck="false" autocapitalize="off" autocomplete="off" autocorrect="off" wrap="off"></textarea></div></div>
+    <p style="color:var(--dim);font-size:14px">Ctrl+S or ⌘S also saves. Try setting the jump speed to <code>9s</code>, or delete a bracket.</p>
+  </section>
+  <style>
+  .risk{background:#1746d1;color:#fff;border-radius:18px;padding:24px;display:grid;gap:14px;justify-items:start}.risk button{background:#ffd42a;color:#0d1533}
+  #checks{list-style:none;margin:14px 0 0;padding:0;display:grid;gap:0 40px}#checks li{border-top:1px solid var(--line);padding:10px 0 10px 30px;position:relative}#checks li::before{content:"";position:absolute;left:3px;top:17px;width:13px;height:7px;border:solid var(--blue);border-width:0 0 3px 3px;transform:rotate(-45deg)}#checks li.no::before{border-color:var(--red);transform:none;border-width:3px 0 0}#checks b{display:block;font-weight:600}#checks span{color:var(--dim);font-size:14px;overflow-wrap:anywhere}
+  @media(min-width:760px){#checks{grid-template-columns:minmax(0,1fr) minmax(0,1fr)}}
+  </style>
+  <section class="risk wide" aria-labelledby="t3">
+    <h2 id="t3">Try a save that has to be refused</h2>
+    <p>This stops Ada in the middle of a dash, then saves an edit that deletes the <code>push</code> field the dash is still using and raises the jump speed. Volley should turn down both changes together.</p>
+    <button id="risk">Save a bad edit mid-dash</button>
+  </section>
+  <section class="wide" aria-labelledby="t4">
+    <h2 id="t4">Draft 2.1 rules, checked in this browser</h2>
+    <p id="sum" style="margin-top:8px">Running…</p>
+    <ul id="checks"></ul>
+  </section>
+  <section class="wide" aria-labelledby="t5" style="display:grid;gap:10px">
+    <h2 id="t5">What this does not show yet</h2>
+    <p>The compiler, bytecode runtime and stand-in game engine are all written in JavaScript. Connecting to a real engine through C is still to be done, and so is testing with a designer. Only the parts of Volley that this player needs are here: no engine modules, jobs, arenas, contracts or migrations between field types.</p>
+  </section>
+</main>
+<script>
+/*VOLLEY*/
+</script>
+<script>
+/*CHECKS*/
+</script>
+<script type="text/plain" id="player">/*PLAYER*/</script>
+<script>
+{
+const $ = id => document.getElementById(id), START = $('player').textContent, esc = s => s.replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+const lab = volleyChecks(Volley, START), HZ = 60, STAR = 1.8, keys = {}, calm = matchMedia('(prefers-reduced-motion:reduce)').matches;
+const LABEL = { jump_speed: 'Jump speed', run_speed: 'Run speed', gravity: 'Gravity', dash_speed: 'Dash speed', coyote_time: 'Late jump allowance', jump_buffer: 'Early press allowance' };
+const STEP = { mps: .5, mps2: 1, s: .01, ms: 10, m: .1 };
+let world, history = [], half = 4, paused = false, auto = !calm, once = {}, facing = 1, slow = 1, pending = null, errLine = 0, shown = null;
+const players = [{ name: 'Ada', a: '#ffd42a', b: '#fff' }, { name: 'Bo', a: '#fff', b: '#ff5a3c', over: { jump_speed: 7.5 } }];
+const obj = p => world.lookup(p.h), body = p => world.lookup(obj(p).f.body), num = v => String(+v.toFixed(3));
+
+function start(src, overs) {
+  world = new Volley.World(src, { hz: HZ, host: { move(b, d) { const p = b.pos; p[0] = Math.max(-half, Math.min(half, p[0] + d[0])); p[2] += d[2]; p[1] = Math.max(0, p[1] + d[1]); b.f.on_ground = p[1] <= 0; } } });
+  players.forEach((p, i) => { p.h = world.spawn('Player', p.name); Object.assign(obj(p).f.tuning.over, overs?.[i] || p.over || {}); Object.assign(p, { was: [0, 0, 0], peak: 0, last: 0, top: 0, squash: 0, hit: 0, wins: 0 }); });
+}
+/* ---- saving ---- */
+function say(html, bad, btn) { $('say').className = 'pad' + (bad ? ' bad' : ''); $('say').innerHTML = `<p>${html}</p>` + (btn ? `<button id="then">${btn[0]}</button>` : ''); if (btn) $('then').onclick = btn[1]; }
+function save(text, quiet) {
+  const t0 = performance.now(), r = world.reload(text);
+  if (!r.ok) { errLine = r.line || 0; paint(); if (!quiet) say(`<b>Not saved.</b> ${r.line ? 'Line ' + r.line + ': ' : ''}${esc(r.message)}. The game is still running the last good version.`, true); return r; }
+  if (history.at(-1) !== text) history.push(text); errLine = 0; paint(); panels(); keep();
+  const what = r.changed.map(c => `${LABEL[c.field] || esc(c.field)} went from ${num(c.from)} to ${num(c.to)}`).join(', ');
+  shown = () => say(`<b>Live in ${Math.max(1, Math.round(performance.now() - t0))} ms.</b> ${what || 'The new code is running'}. Nobody restarted or lost their place.`);
+  return r;
+}
+const keep = () => { try { localStorage.setItem('volley-src', history.at(-1)); } catch { } };
+/* ---- tuning panel: each change edits the source, then saves it ---- */
+const lineRe = f => new RegExp('^(\\s*' + f + '\\s*:\\s*\\w+\\s*=\\s*)(\\d+(?:\\.\\d+)?)([a-z]\\w*)', 'm');
+function panels() {
+  const s = Object.values(world.prog.structs).find(s => s.tuning), list = s ? Object.keys(s.fields).filter(f => lineRe(f).test(history.at(-1))) : [];
+  list.sort((a, b) => (b === 'jump_speed') - (a === 'jump_speed'));
+  const row = f => { const m = history.at(-1).match(lineRe(f)), n = LABEL[f] || f.replaceAll('_', ' '); return `<div class="row${f === 'jump_speed' ? ' star' : ''}"><label for="v-${f}">${n}</label><button data-f="${f}" data-d="-1" aria-label="Lower ${n}">−</button><input id="v-${f}" data-f="${f}" type="number" inputmode="decimal" min="0" step="any" value="${m[2]}"><button data-f="${f}" data-d="1" aria-label="Raise ${n}">+</button><span>${m[3]}</span></div>`; };
+  $('main').innerHTML = list.filter(f => f === 'jump_speed').map(row).join(''); $('rows').innerHTML = list.filter(f => f !== 'jump_speed').map(row).join('');
+  const has = s?.fields.jump_speed;
+  $('who').innerHTML = has ? players.map((p, i) => { const o = obj(p).f.tuning?.over || {}, own = 'jump_speed' in o; return `<div><span><b>${p.name}</b> ${own ? `keeps her own ${num(o.jump_speed)} mps`.replace('her', i ? 'his' : 'her') : `uses the default, ${num(has.v)} mps`}</span><button data-p="${i}">${own ? 'Use the default' : 'Keep this value'}</button></div>`; }).join('') : '';
+}
+function tune(f, v) {
+  const before = $('src').value, m = before.match(lineRe(f)); if (!m || !(v >= 0)) return panels();
+  const text = before.replace(lineRe(f), (_, a, b, u) => a + num(v) + u); $('src').value = text; if (!save(text).ok) { $('src').value = before; paint(); panels(); }
+}
+for (const box of [$('rows'), $('main')]) {
+box.onclick = e => { const b = e.target.closest('button'); if (!b) return; const f = b.dataset.f, d = b.dataset.d, m = $('src').value.match(lineRe(f)); if (m) tune(f, Math.max(0, +m[2] + d * (STEP[m[3]] || .1))); box.querySelector(`button[data-f="${f}"][data-d="${d}"]`)?.focus({ preventScroll: true }); };
+box.onchange = e => tune(e.target.dataset.f, parseFloat(e.target.value));
+}
+$('who').onclick = e => { const i = e.target.dataset.p; if (i === undefined) return; const p = players[i], o = obj(p).f.tuning.over; if ('jump_speed' in o) { delete o.jump_speed; say(`<b>${p.name} now uses the default.</b> Any later change to it reaches ${p.name} too.`); } else { o.jump_speed = world.defaults[obj(p).f.tuning.type].jump_speed; say(`<b>${p.name} keeps ${num(o.jump_speed)} mps.</b> Changing the default will not affect ${p.name}.`); } panels(); $('who').querySelector(`[data-p="${i}"]`).focus({ preventScroll: true }); };
+/* ---- editor ---- */
+const WORDS = /(\/\/.*)|("[^"\n]*")|\b(play|module|const|struct|fn|async|await|for|in|let|var|if|else|return|true|false)\b|(@\w+)|\b(\d+(?:\.\d+)?(?:[a-z]\w*)?)\b/g;
+function paint() {
+  const t = $('src').value, n = t.split('\n');
+  $('hl').innerHTML = n.map((l, i) => { const h = esc(l).replace(WORDS, (m, c, s, k, a, d) => c ? `<s>${m}</s>` : k || a ? `<i>${m}</i>` : d ? `<u>${m}</u>` : m); return i + 1 === errLine ? `<mark>${esc(l) || ' '}</mark>` : h; }).join('\n') + '\n ';
+  $('nums').textContent = n.map((_, i) => i + 1).join('\n') + '\n ';
+  $('save').disabled = t === history.at(-1); $('undo').disabled = history.length < 2;
+}
+$('src').oninput = () => { errLine = 0; paint(); };
+const saveText = () => { drop(); save($('src').value); };
+$('save').onclick = saveText;
+$('undo').onclick = () => { drop(); if (history.length < 2) return; const back = history.at(-2), r = save(back); if (r.ok) { history.splice(-2); $('src').value = back; paint(); } };
+$('reset').onclick = () => { drop(); history = [START]; $('src').value = START; start(START); errLine = 0; paint(); panels(); keep(); say('<b>Back to the first version.</b> Ada uses the default jump speed. Bo has his own.'); };
+/* ---- the refused save ---- */
+const setPause = v => { paused = v; $('pause').setAttribute('aria-pressed', v); $('pause').textContent = v ? 'Play' : 'Pause'; };
+const setAuto = v => { auto = v; $('auto').setAttribute('aria-pressed', v); };
+const drop = () => { if (pending) { pending = null; slow = 1; setPause(false); } };
+$('risk').onclick = () => {
+  drop(); const good = history.at(-1); let bad = good, all = true;
+  for (const [a, b] of [[/^ *push: Displacement3.*\n/m, ''], [/^ *p\.push = Displacement3\.zero\n/m, ''], [/^ *p\.push \+= dir \* .*\n/m, ''], [/^ *p\.push\.y \+= .*\n/m, ''], [/ \+ p\.push/, ''], [lineRe('jump_speed'), (_, a, v, u) => a + num(+v + 1.5) + u]]) { const n = bad.replace(a, b); all &&= n !== bad; bad = n; }
+  document.querySelector('.stage').scrollIntoView({ behavior: calm ? 'auto' : 'smooth' });
+  if (!all) return say('This demo needs the original dash code. Press “Start over” below, then try again.', true);
+  setAuto(false); setPause(true); let guard = 0; while (world.tasks.length && guard++ < 60) step({});
+  players.forEach(p => { if (body(p).pos[0] > half - 1.2) body(p).pos[0] = 0; }); facing = 1; step({ x: 1, dash: true }); step({}); step({}); step({});
+  $('src').value = bad; const r = save(bad, true);
+  if (r.ok) return say('That should have been refused, but it was saved.', true);
+  pending = bad;
+  say(`<b>Both changes refused.</b> ${esc(r.message)}. Jump speed has not changed either.`, true, ['Finish the dash and save again', () => { slow = .12; setPause(false); }]);
+};
+/* ---- controls ---- */
+const press = (k, on) => { if (on && !keys[k]) once[k] = true; keys[k] = on; if (on && (k === 'left' || k === 'right')) facing = k === 'left' ? -1 : 1; if (on) { setAuto(false); if (paused && !pending) setPause(false); } };
+for (const b of document.querySelectorAll('[data-k]')) { const k = b.dataset.k; b.onpointerdown = e => { b.setPointerCapture(e.pointerId); press(k, true); }; b.onpointerup = b.onpointercancel = () => press(k, false); b.oncontextmenu = e => e.preventDefault(); b.onclick = e => { if (e.detail === 0) { press(k, true); setTimeout(() => press(k, false), k === 'jump' || k === 'dash' ? 60 : 250); } }; }
+const MAP = { ArrowLeft: 'left', ArrowRight: 'right', ArrowUp: 'jump', ' ': 'jump', Shift: 'dash' };
+addEventListener('keydown', e => { if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 's') { e.preventDefault(); saveText(); return; } if (/TEXTAREA|INPUT|BUTTON/.test(document.activeElement?.tagName) || e.repeat || e.ctrlKey || e.metaKey) return; const k = MAP[e.key]; if (k) { e.preventDefault(); press(k, true); } });
+addEventListener('keyup', e => { const k = MAP[e.key]; if (k && keys[k]) press(k, false); }); addEventListener('blur', () => { for (const k in keys) keys[k] = false; });
+$('pause').onclick = () => { if (pending) return; setPause(!paused); }; $('auto').onclick = () => { setAuto(!auto); if (auto) { drop(); setPause(false); } };
+/* ---- one tick ---- */
+let logged = 0;
+function step(force) {
+  players.forEach(p => { p.was = body(p).pos.slice(); });
+  const x = (keys.right ? 1 : 0) - (keys.left ? 1 : 0), beat = auto && world.tickNo % 100 === 40, i = force || { x: x || (once.dash ? facing : 0), jump: once.jump || beat, dash: once.dash }; if (!force) once = {};
+  world.tick(i);
+  for (const p of players) {
+    const y = body(p).pos[1], air = p.was[1];
+    if (y > 0) { p.top = Math.max(air ? p.top : 0, y); if (y >= STAR && !p.got) { p.got = true; p.hit = 1; p.wins++; } } else if (air > 0) { if (Math.abs(p.top - p.peak) > .01) p.last = p.peak; p.peak = p.top; p.squash = 1; p.got = false; }
+    p.squash *= .86; p.hit *= .96;
+  }
+  const f = world.log.find(l => l.kind === 'fault' && l.tick > logged); if (f) { logged = world.tickNo + 120; say(`<b>The code hit a fault.</b> ${esc(f.text)}. Everything else kept running.`, true); }
+  if (pending && !world.tasks.length) { const t = pending; pending = null; slow = 1; if (save(t).ok) shown = () => say('<b>Saved on the second try.</b> The dash had finished, so the field could go. Dash no longer moves them, and the jump is higher. “Undo save” brings it back.'); }
+}
+/* ---- drawing ---- */
+const cv = $('court'), g = cv.getContext('2d'); let W = 0, H = 0, PX = 40, half0 = 4;
+const size = () => { const r = cv.getBoundingClientRect(), d = Math.min(devicePixelRatio || 1, 2); W = r.width; H = r.height; cv.width = W * d; cv.height = H * d; g.setTransform(d, 0, 0, d, 0, 0); PX = H / 2 / 3.75; half = Math.min(9, W / 2 / PX - 1); if (paused || calm) draw(1); };
+const ro = new ResizeObserver(size);
+function star(x, y, r, hit) { g.beginPath(); for (let i = 0; i < 10; i++) { const a = -Math.PI / 2 + i * Math.PI / 5, q = i % 2 ? r * .46 : r; g.lineTo(x + Math.cos(a) * q, y + Math.sin(a) * q); } g.closePath(); g.fillStyle = hit > .05 ? '#fff' : '#ffd42a'; g.fill(); if (hit > .05) { g.strokeStyle = `rgba(255,255,255,${hit})`; g.lineWidth = 3; g.beginPath(); g.arc(x, y, r * (1.2 + (1 - hit) * 2.4), 0, 7); g.stroke(); } }
+function ball(p, x, y, floor, vx, vy) {
+  const r = .4 * PX, sq = p.squash * .22 - Math.min(.14, Math.abs(vy) * .014), lean = Math.max(-.35, Math.min(.35, vx * .03)), up = y < floor - 2;
+  g.fillStyle = 'rgba(13,21,51,.28)'; g.beginPath(); g.ellipse(x, floor + 5, r * Math.max(.35, 1 - (floor - y) / PX / 3.4), 5, 0, 0, 7); g.fill();
+  const walk = up ? 0 : Math.sin(x * .16) * Math.min(1, Math.abs(vx)) * 6; g.strokeStyle = '#0d1533'; g.lineWidth = Math.max(3, PX * .09); g.lineCap = 'round';
+  for (const s of [-1, 1]) { const fx = x + s * r * .42 + walk * s, fy = y - (up ? r * .1 : 0); g.beginPath(); g.moveTo(x + s * r * .36, y - r * .6); g.lineTo(fx, fy); g.lineTo(fx + r * .22 * facing, fy); g.stroke(); }
+  g.save(); g.translate(x, y - r * 1.3); g.rotate(lean); g.scale(1 + sq, 1 - sq); g.beginPath(); g.arc(0, 0, r, 0, 7); g.fillStyle = p.a; g.fill(); g.save(); g.clip();
+  g.strokeStyle = p.b; g.lineWidth = r * .34; g.beginPath(); g.arc(-r * 1.25, r * .5, r * 1.25, 0, 7); g.stroke(); g.beginPath(); g.arc(r * 1.3, r * .7, r * 1.15, 0, 7); g.stroke();
+  g.strokeStyle = 'rgba(13,21,51,.35)'; g.lineWidth = 1.5; for (const [a, b, c] of [[-1.25, .5, 1.42], [-1.25, .5, 1.08], [1.3, .7, 1.32], [1.3, .7, .98]]) { g.beginPath(); g.arc(a * r, b * r, c * r, 0, 7); g.stroke(); }
+  g.fillStyle = 'rgba(13,21,51,.16)'; g.beginPath(); g.arc(-r * .22, -r * .28, r * 1.18, 0, 7); g.rect(r * 2, -r * 2, -r * 4, r * 4); g.fill('evenodd'); g.restore();
+  for (const s of [-1, 1]) { const ex = facing * r * .2 + s * r * .27; g.fillStyle = '#fff'; g.beginPath(); g.ellipse(ex, -r * .2, r * .2, r * .25, 0, 0, 7); g.fill(); g.strokeStyle = '#0d1533'; g.lineWidth = 1.5; g.stroke(); g.fillStyle = '#0d1533'; g.beginPath(); g.arc(ex + facing * r * .06, -r * .2 - Math.max(-1, Math.min(1, vy * .1)) * r * .08, r * .11, 0, 7); g.fill(); }
+  g.strokeStyle = '#0d1533'; g.lineWidth = 2; g.beginPath(); if (up) { g.ellipse(facing * r * .2, r * .26, r * .13, r * .16, 0, 0, 7); g.fill(); } else { g.arc(facing * r * .2, r * .12, r * .2, .3, Math.PI - .3); g.stroke(); } g.restore();
+}
+function draw(k) {
+  players.forEach((p, i) => {
+    const top = i * H / 2, floor = top + H / 2 - 18, cx = W / 2, o = obj(p); g.fillStyle = i ? '#103aa8' : '#1f55e6'; g.fillRect(0, top, W, H / 2); g.fillStyle = i ? '#0c2d86' : '#1746d1'; g.fillRect(0, floor, W, H / 2); g.fillStyle = '#fff'; g.fillRect(0, floor, W, 3);
+    g.font = '600 13px Inter,system-ui,sans-serif'; g.textBaseline = 'middle'; g.textAlign = 'left'; g.fillStyle = 'rgba(255,255,255,.22)'; for (const m of [1, 2]) g.fillRect(44, floor - m * PX, W, 1); g.fillStyle = 'rgba(255,255,255,.85)'; for (const m of [1, 2]) g.fillText(m + ' m', 16, floor - m * PX);
+    const sy = floor - (STAR + .82) * PX; g.fillStyle = 'rgba(255,255,255,.4)'; g.fillRect(cx - .5, top, 1, sy - top - 8); star(cx, sy - 8, PX * .27, p.hit);
+    if (p.last && Math.abs(p.last - p.peak) > .02) { g.fillStyle = 'rgba(255,255,255,.5)'; for (let x = 44; x < W - 130; x += 10) g.fillRect(x, floor - p.last * PX, 4, 2); }
+    if (p.peak) { const y = floor - p.peak * PX; g.fillStyle = '#ffd42a'; g.fillRect(44, y, W - 44, 2); g.textAlign = 'right'; g.fillText('jumped ' + p.peak.toFixed(2) + ' m', W - 16, y - 11); }
+    const own = o.f.tuning?.over && 'jump_speed' in o.f.tuning.over, v = o.f.tuning && world.tuned(o.f.tuning, 'jump_speed'); g.textAlign = 'left'; g.fillStyle = '#fff'; g.font = '700 16px Outfit,system-ui,sans-serif'; g.fillText(p.name, 16, top + 18); g.font = '600 13px Inter,system-ui,sans-serif'; if (v !== undefined) g.fillText(`${own ? 'own' : 'default'} ${num(v)} mps`, 16, top + 37);
+    const b = body(p).pos, x = p.was[0] + (b[0] - p.was[0]) * k, y = p.was[1] + (b[1] - p.was[1]) * k; ball(p, cx + x * PX, floor - y * PX, floor, (b[0] - p.was[0]) * HZ, (b[1] - p.was[1]) * HZ);
+  });
+  if (pending && paused) { g.fillStyle = '#ffd42a'; g.textAlign = 'right'; g.font = '700 16px Outfit,system-ui,sans-serif'; g.fillText('Stopped mid-dash', W - 16, 18); }
+}
+let then = 0, owed = 0;
+function loop(now) {
+  const d = Math.min(.1, (now - then) / 1000 || 0); then = now;
+  if (!paused) { owed += d * HZ * slow; while (owed >= 1) { owed--; step(); } } else owed = 1;
+  draw(paused ? 1 : owed); if (shown) { const s = shown; shown = null; s(); } requestAnimationFrame(loop);
+}
+/* ---- start ---- */
+function boot(d) {
+  let src = d?.src; if (!src) try { src = localStorage.getItem('volley-src'); } catch { }
+  try { if (src) Volley.compile(src); if (src && !/struct Player\b/.test(src)) src = null; } catch { src = null; }
+  history = src && src !== START ? [START, src] : [START]; $('src').value = d?.text || history.at(-1); start(history.at(-1), d?.over); size(); ro.observe(cv); setAuto(auto); paint(); panels();
+  say('<b>Running.</b> Press + next to Jump speed. Ada follows the default. Bo has his own value, so he should not change.');
+  window.claude?.hot?.snapshot?.(() => ({ src: history.at(-1), text: $('src').value, over: players.map(p => obj(p).f.tuning?.over || {}) }));
+  requestAnimationFrame(loop);
+  setTimeout(() => { const r = lab.run(), n = r.filter(x => x.ok).length; $('sum').textContent = `${n} of ${r.length} passed. Each one runs its own small game with the original code.`; $('checks').innerHTML = r.map(x => `<li class="${x.ok ? '' : 'no'}"><b>${esc(x.name)}</b><span>${esc(x.detail || '')}</span></li>`).join(''); }, 300);
+}
+const hot = window.claude?.hot; hot?.ready ? hot.ready(boot) : boot(hot?.data);
+}
+</script>
+</body>
+</html>
