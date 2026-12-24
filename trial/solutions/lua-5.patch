@@ -1,0 +1,20 @@
+--- a/game/player.lua
++++ b/game/player.lua
+@@ -13,4 +13,5 @@
+     self.last_on_ground = Stopwatch()
+     self.last_jump_press = Stopwatch()
++    self.speed_boost = Boost()
+ end
+ 
+@@ -18,5 +19,5 @@
+     local body = self.body
+     body.gravity = self.gravity
+-    body:run(input.move * self.run_speed)
++    body:run(input.move * self.run_speed * self.speed_boost:amount())
+ 
+     if body.on_ground then self.last_on_ground:restart() end
+@@ -38,3 +39,4 @@
+ function Player:dash(direction)
+     self.body:slide(direction * self.dash_distance, self.dash_time)
++    self.speed_boost:add("dash", 1.5, 2)
+ end

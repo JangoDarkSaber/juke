@@ -141,7 +141,7 @@ pub fn ms_since(t: SystemTime) -> f64 {
     t.elapsed().map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
 }
 
-/// Changes one number in a game file and saves it, as a designer would. Works for `name: Type = 7.5mps` and `name: 7.5,`.
+/// Changes one number in a game file and saves it, as a designer would. Works for `name: Type = 7.5mps`, `name: 7.5,` and `name = 7.5,`.
 pub fn nudge(path: &Path, field: &str, by: f32) -> Result<(), String> {
     let text = fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
     let lost = || format!("Could not find a number for {field} in {}", path.display());
@@ -152,7 +152,7 @@ pub fn nudge(path: &Path, field: &str, by: f32) -> Result<(), String> {
             *at += l.len();
             Some((s, l))
         })
-        .find(|(_, l)| l.trim_start().strip_prefix(field).is_some_and(|r| r.trim_start().starts_with(':')))
+        .find(|(_, l)| l.trim_start().strip_prefix(field).is_some_and(|r| r.trim_start().starts_with([':', '='])))
         .ok_or_else(lost)?;
     let from = start + line.find('=').or_else(|| line.find(':')).ok_or_else(lost)? + 1;
     let from = from + text[from..].len() - text[from..].trim_start().len();
@@ -170,6 +170,7 @@ mod tests {
         for (before, after) in [
             ("a: 1\n    jump_speed: Speed = 7.5mps\nb", "a: 1\n    jump_speed: Speed = 8.0mps\nb"),
             ("(\r\n  jump_speed: 7.5, // note\r\n)", "(\r\n  jump_speed: 8.0, // note\r\n)"),
+            ("{\n  jump_speed = 7.5,  -- note\n}", "{\n  jump_speed = 8.0,  -- note\n}"),
         ] {
             std::fs::write(&p, before).unwrap();
             super::nudge(&p, "jump_speed", 0.5).unwrap();

@@ -21,6 +21,6 @@ jobs:
       - name: Compare the C host with the browser version
         if: runner.os == 'Linux'
         run: ./check.sh
-      - name: Check that every trial task can be done in both versions
+      - name: Check that every trial task can be done in every version
         if: runner.os == 'Linux'
         run: ./trial/check-solutions.sh

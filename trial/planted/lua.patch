@@ -1,0 +1,9 @@
+--- a/game/player.lua
++++ b/game/player.lua
+@@ -26,5 +26,5 @@
+     local wants_jump = self.last_jump_press:within(self.jump_buffer)
+     if can_jump and wants_jump then
+-        body.velocity.y = self.jump_speed
++        body.velocity.y = self.jump_speed / 60
+         self.last_on_ground:clear()
+         self.last_jump_press:clear()

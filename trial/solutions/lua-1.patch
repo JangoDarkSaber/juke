@@ -1,0 +1,9 @@
+--- a/game/player.lua
++++ b/game/player.lua
+@@ -2,5 +2,5 @@
+ local Player = define("Player", {
+     run_speed = 6,       -- meters per second
+-    jump_speed = 7.5,    -- meters per second
++    jump_speed = 8.6,    -- meters per second
+     gravity = 20,        -- meters per second squared
+     dash_distance = 0.9, -- meters

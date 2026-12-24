@@ -1,0 +1,21 @@
+--- a/game/player.lua
++++ b/game/player.lua
+@@ -13,4 +13,5 @@
+     self.last_on_ground = Stopwatch()
+     self.last_jump_press = Stopwatch()
++    self.dashes_left = 3
+ end
+ 
+@@ -27,9 +28,11 @@
+     if can_jump and wants_jump then
+         body.velocity.y = self.jump_speed
++        self.dashes_left = 3
+         self.last_on_ground:clear()
+         self.last_jump_press:clear()
+     end
+ 
+-    if input.dash.pressed and not input.move:is_zero() then
++    if input.dash.pressed and not input.move:is_zero() and self.dashes_left > 0 then
++        self.dashes_left = self.dashes_left - 1
+         self:start("dash", input.move:direction())
+     end

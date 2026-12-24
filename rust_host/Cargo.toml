@@ -16,7 +16,8 @@ bevy.workspace = true
 ron = "0.12"
 serde = { version = "1", features = ["derive"] }
 
-# The tests and tools that compare both versions live here, not in a package of their own,
+# The tests and tools that compare the versions live here, not in a package of their own,
 # because the hot patching tool also tries to patch every package that depends on the game.
 [dev-dependencies]
 volley_jump_lab = { path = "../bevy_host" }
+lua_jump_lab = { path = "../lua_host" }

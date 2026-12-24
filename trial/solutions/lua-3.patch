@@ -1,0 +1,16 @@
+--- a/game/player.lua
++++ b/game/player.lua
+@@ -13,4 +13,5 @@
+     self.last_on_ground = Stopwatch()
+     self.last_jump_press = Stopwatch()
++    self.dash_cooldown = Countdown()
+ end
+ 
+@@ -31,5 +32,6 @@
+     end
+ 
+-    if input.dash.pressed and not input.move:is_zero() then
++    if input.dash.pressed and not input.move:is_zero() and self.dash_cooldown:finished() then
++        self.dash_cooldown:start(1)
+         self:start("dash", input.move:direction())
+     end
