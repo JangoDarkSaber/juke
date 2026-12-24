@@ -1,0 +1,9 @@
+// Speeds are in metres per second, gravity in metres per second squared, times in seconds.
+(
+    run_speed: 6.0,
+    jump_speed: 7.5,
+    gravity: 20.0,
+    dash_speed: 12.0,
+    coyote_time: 0.10, // can still jump after leaving a ledge
+    jump_buffer: 0.12, // an early press still counts
+)

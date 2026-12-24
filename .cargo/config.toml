@@ -1,0 +1,3 @@
+[alias]
+# How fast each version runs with many players
+bench-both = "run --release -p rust_jump_lab --example bench"

@@ -34,8 +34,10 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
     p.vel.z = input.move.y * p.tuning.run_speed
     if body.on_ground && p.vel.y < 0mps { p.vel.y = 0mps }
 
-    if p.air_time <= p.tuning.coyote_time &&
-       p.press_age <= p.tuning.jump_buffer {
+    // Half a tick of slack, so rounding cannot cost the player the last tick
+    let slack = dt * 0.5
+    if p.air_time <= p.tuning.coyote_time + slack &&
+       p.press_age <= p.tuning.jump_buffer + slack {
         p.vel.y = p.tuning.jump_speed
         p.air_time = LONG_AGO
         p.press_age = LONG_AGO

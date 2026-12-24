@@ -1,0 +1,22 @@
+[package]
+name = "rust_jump_lab"
+version = "0.1.0"
+edition = "2024"
+description = "The jump lab with its gameplay written in plain Rust and Bevy. This is the baseline Volley has to beat."
+
+[features]
+# Change gameplay code while the game runs: dx serve --hot-patch -p rust_jump_lab --features hot
+hot = ["bevy/hotpatching"]
+# Faster rebuilds while developing
+dynamic = ["bevy/dynamic_linking"]
+
+[dependencies]
+lab = { path = "../lab" }
+bevy.workspace = true
+ron = "0.12"
+serde = { version = "1", features = ["derive"] }
+
+# The tests and tools that compare both versions live here, not in a package of their own,
+# because the hot patching tool also tries to patch every package that depends on the game.
+[dev-dependencies]
+volley_jump_lab = { path = "../bevy_host" }

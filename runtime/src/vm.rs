@@ -51,6 +51,10 @@ struct Obj {
     host_id: u64,
     on_ground: bool,
     fields: Vec<(Name, Slot)>,
+    /// For a body: the object it belongs to.
+    owner: Option<Handle>,
+    /// Tasks this object owns, by id.
+    started: Vec<u64>,
 }
 struct Place {
     generation: u32,
@@ -433,7 +437,7 @@ fn host(f: HostFn, args: Vec<Val>, w: Option<&mut World>) -> Val {
         (HostFn::Move, [Obj(b), Vec(d)]) => {
             let w = w.expect("world");
             let id = w.object(*b).expect("body").host_id;
-            let object = w.owner_of_body(*b);
+            let object = w.object(*b).and_then(|o| o.owner).unwrap_or(*b);
             w.moves.push(Move { object, host_id: id, d: *d });
             None
         }
@@ -520,14 +524,6 @@ impl World {
         let Slot::Tuning(ty, over) = self.object(h)?.field(f)? else { return None };
         over.get(n).or_else(|| self.defaults.get(&(ty.clone(), n.clone()))).cloned()
     }
-    fn owner_of_body(&self, b: Handle) -> Handle {
-        self.places
-            .iter()
-            .enumerate()
-            .find(|(_, p)| p.obj.as_ref().is_some_and(|o| self.body_of(o) == Some(b)))
-            .map(|(i, p)| Handle { slot: i as u32, generation: p.generation })
-            .unwrap_or(b)
-    }
     fn body_of(&self, o: &Obj) -> Option<Handle> {
         o.fields.iter().find_map(|f| {
             if let Slot::Val(Val::Handle(h)) = &f.1 {
@@ -550,10 +546,20 @@ impl World {
     pub fn spawn(&mut self, ty: &str, name: &str, host_id: u64) -> Option<Handle> {
         let prog = self.prog.clone();
         let s = prog.strukt(ty).filter(|s| !s.tuning)?;
-        let body =
-            self.add(Obj { ty: "CharacterBody".into(), name: name.into(), host_id, on_ground: true, fields: vec![] });
+        let new = |ty: Name, fields| Obj {
+            ty,
+            name: name.into(),
+            host_id,
+            on_ground: true,
+            fields,
+            owner: None,
+            started: vec![],
+        };
+        let body = self.add(new("CharacterBody".into(), vec![]));
         let fields = s.fields.iter().map(|f| (f.name.clone(), initial(f, Some(body)))).collect();
-        Some(self.add(Obj { ty: s.name.clone(), name: name.into(), host_id, on_ground: true, fields }))
+        let object = self.add(new(s.name.clone(), fields));
+        self.object_mut(body)?.owner = Some(object);
+        Some(object)
     }
     pub fn despawn(&mut self, h: Handle) -> bool {
         let Some(o) = self.object(h) else { return false };
@@ -566,17 +572,21 @@ impl World {
         true
     }
     fn start(&mut self, owner: Handle, key: Option<Name>, a: &Rc<(Rc<Fun>, Rc<Prog>, Vec<Val>)>) -> bool {
-        let old =
-            key.as_ref().and_then(|k| self.tasks.iter().position(|t| t.key.as_ref() == Some(k) && t.owner == owner));
-        if self.object(owner).is_none() || self.tasks.len() - old.is_some() as usize >= self.max_tasks {
+        let Some(o) = self.object(owner) else { return false };
+        let same_key = |i: &usize| key.is_some() && self.tasks[*i].key == key;
+        let old = o.started.iter().filter_map(|id| self.task_index(*id)).find(same_key);
+        if self.tasks.len() - old.is_some() as usize >= self.max_tasks {
             return false;
         }
         if let Some(i) = old {
-            self.tasks.remove(i);
+            let gone = self.tasks.remove(i);
+            self.forget(&gone);
         }
+        let id = self.next_task;
+        self.object_mut(owner).expect("object").started.push(id);
         let wake = self.tick_no + self.in_tasks as u64;
         self.tasks.push(Task {
-            id: self.next_task,
+            id,
             key,
             owner,
             fun: a.0.clone(),
@@ -587,6 +597,15 @@ impl World {
         });
         self.next_task += 1;
         true
+    }
+    /// Tasks stay in the order they were created, so their ids are sorted.
+    fn task_index(&self, id: u64) -> Option<usize> {
+        self.tasks.binary_search_by_key(&id, |t| t.id).ok()
+    }
+    fn forget(&mut self, t: &Task) {
+        if let Some(o) = self.object_mut(t.owner) {
+            o.started.retain(|id| *id != t.id)
+        }
     }
     fn fault(&mut self, name: &str, e: Error) {
         self.note(true, format!("{name} stopped at line {}: {}", e.at.line, e.message))
@@ -628,7 +647,9 @@ impl World {
         self.in_tasks = true;
         for id in self.tasks.iter().map(|t| t.id).collect::<Vec<_>>() {
             let now = self.tick_no;
-            let Some(t) = self.tasks.iter_mut().find(|t| t.id == id && !t.dead && t.wake <= now) else { continue };
+            let Some(t) = self.task_index(id).map(|i| &mut self.tasks[i]).filter(|t| !t.dead && t.wake <= now) else {
+                continue;
+            };
             let mut f = t.frame.take().expect("frame");
             let mut state = Some((t.stepped, t.wake));
             let name = t.fun.name.clone();
@@ -637,14 +658,16 @@ impl World {
             if let Err(e) = out {
                 self.fault(&name, e)
             }
-            if let Some(t) = self.tasks.iter_mut().find(|t| t.id == id) {
+            if let Some(t) = self.task_index(id).map(|i| &mut self.tasks[i]) {
                 (t.stepped, t.wake) = state.unwrap();
                 t.dead = !again;
                 t.frame = again.then_some(f)
             }
         }
         self.in_tasks = false;
-        self.tasks.retain(|t| !t.dead);
+        for t in self.tasks.extract_if(.., |t| t.dead).collect::<Vec<_>>() {
+            self.forget(&t)
+        }
         self.each(false, &BTreeMap::new());
         true
     }
