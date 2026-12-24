@@ -1,0 +1,60 @@
+--- a/rust_host/src/gameplay.rs
++++ b/rust_host/src/gameplay.rs
+@@ -9,5 +9,5 @@ const DASH_TIME: Duration = Duration::from_millis(150);
+ 
+ #[derive(Component, Default)]
+-#[require(Overrides, Motion, JumpWindow)]
++#[require(Overrides, Motion, JumpWindow, DashesLeft)]
+ pub struct Velocity(Vec3);
+ 
+@@ -31,4 +31,14 @@ struct Dash {
+ }
+ 
++/// Dashes left until the next jump.
++#[derive(Component)]
++struct DashesLeft(u32);
++
++impl Default for DashesLeft {
++    fn default() -> Self {
++        DashesLeft(3)
++    }
++}
++
+ pub fn plugin(app: &mut App) {
+     app.add_observer(|add: On<Add<Player>>, mut commands: Commands| {
+@@ -53,9 +63,9 @@ fn jump(
+     controls: Res<Controls>,
+     tuning: Res<Tuning>,
+-    mut players: Query<(&Body, &Overrides, &mut Velocity, &mut JumpWindow)>,
++    mut players: Query<(&Body, &Overrides, &mut Velocity, &mut JumpWindow, &mut DashesLeft)>,
+ ) {
+     // Half a tick of slack, so rounding cannot cost the player the last tick
+     let within = |since: Option<Duration>, limit| since.is_some_and(|t| t <= limit + time.delta() / 2);
+-    for (body, overrides, mut velocity, mut window) in &mut players {
++    for (body, overrides, mut velocity, mut window, mut dashes) in &mut players {
+         let age = |t: Option<Duration>| t.map(|t| t + time.delta());
+         window.grounded = if body.grounded { Some(Duration::ZERO) } else { age(window.grounded) };
+@@ -65,4 +75,5 @@ fn jump(
+             velocity.0.y = overrides.jump_speed.unwrap_or(tuning.jump_speed);
+             *window = JumpWindow::default();
++            dashes.0 = 3;
+         }
+     }
+@@ -81,5 +92,5 @@ fn start_dash(
+     controls: Res<Controls>,
+     tuning: Res<Tuning>,
+-    players: Query<Entity, With<Velocity>>,
++    mut players: Query<(Entity, &mut DashesLeft)>,
+     mut commands: Commands,
+ ) {
+@@ -88,5 +99,9 @@ fn start_dash(
+         return;
+     }
+-    for player in &players {
++    for (player, mut dashes) in &mut players {
++        if dashes.0 == 0 {
++            continue;
++        }
++        dashes.0 -= 1;
+         commands.entity(player).insert(Dash {
+             direction,

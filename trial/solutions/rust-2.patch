@@ -1,0 +1,22 @@
+--- a/rust_host/src/gameplay.rs
++++ b/rust_host/src/gameplay.rs
+@@ -21,4 +21,5 @@ struct JumpWindow {
+     grounded: Option<Duration>,
+     pressed: Option<Duration>,
++    extra_used: bool,
+ }
+ 
+@@ -62,4 +63,13 @@ fn jump(
+         window.pressed = if controls.jump { Some(Duration::ZERO) } else { age(window.pressed) };
+ 
++        if body.grounded {
++            window.extra_used = false;
++        }
++        let extra =
++            controls.jump && !window.extra_used && !within(window.grounded, tuning.coyote_time) && !body.grounded;
++        if extra {
++            velocity.0.y = overrides.jump_speed.unwrap_or(tuning.jump_speed);
++            *window = JumpWindow { extra_used: true, ..default() };
++        }
+         if within(window.grounded, tuning.coyote_time) && within(window.pressed, tuning.jump_buffer) {
+             velocity.0.y = overrides.jump_speed.unwrap_or(tuning.jump_speed);
