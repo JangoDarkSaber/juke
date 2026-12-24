@@ -39,9 +39,12 @@ impl Plugin for LuaPlugin {
 
 fn join(add: On<Add<Player>>, mut commands: Commands, players: Query<&Player>, mut lua: NonSendMut<World>) {
     let p = players.get(add.entity).expect("just added");
-    let Some(id) = lua.spawn("Player", p.name) else {
-        error!("the gameplay code does not define Player");
-        return;
+    let id = match lua.spawn("Player", p.name) {
+        Ok(id) => id,
+        Err(why) => {
+            error!("{why}");
+            return;
+        }
     };
     if p.own_jump_speed.is_some() {
         lua.set_own(id, JUMP_SPEED, p.own_jump_speed);

@@ -214,6 +214,29 @@ fn a_change_that_running_code_could_trip_over_waits_and_a_loop_lets_it_in() {
 }
 
 #[test]
+fn a_loop_between_two_rounds_can_be_removed_or_lose_its_owner() {
+    let removed = LIFT.replace("    self:loop(\"patrol\")\n", "").replace("Lift:patrol()", "Lift:ride()");
+    for owner_leaves in [false, true] {
+        let mut p = Play::new(LIFT);
+        let lift = p.add("Lift", "Lift");
+        p.run(30);
+        // hold a save back until the round has ended, without letting it in
+        while let Reload::Waiting(_) = p.w.load(&removed) {
+            p.run(1);
+            if owner_leaves && p.at[lift][1] == 0.0 {
+                p.run(40);
+                p.w.remove(lift);
+            }
+        }
+        p.run(100);
+        assert_eq!(p.said(), "");
+        if !owner_leaves {
+            assert!(p.w.history().contains("patrol on Lift stopped: an edit removed it"), "{}", p.w.history());
+        }
+    }
+}
+
+#[test]
 fn code_that_never_ends_is_pointed_out_after_an_edit() {
     let endless = LIFT
         .replace("self:loop(", "self:start(")
@@ -312,6 +335,16 @@ fn the_same_fault_in_every_tick_is_reported_once_after_each_save() {
     p.live(&format!("{source}\n"));
     p.run(100);
     assert_eq!(p.w.messages().len(), 1);
+}
+
+#[test]
+fn a_save_reaches_thousands_of_objects() {
+    let mut p = Play::new(GUARD);
+    let all: Vec<usize> = (0..20_000).map(|_| p.add("Player", "Ada")).collect();
+    p.live(&GUARD.replace("self.health = 100", "self.health = 100 self.armor = 5"));
+    p.run(1);
+    assert!(all.iter().all(|id| p.get::<i32>(*id, "armor") == 5));
+    assert_eq!(p.said(), "");
 }
 
 #[test]

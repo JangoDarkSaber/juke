@@ -98,11 +98,13 @@ impl World {
         };
         load().unwrap_or_else(|e| Reload::Refused(place(&e.to_string())))
     }
-    pub fn spawn(&mut self, class: &str, name: &str) -> Option<usize> {
+    pub fn spawn(&mut self, class: &str, name: &str) -> std::result::Result<usize, String> {
         let made = self.library.get::<Function>("spawn").and_then(|f| f.call((class, name)));
-        let (object, body): (Option<Table>, Option<Table>) = made.ok()?;
-        self.objects.push(Some(Object { object: object?, body: body? }));
-        Some(self.objects.len() - 1)
+        let (Some(object), Some(body)): (Option<Table>, Option<Table>) = made.map_err(|e| e.to_string())? else {
+            return Err(format!("the gameplay code does not define {class}"));
+        };
+        self.objects.push(Some(Object { object, body }));
+        Ok(self.objects.len() - 1)
     }
     /// The Lua object itself, for a host that needs to hand it to another or read what it remembers.
     pub fn object(&self, id: usize) -> Option<&Table> {

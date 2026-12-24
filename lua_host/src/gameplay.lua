@@ -13,7 +13,7 @@ local running -- the task whose code is running now
 
 local LAST_MESSAGES, LAST_HISTORY = 200, 50
 
---- Counts every call into game code, so the host can tell one endless call from many short ones.
+--- Goes up with every call into game code and every object handled, so the host can tell endless work from a lot of work.
 calls = 0
 
 local reported = {} -- faults since the last save. The same one in every tick is reported once.
@@ -94,7 +94,7 @@ local function finish(task, why)
     task.done = true
     if info[task.owner].tasks[task.name] == task then info[task.owner].tasks[task.name] = nil end
     tidy(task)
-    if coroutine.status(task.thread) == "suspended" then coroutine.close(task.thread) end
+    if task.thread and coroutine.status(task.thread) == "suspended" then coroutine.close(task.thread) end
     if why then remember("%s on %s stopped: %s", task.name, task.owner_name, why) end
 end
 
@@ -124,7 +124,9 @@ end
 
 local function run(task)
     task.class = info[task.owner].class
-    task.thread = coroutine.create(rawget(task.class, task.name))
+    local action = rawget(task.class, task.name)
+    if not action then return finish(task, "an edit removed it") end
+    task.thread = coroutine.create(action)
     resume(task, task.owner, table.unpack(task.args, 1, task.args.n))
 end
 
@@ -429,8 +431,9 @@ end
 
 --- Checks everything first, then changes everything together, or changes nothing.
 local function swap_in(new)
-    local plans, lost, changes = {}, {}, {}
+    local plans, lost, changes, kept = {}, {}, {}, {}
     for _, object in ipairs(objects) do
+        calls = calls + 1
         local class = info[object].class
         local new_class, name = new.classes[specs[class].kind], specs[class].kind
         if not new_class then return "refused", name .. " is still used by objects in the level" end
@@ -444,23 +447,27 @@ local function swap_in(new)
         end
         plans[#plans + 1] = plan(object, new_class, lost[new_class])
     end
+    for name, was in pairs(version.locals) do
+        local now, _, value = new.locals[name], debug.getupvalue(was.action, was.index)
+        if not same(value, was.first) then -- the game changed it while playing, so it is state
+            kept[name] = { now = now and now.kind == kind(value) and now, value = value, first = was.first }
+        end
+    end
 
     -- Nothing below can fail.
     for _, p in ipairs(plans) do
+        calls = calls + 1
         for key in pairs(p.clear) do rawset(p.object, key, nil) end
         for key, value in pairs(p.set) do rawset(p.object, key, value) end
         info[p.object].class = p.class
         setmetatable(p.object, p.class)
     end
-    for name, was in pairs(version.locals) do
-        local now, _, value = new.locals[name], debug.getupvalue(was.action, was.index)
-        if not same(value, was.first) then -- the game changed it while playing, so it is state
-            if now and now.kind == kind(value) then
-                debug.setupvalue(now.action, now.index, value)
-                now.first = was.first
-            else
-                say(false, name .. " had changed while playing, and its value is lost")
-            end
+    for name, k in pairs(kept) do
+        if k.now then
+            debug.setupvalue(k.now.action, k.now.index, k.value)
+            k.now.first = k.first
+        else
+            say(false, name .. " had changed while playing, and its value is lost")
         end
     end
     for name, class in pairs(new.classes) do
@@ -579,6 +586,7 @@ function world.step(input)
     end
     for i = #tasks, kept + 1, -1 do tasks[i] = nil end
     for i = 1, #objects do
+        calls = calls + 1
         -- One object with a broken speed must not stop the others
         local object = objects[i]
         if not pcall(travel, object.body, dt) then
@@ -606,6 +614,15 @@ end
 function world.history() return table.concat(history, "\n") end
 function world.input(x, y, jump, dash)
     return { move = vec(x, 0, y), jump = { pressed = jump }, dash = { pressed = dash } }
+end
+
+for name, action in pairs(world) do
+    if type(action) == "function" then
+        world[name] = function(...)
+            calls = calls + 1
+            return action(...)
+        end
+    end
 end
 
 return world
