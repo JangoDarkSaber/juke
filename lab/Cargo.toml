@@ -1,0 +1,8 @@
+[package]
+name = "lab"
+version = "0.1.0"
+edition = "2024"
+description = "Everything both versions of the jump lab share: scene, controls, physics, file saving and test tools."
+
+[dependencies]
+bevy.workspace = true

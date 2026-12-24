@@ -347,7 +347,7 @@ const Volley = (() => {
     initial(x, body) { return x.t.k === 'handle' ? x.t.of.name === 'CharacterBody' ? body : null : x.t.k === 'ref' ? { type: x.t.name, over: {} } : x.has ? x.v : x.t.k === 'bool' ? false : x.t.vec ? [0, 0, 0] : 0; }
     destroy(h) { const o = this.lookup(h); if (!o) return; this.slots[h.slot].obj = null; this.tasks = this.tasks.filter(t => { const mine = t.owner.slot === h.slot && t.owner.gen === h.gen; if (mine) t.dead = true; return !mine; }); const b = o.f.body; if (b && this.lookup(b)) this.slots[b.slot].obj = null; }
     start(owner, key, action) {
-      const old = key && this.tasks.find(t => t.key === key && t.owner.slot === owner.slot && t.owner.gen === owner.gen);
+      const old = key !== null && this.tasks.find(t => t.key === key && t.owner.slot === owner.slot && t.owner.gen === owner.gen);
       if (!this.lookup(owner) || this.tasks.length - (old ? 1 : 0) >= this.maxTasks) return { ok: false };
       if (old) { old.dead = true; this.tasks.splice(this.tasks.indexOf(old), 1); }
       const t = { id: this.nextTask++, key, owner, fn: action.fn, wake: this.inTasks ? this.tickNo + 1 : this.tickNo, stepped: -1 }; t.frame = frame(action.fn, action.args.slice()); t.frame.task = t; this.tasks.push(t); return { ok: true };

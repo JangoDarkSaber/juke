@@ -1,7 +1,14 @@
 [workspace]
 resolver = "3"
-members = ["runtime", "bevy_host"]
+members = ["runtime", "lab", "bevy_host", "rust_host"]
 default-members = ["bevy_host"]
+
+[workspace.dependencies]
+# Only what the lab uses. Leaving out gamepads and native Wayland means Linux needs no extra packages.
+bevy = { version = "0.20.1", default-features = false, features = [
+    "std", "async_executor", "multi_threaded", "bevy_asset", "bevy_log", "bevy_state", "bevy_winit", "x11",
+    "default_font", "2d_bevy_render", "ui_bevy_render", "bevy_picking", "ui_picking", "bevy_ui_widgets",
+] }
 
 # Keep our own code quick to rebuild, but run the engine at full speed.
 [profile.dev]

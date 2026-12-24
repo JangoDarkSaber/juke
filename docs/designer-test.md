@@ -1,5 +1,7 @@
 # Designer test: the jump lab
 
+> This short test covers Volley on its own. To compare it with Rust, use [the trial](../trial/README.md) instead.
+
 **Question:** can a game designer change how a character feels, in a running game, without a programmer?
 
 This session cannot tell you whether designers *prefer* Volley, because they have nothing to compare it with. For that, run the same tasks again on a Rust version whose numbers live in a settings file that reloads (build A in Draft 2.1), and swap the order for half the people.
@@ -7,7 +9,7 @@ This session cannot tell you whether designers *prefer* Volley, because they hav
 ## Before they arrive
 
 - Find 3 to 5 working game designers who have not seen Volley. Aim for at least one who never writes code.
-- Run `cargo run -- --log` once, so the slow first build is done. Restore the original `game/player.vol`, delete any old `game/session-log.csv`, then start it again.
+- Run `cargo run -- --log` once, so the slow first build is done. Restore the original `game/player.vol`, delete any old `game/session-log-vol.csv`, then start it again.
 - Put the game and the text editor side by side, with `game/player.vol` open.
 - Allow 30 minutes each. Ask before you record the screen.
 
@@ -41,7 +43,7 @@ For task 6, one answer is to add `&& body.on_ground` to the line that checks `in
 | Times you helped | | | | | | |
 | Exact words when confused | | | | | | |
 
-`game/session-log.csv` records every save: whether it went in, how long it took, and the message they saw.
+`game/session-log-vol.csv` records every save: whether it went in, how long it took, and the message they saw.
 
 ## Ask at the end
 

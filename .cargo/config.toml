@@ -1,0 +1,5 @@
+[alias]
+# How fast each version runs with many players
+bench-both = "run --release -p rust_jump_lab --example bench"
+# Check a tester's work: cargo trial volley 2
+trial = "run -q -p rust_jump_lab --example trial --"

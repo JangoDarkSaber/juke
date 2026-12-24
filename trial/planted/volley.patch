@@ -1,0 +1,9 @@
+--- a/game/player.vol
++++ b/game/player.vol
+@@ -45,5 +45,5 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
+ 
+     // Move at the average of this tick's start and end speeds, so the tick rate cannot change the jump
+-    let fall = p.tuning.gravity * dt
++    let fall = p.tuning.gravity
+     p.vel.y -= fall
+     p.push.y += fall * dt * 0.5
