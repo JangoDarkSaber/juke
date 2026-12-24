@@ -1,0 +1,60 @@
+--- a/rust_host/src/gameplay.rs
++++ b/rust_host/src/gameplay.rs
+@@ -31,16 +31,40 @@ struct Dash {
+ }
+ 
++/// Present after a hard landing. Blocks running, jumping and dashing.
++#[derive(Component)]
++struct Stunned(Timer);
++
+ pub fn plugin(app: &mut App) {
+     app.add_observer(|add: On<Add<Player>>, mut commands: Commands| {
+         commands.entity(add.entity).insert(Velocity::default());
+     })
+-    .add_systems(FixedUpdate, (run, jump, fall, start_dash, dash, travel).chain());
++    .add_systems(FixedUpdate, (stun, run, jump, fall, start_dash, dash, travel).chain());
++}
++
++fn stun(time: Res<Time>, mut players: Query<(Entity, &Body, &Velocity, Option<&mut Stunned>)>, mut commands: Commands) {
++    for (player, body, velocity, stunned) in &mut players {
++        if body.grounded && velocity.0.y < -7.0 {
++            commands.entity(player).insert(Stunned(Timer::from_seconds(0.5, TimerMode::Once))).remove::<Dash>();
++        } else if let Some(mut stunned) = stunned
++            && stunned.0.tick(time.delta()).is_finished()
++        {
++            commands.entity(player).remove::<Stunned>();
++        }
++    }
+ }
+ 
+-fn run(controls: Res<Controls>, tuning: Res<Tuning>, mut players: Query<(&Body, &mut Velocity, &mut Motion)>) {
+-    for (body, mut velocity, mut motion) in &mut players {
++fn run(
++    controls: Res<Controls>,
++    tuning: Res<Tuning>,
++    mut players: Query<(&Body, &mut Velocity, &mut Motion, Has<Stunned>)>,
++) {
++    for (body, mut velocity, mut motion, stunned) in &mut players {
+         motion.0 = Vec3::ZERO;
+         velocity.0.x = controls.direction.x * tuning.run_speed;
+         velocity.0.z = controls.direction.y * tuning.run_speed;
++        if stunned {
++            velocity.0.x = 0.0;
++            velocity.0.z = 0.0;
++        }
+         if body.grounded {
+             velocity.0.y = velocity.0.y.max(0.0);
+@@ -53,5 +77,5 @@ fn jump(
+     controls: Res<Controls>,
+     tuning: Res<Tuning>,
+-    mut players: Query<(&Body, &Overrides, &mut Velocity, &mut JumpWindow)>,
++    mut players: Query<(&Body, &Overrides, &mut Velocity, &mut JumpWindow), Without<Stunned>>,
+ ) {
+     // Half a tick of slack, so rounding cannot cost the player the last tick
+@@ -81,5 +105,5 @@ fn start_dash(
+     controls: Res<Controls>,
+     tuning: Res<Tuning>,
+-    players: Query<Entity, With<Velocity>>,
++    players: Query<Entity, (With<Velocity>, Without<Stunned>)>,
+     mut commands: Commands,
+ ) {

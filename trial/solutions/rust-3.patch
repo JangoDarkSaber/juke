@@ -1,0 +1,43 @@
+--- a/rust_host/src/gameplay.rs
++++ b/rust_host/src/gameplay.rs
+@@ -9,5 +9,5 @@ const DASH_TIME: Duration = Duration::from_millis(150);
+ 
+ #[derive(Component, Default)]
+-#[require(Overrides, Motion, JumpWindow)]
++#[require(Overrides, Motion, JumpWindow, DashCooldown)]
+ pub struct Velocity(Vec3);
+ 
+@@ -31,4 +31,8 @@ struct Dash {
+ }
+ 
++/// Counts down to the next dash.
++#[derive(Component, Default)]
++struct DashCooldown(Timer);
++
+ pub fn plugin(app: &mut App) {
+     app.add_observer(|add: On<Add<Player>>, mut commands: Commands| {
+@@ -79,14 +83,22 @@ fn fall(time: Res<Time>, tuning: Res<Tuning>, mut players: Query<(&mut Velocity,
+ 
+ fn start_dash(
++    time: Res<Time>,
+     controls: Res<Controls>,
+     tuning: Res<Tuning>,
+-    players: Query<Entity, With<Velocity>>,
++    mut players: Query<(Entity, &mut DashCooldown)>,
+     mut commands: Commands,
+ ) {
++    for (_, mut cooldown) in &mut players {
++        cooldown.0.tick(time.delta());
++    }
+     let direction = Vec3::new(controls.direction.x, 0.0, controls.direction.y).normalize_or_zero();
+     if !controls.dash || direction == Vec3::ZERO {
+         return;
+     }
+-    for player in &players {
++    for (player, mut cooldown) in &mut players {
++        if !cooldown.0.is_finished() {
++            continue;
++        }
++        cooldown.0 = Timer::from_seconds(1.0, TimerMode::Once);
+         commands.entity(player).insert(Dash {
+             direction,

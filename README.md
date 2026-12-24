@@ -38,6 +38,7 @@ The `-` and `+` buttons edit the same file. Add `-- --log` to record every save 
 | `runtime/` | Compiler, bytecode machine, tasks and reload, with no dependencies. Its only public interface is `include/volley.h` |
 | `bevy_host/` | The Volley version: `ffi.rs` wraps the C interface, `plugin.rs` runs ticks and reloads the code |
 | `rust_host/` | The Rust version: `gameplay.rs` moves the player, `tuning.rs` reloads the settings. Its `tests/` and `examples/` play both versions and compare them |
+| `trial/` | Seven development tasks for testing both versions with real people |
 | `c_host/` | Two plain C programs. `replay.c` replays a recorded game, and `misuse.c` makes wrong calls on purpose |
 | `browser/` | The browser version of the runtime, used to check the Rust one. `python3 browser/build.py` builds the playable page |
 | `docs/` | The language spec (Draft 2.1) and the plan for testing with designers |

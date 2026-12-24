@@ -1,0 +1,9 @@
+--- a/game/player.ron
++++ b/game/player.ron
+@@ -2,5 +2,5 @@
+ (
+     run_speed: 6.0,
+-    jump_speed: 7.5,
++    jump_speed: 8.5,
+     gravity: 20.0,
+     dash_speed: 12.0,

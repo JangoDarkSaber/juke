@@ -1,0 +1,22 @@
+--- a/game/player.vol
++++ b/game/player.vol
+@@ -20,4 +20,5 @@ struct Player {
+     air_time: Seconds = LONG_AGO
+     press_age: Seconds = LONG_AGO
++    dashes_left: f32 = 3.0
+ }
+ 
+@@ -40,4 +41,5 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
+        p.press_age <= p.tuning.jump_buffer + slack {
+         p.vel.y = p.tuning.jump_speed
++        p.dashes_left = 3.0
+         p.air_time = LONG_AGO
+         p.press_age = LONG_AGO
+@@ -50,5 +52,6 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
+ 
+     let dir = Vec3(input.move.x, 0.0, input.move.y)
+-    if input.dash.pressed && !dir.is_zero() {
++    if input.dash.pressed && !dir.is_zero() && p.dashes_left > 0.0 {
++        p.dashes_left -= 1.0
+         let action = dash(me, dir.normalized(), p.tuning.dash_speed)
+         if me.replace("dash", action).is_err() { log.warn("Dash unavailable") }

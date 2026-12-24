@@ -1,0 +1,9 @@
+--- a/game/player.vol
++++ b/game/player.vol
+@@ -6,5 +6,5 @@ const LONG_AGO = 99s
+ struct Tuning {
+     run_speed: Speed = 6mps
+-    jump_speed: Speed = 7.5mps
++    jump_speed: Speed = 8.5mps
+     gravity: Acceleration = 20mps2
+     dash_speed: Speed = 12mps

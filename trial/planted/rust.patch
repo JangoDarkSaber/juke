@@ -1,0 +1,9 @@
+--- a/rust_host/src/gameplay.rs
++++ b/rust_host/src/gameplay.rs
+@@ -72,5 +72,5 @@ fn jump(
+ fn fall(time: Res<Time>, tuning: Res<Tuning>, mut players: Query<(&mut Velocity, &mut Motion)>) {
+     for (mut velocity, mut motion) in &mut players {
+-        let speed_lost = tuning.gravity * time.delta_secs();
++        let speed_lost = tuning.gravity;
+         velocity.0.y -= speed_lost;
+         motion.0.y += speed_lost * time.delta_secs() * 0.5;

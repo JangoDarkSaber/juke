@@ -1,0 +1,27 @@
+--- a/game/player.vol
++++ b/game/player.vol
+@@ -20,4 +20,5 @@ struct Player {
+     air_time: Seconds = LONG_AGO
+     press_age: Seconds = LONG_AGO
++    boost: f32 = 1.0
+ }
+ 
+@@ -31,6 +32,6 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
+     p.press_age = if input.jump.pressed { 0s } else { p.press_age + dt }
+ 
+-    p.vel.x = input.move.x * p.tuning.run_speed
+-    p.vel.z = input.move.y * p.tuning.run_speed
++    p.vel.x = input.move.x * p.tuning.run_speed * p.boost
++    p.vel.z = input.move.y * p.tuning.run_speed * p.boost
+     if body.on_ground && p.vel.y < 0mps { p.vel.y = 0mps }
+ 
+@@ -66,4 +67,9 @@ async fn dash(me: Handle<Player>, dir: Vec3, speed: Speed) {
+         previous = distance
+     }
++    var p = me.get() else { return }
++    p.boost = 1.5
++    await sleep(2s)
++    var later = me.get() else { return }
++    later.boost = 1.0
+ }
+ 

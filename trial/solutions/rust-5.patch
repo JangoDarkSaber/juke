@@ -1,0 +1,48 @@
+--- a/rust_host/src/gameplay.rs
++++ b/rust_host/src/gameplay.rs
+@@ -31,16 +31,25 @@ struct Dash {
+ }
+ 
++/// Present for a while after a dash. Running is faster.
++#[derive(Component)]
++struct Boost(Timer);
++
+ pub fn plugin(app: &mut App) {
+     app.add_observer(|add: On<Add<Player>>, mut commands: Commands| {
+         commands.entity(add.entity).insert(Velocity::default());
+     })
+-    .add_systems(FixedUpdate, (run, jump, fall, start_dash, dash, travel).chain());
++    .add_systems(FixedUpdate, (run, jump, fall, start_dash, dash, boost, travel).chain());
+ }
+ 
+-fn run(controls: Res<Controls>, tuning: Res<Tuning>, mut players: Query<(&Body, &mut Velocity, &mut Motion)>) {
+-    for (body, mut velocity, mut motion) in &mut players {
++fn run(
++    controls: Res<Controls>,
++    tuning: Res<Tuning>,
++    mut players: Query<(&Body, &mut Velocity, &mut Motion, Has<Boost>)>,
++) {
++    for (body, mut velocity, mut motion, boosted) in &mut players {
++        let speed = tuning.run_speed * if boosted { 1.5 } else { 1.0 };
+         motion.0 = Vec3::ZERO;
+-        velocity.0.x = controls.direction.x * tuning.run_speed;
+-        velocity.0.z = controls.direction.y * tuning.run_speed;
++        velocity.0.x = controls.direction.x * speed;
++        velocity.0.z = controls.direction.y * speed;
+         if body.grounded {
+             velocity.0.y = velocity.0.y.max(0.0);
+@@ -104,5 +113,13 @@ fn dash(time: Res<Time>, mut players: Query<(Entity, &mut Dash, &mut Motion)>, m
+         motion.0 += dash.direction * dash.distance * (after - before);
+         if dash.timer.is_finished() {
+-            commands.entity(player).remove::<Dash>();
++            commands.entity(player).remove::<Dash>().insert(Boost(Timer::from_seconds(2.0, TimerMode::Once)));
++        }
++    }
++}
++
++fn boost(time: Res<Time>, mut players: Query<(Entity, &mut Boost)>, mut commands: Commands) {
++    for (player, mut boost) in &mut players {
++        if boost.0.tick(time.delta()).is_finished() {
++            commands.entity(player).remove::<Boost>();
+         }
+     }
