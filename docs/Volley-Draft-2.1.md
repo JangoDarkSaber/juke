@@ -2,6 +2,8 @@
 
 **A language for game developers · Draft 2.1 · 24 December 2026**
 
+> **Overtaken on 25 December 2026:** the plan with two tiers below is dropped. Volley becomes one language for gameplay and engine code, compiled to native code. [rules.md](rules.md) has its rules. What this draft says about time, tuning and live edits still holds.
+
 One language, two tiers. The first release lets a designer change a jump in a running game. The second stage tests whether the same language should also own the memory and parallel work behind that game.
 
 **What changed since draft 2.** Bevy is the first host. Every host must use the C interface, Bevy included. Running the player controller exposed three timing problems, and all three are fixed here: tweens that ran a tick too long (section 2), movement lost between back-to-back tweens (section 2), and jumps whose height depended on the tick rate (section 5). Section 11 lists every rule and its status.
