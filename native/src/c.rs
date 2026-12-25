@@ -12,7 +12,8 @@ struct C<'a> {
     file: String,
     /// The first task of each kind, in the list of all of them.
     tasks: Vec<usize>,
-    /// Functions that look a value up through a link, by the columns that it can be in.
+    /// Functions that look a value up through a link, by the columns that it can be in, and whether that is a vector.
+    /// Those that only ask whether a link leads to one of several kinds have no column.
     reach: BTreeMap<(Vec<(usize, usize)>, bool), usize>,
     helpers: String,
     out: String,
@@ -48,8 +49,8 @@ pub fn write(p: &Program, file: &str) -> String {
             c.function()
         }
     }
-    for k in 0..p.kinds.len() {
-        if let Some(f) = p.kinds[k].update {
+    for (k, kind) in p.kinds.iter().enumerate() {
+        if let Some(f) = kind.update {
             c.f = f;
             c.update(k)
         }
@@ -409,8 +410,10 @@ impl C<'_> {
                     ),
                 )
             }
-            St::Needs(x) => {
+            St::Needs(x, kinds) => {
                 let x = self.expr(x, line);
+                let is = self.is_one(kinds, &x);
+                let x = format!("{is} ? {x} : 0");
                 self.line(line, &format!("w->rt->need(w, {x}, {line});"));
                 self.over()
             }
@@ -521,6 +524,22 @@ impl C<'_> {
             }
         }
     }
+    /// Whether a link leads to one of these kinds. After a live edit it can lead to an object that has lost the part.
+    fn is_one(&mut self, kinds: &[usize], l: &str) -> String {
+        if let [k] = kinds {
+            return format!("(v_kind(w, b, {l}) == {k})");
+        }
+        let n = self.reach.len();
+        let id = *self.reach.entry((kinds.iter().map(|k| (*k, usize::MAX)).collect(), false)).or_insert(n);
+        if id == n {
+            let all: String = kinds.iter().map(|k| format!("case {k}: ")).collect();
+            let _ = writeln!(
+                self.helpers,
+                "static inline _Bool is{id}(VWorld *w, const VBound *b, VLink l) {{\n    switch (v_kind(w, b, l)) {{ {all}return 1; default: return 0; }}\n}}"
+            );
+        }
+        format!("is{id}(w, b, {l})")
+    }
     fn reach(&mut self, at: Vec<(usize, usize)>, vec: bool) -> String {
         let n = self.reach.len();
         let id = *self.reach.entry((at.clone(), vec)).or_insert(n);
@@ -613,7 +632,10 @@ impl C<'_> {
             Expr::LerpVec(v) => format!("v_lerp_vec({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),
             Expr::IsZero(v) => format!("v_is_zero({})", e!(v)),
             Expr::Normalized(v) => format!("v_normalized({})", e!(v)),
-            Expr::Exists(l) => format!("(v_kind(w, b, {}) >= 0)", e!(l)),
+            Expr::Exists(l, kinds) => {
+                let l = e!(l);
+                self.is_one(kinds, &l)
+            }
             Expr::Within(p, d) => format!("v_within(w, {}, {})", self.place(p, 0, line), e!(d)),
             Expr::Finished(p) => format!("(w->tick >= {})", self.place(p, 0, line)),
             Expr::IsOn(p) => format!("v_is_on(w, &{})", self.place(p, 0, line)),

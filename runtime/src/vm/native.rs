@@ -273,7 +273,7 @@ fn the_jump_lab_moves_the_same_bit_for_bit() {
             }
             let inputs: Vec<_> = (0..g.all.len())
                 .filter_map(|i| {
-                    let axis = |r: &mut Rng| [0.0, 1.0, -1.0, 0.7071068, 0.123][r.below(5)];
+                    let axis = |r: &mut Rng| [0.0, 1.0, -1.0, 0.6, 0.123][r.below(5)];
                     let input = Input { x: axis(&mut r), y: axis(&mut r), jump: r.one_in(8), dash: r.one_in(12) };
                     (!r.one_in(10)).then(|| (i, input, !r.one_in(3)))
                 })

@@ -63,6 +63,16 @@ object Guard {
     eyes_glow: Flag
     glows = false
     hits = 0
+    other: Health?
+    function look() {
+        target = none
+        return true
+    }
+    function find() {
+        if glows { return none }
+        if target { return target }
+        return other
+    }
 
     on update {
         glows = eyes_glow.is_on()
@@ -354,6 +364,31 @@ fn mistakes_are_found_before_the_game_runs() {
     };
     for (got, want) in [
         (in_update("target.hurt(5)"), "target may be missing. Check it first with \"if target\""),
+        // what is certain in one place is not certain in another
+        (
+            in_update("if target and look() { target.hurt(1) }"),
+            "target may be missing. Check it first with \"if target\"",
+        ),
+        (
+            in_update("if target { look()\n target.hurt(1) }"),
+            "target may be missing. Check it first with \"if target\"",
+        ),
+        (
+            in_update("if target { target = other\n target.hurt(1) }"),
+            "target may be missing. Check it first with \"if target\"",
+        ),
+        (
+            in_task("if hits > 5 { needs other }\n if other { wait 1s\n other.hurt(1) }"),
+            "other may be missing. Check it first with \"if other\"",
+        ),
+        (
+            in_task("let e = other\n if hits > 5 { needs e }\n if e { wait 1s\n e.hurt(1) }"),
+            "e may be missing. Check it first with \"if e\"",
+        ),
+        (
+            in_update("find().hurt(1)"),
+            "find may find nobody. Keep what it gives back with \"let\", and check that first",
+        ),
         (in_update("hits += 1s"), "cannot add a plain number and a time"),
         (in_update("hits = wind_up"), "hits needs a plain number, but this is a time"),
         (in_update("damage = 5"), "damage is a tuning value. Code can read it, but not change it"),
@@ -371,7 +406,7 @@ fn mistakes_are_found_before_the_game_runs() {
         (in_task("start attack(enemy, 1)"), "attack takes 1 value, not 2"),
         (
             message(&GUARDS.replace("        needs enemy\n", "        enemy.hurt(1)\n")),
-            "41: enemy may be gone by now, because time has passed. Write \"needs enemy\" to end with it, or check \"if enemy\"",
+            "51: enemy may be gone by now, because time has passed. Write \"needs enemy\" to end with it, or check \"if enemy\"",
         ),
         (message("object A {\n    x = 1\n    x = 2\n}"), "3: x already means something in A"),
         (
@@ -406,6 +441,9 @@ fn broken_code_never_breaks_the_compiler() {
         let src = [GUARDS, player][i % 2];
         let mut parts: Vec<&str> = src.split_inclusive([' ', '\n', '(', ')', '.']).collect();
         for _ in 0..1 + below(3) {
+            if parts.is_empty() {
+                break;
+            }
             let at = below(parts.len());
             match below(4) {
                 0 => {
@@ -462,6 +500,13 @@ fn live_edits_keep_the_game_and_refuse_what_does_not_fit() {
     run(&mut w, 7);
     assert_eq!(num(&w, bear, "health.amount"), 80.0);
 
+    // someone who has lost the part is nobody to those who look for it
+    w.reload(&next.replace("object Bear {\n    health: Health\n}", "object Bear {\n    honey = 1\n}")).unwrap();
+    attack(&mut w, guard, bear);
+    run(&mut w, 7);
+    assert!(num(&w, guard, "hits") == 2.0 && num(&w, bear, "honey") == 1.0 && said(&mut w).is_empty());
+    w.reload(&next).unwrap();
+
     // what does not fit is refused as a whole
     let refused = |w: &mut World, src: &str| w.reload(src).expect_err("refused");
     attack(&mut w, guard, mage);
@@ -478,7 +523,7 @@ fn live_edits_keep_the_game_and_refuse_what_does_not_fit() {
     );
     let e = refused(&mut w, &next.replace("object Bear", "object Lion"));
     assert_eq!(e.message, "Bear is still used by objects in the level");
-    let Refusal { code: true, line: 47, message, .. } = refused(&mut w, &next.replace("(damage)", "(damge)")) else {
+    let Refusal { code: true, line: 57, message, .. } = refused(&mut w, &next.replace("(damage)", "(damge)")) else {
         panic!()
     };
     assert_eq!(message, "damge is not defined");

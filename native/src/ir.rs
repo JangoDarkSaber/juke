@@ -136,7 +136,8 @@ pub enum St {
         body: usize,
         state: [usize; 5],
     },
-    Needs(Expr),
+    /// Ends the task unless this leads to one of these kinds of object, now and from now on.
+    Needs(Expr, Vec<usize>),
 }
 #[derive(Debug)]
 pub struct Call {
@@ -216,7 +217,8 @@ pub enum Expr {
     LerpVec(Box<[Expr; 3]>),
     IsZero(Box<Expr>),
     Normalized(Box<Expr>),
-    Exists(Box<Expr>),
+    /// Whether this leads to one of these kinds of object.
+    Exists(Box<Expr>, Vec<usize>),
     Within(Place, Box<Expr>),
     Finished(Place),
     IsOn(Place),

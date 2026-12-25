@@ -68,6 +68,17 @@ impl Ty {
             _ => ir::Ty::Link,
         }
     }
+    /// What a value is that is this in one place and that in another: someone here and nobody there is someone who may
+    /// be missing.
+    fn or(&self, other: &Ty) -> Option<Ty> {
+        use Ty::*;
+        match (self, other) {
+            (a, b) if a == b => Some(a.clone()),
+            (Link(a) | Maybe(a), Link(b) | Maybe(b)) if a == b => Some(Maybe(a.clone())),
+            (Link(a) | Maybe(a), Nobody) | (Nobody, Link(a) | Maybe(a)) => Some(Maybe(a.clone())),
+            _ => None,
+        }
+    }
     fn who(&self) -> Option<&Name> {
         if let Ty::Link(n) | Ty::Maybe(n) | Ty::Part(n) = self { Some(n) } else { None }
     }
@@ -531,6 +542,9 @@ impl<'a> Checker<'a> {
         }
         Ok(())
     }
+    fn kinds_of(&self, t: &Ty) -> Vec<usize> {
+        t.who().map(|n| self.seats(n).iter().map(|s| s.kind).collect()).unwrap_or_default()
+    }
     /// Every object that this name can stand for, with the way to the part.
     fn seats(&self, n: &Name) -> Vec<Seat> {
         if self.things[n].is_part {
@@ -625,20 +639,27 @@ impl<'a> Checker<'a> {
                 }
                 self.fits(&t.ty, &v.ty, x.at, &name)?;
                 if let Some(p) = &t.path {
-                    b.here.retain(|h| h != p && !h.starts_with(&format!("{p}.")));
+                    // a field of the same object can be known under another name
+                    if t.place.is_some() && t.ty.who().is_some() {
+                        b.forget_fields()
+                    }
+                    b.here.remove(p);
+                    b.needed.remove(p);
                     if matches!(v.ty, Ty::Link(_)) {
                         b.here.insert(p.clone());
                     }
                 }
                 if let Some(i) = local {
-                    return Ok(put(out, ir::St::Let(i, v.x)));
+                    put(out, ir::St::Let(i, v.x));
+                    return Ok(());
                 }
                 if let Some((l, i)) = axis.filter(|_| t.place.is_none()) {
                     let ir::Expr::Local(l) = *l else { unreachable!() };
                     let new = std::array::from_fn(|j| {
                         if i == j { v.x.clone() } else { ir::Expr::Axis(Box::new(ir::Expr::Local(l)), j) }
                     });
-                    return Ok(put(out, ir::St::Let(l, ir::Expr::Vec(Box::new(new)))));
+                    put(out, ir::St::Let(l, ir::Expr::Vec(Box::new(new))));
+                    return Ok(());
                 }
                 let place = t.place.expect("place");
                 b.touch(&place, matches!(t.ty, Ty::Vec(..)), true);
@@ -647,18 +668,22 @@ impl<'a> Checker<'a> {
             }
             St::If(c, yes, no) => {
                 let (x, (is, is_not)) = self.condition(b, c, out)?;
-                let before = b.here.clone();
+                let (before, needed) = (b.here.clone(), b.needed.clone());
                 b.here.extend(is);
                 let yes = self.block(b, yes)?;
                 let (yes_here, yes_left) = (std::mem::replace(&mut b.here, before), b.returned);
+                let yes_needed = std::mem::replace(&mut b.needed, needed);
                 b.here.extend(is_not);
                 let no = self.block(b, no)?;
                 let no_left = b.returned;
-                b.here = match (yes_left, no_left) {
-                    (true, false) => std::mem::take(&mut b.here),
-                    (false, true) => yes_here,
-                    _ => b.here.intersection(&yes_here).cloned().collect(),
-                };
+                match (yes_left, no_left) {
+                    (true, false) => {}
+                    (false, true) => (b.here, b.needed) = (yes_here, yes_needed),
+                    _ => {
+                        b.here.retain(|h| yes_here.contains(h));
+                        b.needed.retain(|h| yes_needed.contains(h))
+                    }
+                }
                 b.returned = yes_left && no_left;
                 put(out, ir::St::If(x, yes, no))
             }
@@ -670,19 +695,18 @@ impl<'a> Checker<'a> {
                 // a link that it gives back may be gone when someone looks at it again, and that is asked there
                 let ty = v.as_ref().map(|v| v.ty.clone());
                 let show = |t: &Option<Ty>| t.as_ref().map_or("nothing".into(), Ty::show);
-                match &b.gives {
-                    Some(g) if *g != ty => {
-                        return fail(
-                            format!("this gives back {}, and another line gives back {}", show(&ty), show(g)),
-                            s.at,
-                        );
-                    }
-                    _ => {
-                        // the function may call itself further down
-                        self.done.get_mut(&(b.seat.clone(), b.fun.name.clone())).expect("started").1 = ty.clone();
-                        b.gives = Some(ty)
-                    }
-                }
+                let both = match (&b.gives, &ty) {
+                    (None, _) => Some(ty.clone()),
+                    (Some(Some(a)), Some(b)) => a.or(b).map(Some),
+                    (Some(a), b) => (a == b).then(|| b.clone()),
+                };
+                let Some(both) = both else {
+                    let other = show(b.gives.as_ref().expect("an earlier return"));
+                    return fail(format!("this gives back {}, and another line gives back {other}", show(&ty)), s.at);
+                };
+                // the function may call itself further down
+                self.done.get_mut(&(b.seat.clone(), b.fun.name.clone())).expect("started").1 = both.clone();
+                b.gives = Some(both);
                 b.returned = true;
                 put(out, ir::St::Return(v.map(|v| v.x)))
             }
@@ -708,8 +732,8 @@ impl<'a> Checker<'a> {
                         .map(|t| b.local("slide", t));
                     b.facts.can_fail = true;
                     let k = b.seat.kind;
-                    for c in 0..self.out.kinds[k].columns.len() {
-                        if matches!(self.out.kinds[k].columns[c].role, Role::Push | Role::Moves) {
+                    for (c, column) in self.out.kinds[k].columns.iter().enumerate() {
+                        if matches!(column.role, Role::Push | Role::Moves) {
                             b.facts.uses.insert((k, c));
                             b.facts.changes.insert((k, c));
                         }
@@ -741,7 +765,8 @@ impl<'a> Checker<'a> {
                     b.needed.insert(path.clone());
                 }
                 b.facts.can_fail = true;
-                put(out, ir::St::Needs(g.x))
+                let kinds = self.kinds_of(&g.ty);
+                put(out, ir::St::Needs(g.x, kinds))
             }
             St::Start(x) | St::Stop(x) => {
                 let is_start = matches!(s.kind, St::Start(_));
@@ -938,6 +963,13 @@ impl<'a> Checker<'a> {
                 let mut inner = vec![];
                 let (c, (is2, is_not2)) = self.condition(b, r, &mut inner)?;
                 b.here = before;
+                let (mut is, mut is_not) = (is, is_not);
+                if !inner.is_empty() {
+                    // what the right side calls may have changed a field that the left side looked at
+                    b.forget_fields();
+                    is.retain(|h| !h.contains('.'));
+                    is_not.retain(|h| !h.contains('.'))
+                }
                 let both = |a: Vec<String>, b: Vec<String>| [a, b].concat();
                 let facts = if and { (both(is, is2), vec![]) } else { (vec![], both(is_not, is_not2)) };
                 if !inner.is_empty() {
@@ -959,7 +991,8 @@ impl<'a> Checker<'a> {
                     Ty::Bool => Ok((g.x, (vec![], vec![]))),
                     Ty::Link(_) | Ty::Maybe(_) => {
                         b.facts.alone = false;
-                        Ok((I::Exists(Box::new(g.x)), (g.path.into_iter().collect(), vec![])))
+                        let kinds = self.kinds_of(&g.ty);
+                        Ok((I::Exists(Box::new(g.x), kinds), (g.path.into_iter().collect(), vec![])))
                     }
                     _ => {
                         let g = self.value(b, x, out)?;
@@ -1091,7 +1124,9 @@ impl<'a> Checker<'a> {
         }
         let is_local = b.vars.iter().any(|v| *v.0 == *name);
         fail(
-            if is_local && matches!(g.ty, Ty::Link(_)) && b.fun.kind == FunKind::Task {
+            if matches!(on.kind, Ex::Call(..)) {
+                format!("{name} may find nobody. Keep what it gives back with \"let\", and check that first")
+            } else if is_local && matches!(g.ty, Ty::Link(_)) && b.fun.kind == FunKind::Task {
                 format!(
                     "{name} may be gone by now, because time has passed. Write \"needs {name}\" to end with it, or check \"if {name}\""
                 )
@@ -1341,7 +1376,7 @@ impl<'a> Checker<'a> {
         }
         let args = self.args(b, &n, args, &params, at, out)?;
         // whatever it changes, a link in one of our own fields may lead to someone else now
-        b.here.retain(|h| !h.contains('.'));
+        b.forget_fields();
         let into = gives.as_ref().filter(|_| wanted).map(|t| b.local("got", t.ir()));
         out.push(ir::Stmt { line, kind: ir::St::Call(into, ir::Call { who, funs, args }) });
         Ok(into.map(|i| Got::new(gives.expect("type"), I::Local(i))))
@@ -1381,6 +1416,9 @@ impl<'a> Body<'a> {
             self.facts.alone = false;
             self.facts.can_fail = true
         }
+    }
+    fn forget_fields(&mut self) {
+        self.here.retain(|h| !h.contains('.'))
     }
     /// A duration can be too long, unless it is written right here.
     fn may_fail(&mut self, d: &ir::Expr) {
