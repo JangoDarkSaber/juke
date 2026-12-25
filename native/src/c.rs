@@ -208,22 +208,28 @@ impl C<'_> {
     /// An `if` that only decides which value is kept becomes just that, so that a processor can do many at once.
     fn choices(&mut self, b: &[Stmt], when: &str) {
         for s in b {
-            let pick = |new: String, old: &str| if when == "1" { new } else { format!("{when} ? {new} : {old}") };
+            let pick = |t: &str, new: String, old: &str| match t {
+                _ if when == "1" => new,
+                "float" => format!("v_pick({when}, {new}, {old})"),
+                "_Bool" => format!("({when} & {new}) | (!{when} & {old})"),
+                "const char *" => format!("{when} ? {new} : {old}"),
+                t => format!("({t})v_pick_whole({when}, (int64_t){new}, (int64_t){old})"),
+            };
             match &s.kind {
                 St::Let(i, x) => {
-                    let (to, x) = (self.local(*i), self.expr(x, s.line));
-                    let new = if self.fun().locals[*i].1 == Ty::Vec && when != "1" {
-                        format!("v_vec({})", ["x", "y", "z"].map(|a| format!("{when} ? n_.{a} : {to}.{a}")).join(", "))
+                    let (to, x, t) = (self.local(*i), self.expr(x, s.line), c_type(self.fun().locals[*i].1));
+                    let new = if t == "VVec" && when != "1" {
+                        let all = ["x", "y", "z"].map(|a| pick("float", format!("n_.{a}"), &format!("{to}.{a}")));
+                        format!("v_vec({})", all.join(", "))
                     } else {
-                        pick("n_".into(), &to)
+                        pick(t, "n_".into(), &to)
                     };
-                    let t = c_type(self.fun().locals[*i].1);
                     self.line(s.line, &format!("{{ {t} n_ = {x}; {to} = {new}; }}"))
                 }
                 St::Set(p, x) => {
                     let (to, x) = (self.place(p, 0, s.line), self.expr(x, s.line));
                     let t = stored(self.p.kinds[p.at[0].0].columns[p.at[0].1].store);
-                    let new = pick("n_".into(), &to);
+                    let new = pick(t, "n_".into(), &to);
                     self.line(s.line, &format!("{{ {t} n_ = {x}; {to} = {new}; }}"))
                 }
                 St::SetVec(p, x) => {
@@ -231,7 +237,7 @@ impl C<'_> {
                     let all: String = (0..3)
                         .map(|i| {
                             let to = self.place(p, i, s.line);
-                            format!(" {to} = {};", pick(format!("n_.{}", ["x", "y", "z"][i]), &to))
+                            format!(" {to} = {};", pick("float", format!("n_.{}", ["x", "y", "z"][i]), &to))
                         })
                         .collect();
                     self.line(s.line, &format!("{{ VVec n_ = {x};{all} }}"))

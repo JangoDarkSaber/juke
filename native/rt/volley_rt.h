@@ -165,6 +165,16 @@ static inline void v_enter(VWorld *w, int line) {
 static inline int v_within(const VWorld *w, int64_t at, float d) { return at >= 0 && (double)(w->tick - at) <= (double)d * (double)w->hz + 0.5; }
 static inline int v_is_on(VWorld *w, const VList *l) { for (int64_t i = 0; i < l->count; i++) if (w->rt->holds(w, l->at[i].until)) return 1; return 0; }
 
+/* One of two values, without a jump, so that many objects can be done at once. */
+static inline int64_t v_pick_whole(_Bool c, int64_t a, int64_t b) { int64_t m = -(int64_t)c; return (a & m) | (b & ~m); }
+static inline float v_pick(_Bool c, float a, float b) {
+    uint32_t x, y, m = -(uint32_t)c;
+    memcpy(&x, &a, 4);
+    memcpy(&y, &b, 4);
+    x = (x & m) | (y & ~m);
+    memcpy(&a, &x, 4);
+    return a;
+}
 static inline VVec v_vec(float x, float y, float z) { VVec v = { x, y, z }; return v; }
 static inline float v_axis(VVec v, int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
 static inline VVec v_add(VVec a, VVec c) { return v_vec(a.x + c.x, a.y + c.y, a.z + c.z); }
