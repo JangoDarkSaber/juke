@@ -542,7 +542,9 @@ fn host(f: HostFn, args: Vec<Val>, w: Option<&mut World>) -> Result<Val, &'stati
         }
         (HostFn::Hold, [o @ Obj(h), Text(f)]) => {
             let w = w.expect("world");
-            let Some(id) = w.running else { return Err("Code that tidies up ends at once, so it cannot hold anything") };
+            let Some(id) = w.running else {
+                return Err("Code that tidies up ends at once, so it cannot hold anything");
+            };
             let Flag(mut all) = get_field(Some(w), o.clone(), f) else { panic!("flag") };
             let list = Rc::make_mut(&mut all);
             list.retain(|t| *t != id && w.is_running(*t));
@@ -743,7 +745,8 @@ impl World {
     fn tidy(&mut self, left: Vec<Deferred>) {
         let before = (self.running.take(), std::mem::replace(&mut self.tidying, true));
         for a in left.iter().rev() {
-            if let Err(e) = exec(&mut frame(&a.0, a.1.clone(), a.2.clone()), Some(self), &mut None, &mut { BUDGET }, 0) {
+            if let Err(e) = exec(&mut frame(&a.0, a.1.clone(), a.2.clone()), Some(self), &mut None, &mut { BUDGET }, 0)
+            {
                 self.fault(&a.0.name, e)
             }
         }

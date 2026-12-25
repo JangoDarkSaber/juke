@@ -54,7 +54,11 @@ fn world(source: &str) -> World {
 fn refused(source: &str) -> String {
     World::new(source, 60, 16).err().expect("refused").message
 }
-fn action(w: &World, name: &str, given: &[Handle]) -> Rc<(Rc<crate::compile::Fun>, Rc<crate::compile::Prog>, Vec<Val>)> {
+fn action(
+    w: &World,
+    name: &str,
+    given: &[Handle],
+) -> Rc<(Rc<crate::compile::Fun>, Rc<crate::compile::Prog>, Vec<Val>)> {
     Rc::new((w.prog.fns[name].clone(), w.prog.clone(), given.iter().map(|h| Val::Handle(*h)).collect()))
 }
 fn run(w: &mut World, ticks: u32) {
@@ -195,7 +199,10 @@ fn cleanup_code_needs_rules_of_its_own() {
         "slow waits, so it cannot be used to tidy up"
     );
     let outside = "struct P {\n body: Handle<CharacterBody>\n f: Flag\n}\n@on(Update)\nfn u(me: Handle<P>, input: Input, dt: Seconds) {\n var p = me.get() else { return }\n p.f.hold()\n}";
-    assert_eq!(bad("await sleep(1s)", outside), "hold lasts until the function ends, so it only works inside an async fn");
+    assert_eq!(
+        bad("await sleep(1s)", outside),
+        "hold lasts until the function ends, so it only works inside an async fn"
+    );
 
     // Cleanup that starts the same thing again would never end, so it may not start anything
     let mut w = world(
@@ -349,6 +356,49 @@ fn random_games() {
         }
     }
     let share = wrong.map(|n| format!("{:.1}%", n as f64 / checks as f64 * 100.0));
-    println!("{events} events, {checks} checks. Wrong by hand {}, with cleanup code {}, with a flag {}", share[0], share[1], share[2]);
+    println!(
+        "{events} events, {checks} checks. Wrong by hand {}, with cleanup code {}, with a flag {}",
+        share[0], share[1], share[2]
+    );
     assert!(wrong[0] > 0 && wrong[1] > 0 && wrong[2] == 0);
+}
+
+/// The guard from the reading test, without a line that switches the glow off and without a check that the start worked.
+#[test]
+fn the_guard_with_library_calls() {
+    let source = r#"play module test
+struct Guard {
+    body: Handle<CharacterBody>
+    eyes_glow: Flag
+}
+struct Player {
+    body: Handle<CharacterBody>
+    health: f32 = 100.0
+}
+async fn attack(guard_handle: Handle<Guard>, player_handle: Handle<Player>) {
+    var guard = guard_handle.get() else { return }
+    guard.eyes_glow.hold()
+    await sleep(1s)
+
+    var player = player_handle.get() else { return }
+    player.health -= 10.0
+}
+"#;
+    // who leaves half way: nobody, the player, the guard
+    for (leaves, health, glows) in [(None, Some(90.0), false), (Some(1), None, false), (Some(0), Some(100.0), false)] {
+        let mut w = world(source);
+        let both = [w.spawn("Guard", "Guard", 0).unwrap(), w.spawn("Player", "Ada", 1).unwrap()];
+        let attack = action(&w, "attack", &both);
+        w.start_tied(both[0], &"attack".into(), &attack);
+        run(&mut w, 30);
+        assert!(w.is_on(both[0], "eyes_glow"));
+        if let Some(i) = leaves {
+            w.despawn(both[i]);
+            assert_eq!(w.is_on(both[0], "eyes_glow"), glows, "it ends at once");
+        }
+        run(&mut w, 60);
+        assert_eq!(w.is_on(both[0], "eyes_glow"), glows);
+        let left = w.value(both[1], "health").map(|v| if let Val::Num(n) = v { n } else { panic!() });
+        assert_eq!(left, health);
+    }
 }
