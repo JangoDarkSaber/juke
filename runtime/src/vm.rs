@@ -5,9 +5,12 @@ use crate::{
 };
 use std::{
     cell::Cell,
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     rc::Rc,
 };
+
+#[cfg(test)]
+mod tests;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Handle {
@@ -41,8 +44,36 @@ pub enum Val {
     Stopwatch(Option<u64>),
     /// The tick it finishes.
     Countdown(u64),
-    /// Name, amount and the tick it ends.
-    Boost(Rc<Vec<(Name, f32, u64)>>),
+    Boost(Rc<Vec<Effect>>),
+    /// The tasks that hold it. It is on while one of them does, so nothing ever has to switch it off.
+    Flag(Rc<Vec<u64>>),
+}
+#[derive(Clone, Debug)]
+pub struct Effect {
+    name: Name,
+    amount: f32,
+    end: End,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum End {
+    Tick(u64),
+    /// With the task that holds it.
+    Task(u64),
+}
+impl Effect {
+    /// How much it changes, up or down: half and double are equally strong.
+    fn strength(&self) -> f32 {
+        let a = self.amount.abs();
+        if a < 1.0 { 1.0 / a } else { a }
+    }
+    /// Whether a new effect under the same name leaves nothing of this one to notice.
+    fn is_replaced_by(&self, new: &Effect) -> bool {
+        self.name == new.name
+            && match (self.end, new.end) {
+                (End::Tick(a), End::Tick(b)) => a <= b && self.strength().total_cmp(&new.strength()).is_le(),
+                (a, b) => a == b, // one task holds one amount, the last it asked for
+            }
+    }
 }
 type Overrides = BTreeMap<Name, Val>;
 #[derive(Clone, Debug)]
@@ -91,10 +122,16 @@ struct Task {
     stepped: Option<u64>,
     frame: Option<Frame>,
     dead: bool,
+    /// Objects it cannot go on without, besides its owner.
+    needs: Vec<Handle>,
+    /// The task it replaced, until its own first turn.
+    stands_in_for: Option<u64>,
 }
 enum Out {
     Done(Val),
     Suspend,
+    /// The task that is running was ended by its own code, so not one more line of it may run.
+    Ended,
 }
 #[derive(Clone, Copy)]
 pub struct Move {
@@ -126,7 +163,16 @@ pub struct World {
     tasks: Vec<Task>,
     next_task: u64,
     in_tasks: bool,
+    /// The task whose code is running now.
+    running: Option<u64>,
+    /// Tasks that were replaced by one that has not had a turn yet. What the old one held goes on until then,
+    /// so that an effect that is renewed has no gap.
+    replaced: BTreeSet<u64>,
     pub messages: VecDeque<Message>,
+    /// Why tasks ended before they were done, unless their own code ended them.
+    pub endings: VecDeque<Message>,
+    /// Faults that keep happening, and the last tick each one did.
+    faults: Vec<(String, u64)>,
     pub moves: Vec<Move>,
     pub prog: Rc<Prog>,
     defaults: BTreeMap<(Name, Name), Val>,
@@ -134,12 +180,13 @@ pub struct World {
 
 const MAX_CALLS: u32 = 64;
 const BUDGET: i64 = 20000;
+const LAST_MESSAGES: usize = 200;
 
 pub fn constant(code: Rc<Code>) -> Res<Val> {
     let mut f = Frame { code, prog: None, ip: 0, stack: vec![], slots: vec![] };
     match exec(&mut f, None, &mut None, &mut 1000, 0)? {
         Out::Done(v) => Ok(v),
-        Out::Suspend => unreachable!(),
+        Out::Suspend | Out::Ended => unreachable!(),
     }
 }
 fn frame(fun: &Rc<Fun>, prog: Rc<Prog>, args: Vec<Val>) -> Frame {
@@ -336,12 +383,11 @@ fn exec(
                 let args = fr.stack.split_off(fr.stack.len() - c);
                 let prog = fr.prog.clone().expect("program");
                 let f = prog.fns[n].clone();
-                let Out::Done(v) =
-                    exec(&mut frame(&f, prog, args), world.as_deref_mut(), &mut None, budget, depth + 1)?
-                else {
-                    panic!("suspend")
-                };
-                push!(v)
+                match exec(&mut frame(&f, prog, args), world.as_deref_mut(), &mut None, budget, depth + 1)? {
+                    Out::Done(v) => push!(v),
+                    Out::Ended => return Ok(Out::Ended),
+                    Out::Suspend => panic!("suspend"),
+                }
             }
             Op::Action => {
                 let (n, c) = &code.calls[i];
@@ -355,6 +401,9 @@ fn exec(
                 match host(f, args, world.as_deref_mut()) {
                     Ok(v) => push!(v),
                     Err(m) => fault!(m),
+                }
+                if matches!(f, HostFn::Stop | HostFn::Replace | HostFn::Needs) && world!().running_has_ended() {
+                    return Ok(Out::Ended);
                 }
             }
             Op::Ret => return Ok(Out::Done(pop!())),
@@ -426,6 +475,12 @@ fn get_field(w: Option<&World>, v: Val, n: &Name) -> Val {
     }
 }
 const TOO_LONG: &str = "This duration is too long";
+fn keep(all: &mut VecDeque<Message>, new: Message) {
+    if all.len() >= LAST_MESSAGES {
+        all.pop_front();
+    }
+    all.push_back(new)
+}
 /// How long is left of a duration, or why it cannot be used.
 fn until(w: &World, d: f32) -> Result<u64, &'static str> {
     if d < 1e6 { Ok(w.tick_no + w.ticks(d)) } else { Err(TOO_LONG) }
@@ -518,20 +573,49 @@ fn host(f: HostFn, args: Vec<Val>, w: Option<&mut World>) -> Result<Val, &'stati
             let Countdown(end) = get_field(Some(w), o.clone(), f) else { panic!("countdown") };
             Bool(w.tick_no >= end)
         }
-        (HostFn::AddBoost, [o @ Obj(h), Text(f), Text(name), Num(amount), Num(d)]) => {
+        (HostFn::AddBoost, [o @ Obj(h), Text(f), Text(name), Num(amount), time @ ..]) => {
             let w = w.expect("world");
-            let end = until(w, *d)?;
-            let Boost(mut all) = get_field(Some(w), o.clone(), f) else { panic!("boost") };
-            let list = Rc::make_mut(&mut all);
-            list.retain(|b| b.0 != *name && w.tick_no < b.2);
-            list.push((name.clone(), *amount, end));
+            let end = if let [Num(d)] = time { End::Tick(until(w, *d)?) } else { End::Task(w.running.expect("task")) };
+            let Boost(all) = get_field(Some(w), o.clone(), f) else { panic!("boost") };
+            let all = w.with_effect(all, Effect { name: name.clone(), amount: *amount, end });
             w.set_field(*h, f, Boost(all));
             None
         }
         (HostFn::Amount, [o @ Obj(_), Text(f)]) => {
             let w = w.expect("world");
             let Boost(all) = get_field(Some(w), o.clone(), f) else { panic!("boost") };
-            Num(all.iter().filter(|b| w.tick_no < b.2).map(|b| b.1).product())
+            Num(w.amount(&all))
+        }
+        (HostFn::Hold, [o @ Obj(h), Text(f)]) => {
+            let w = w.expect("world");
+            let id = w.running.expect("task");
+            let Flag(mut all) = get_field(Some(w), o.clone(), f) else { panic!("flag") };
+            let list = Rc::make_mut(&mut all);
+            list.retain(|t| *t != id && w.holds(*t));
+            list.push(id);
+            w.set_field(*h, f, Flag(all));
+            None
+        }
+        (HostFn::IsOn, [o @ Obj(_), Text(f)]) => {
+            let w = w.expect("world");
+            let Flag(all) = get_field(Some(w), o.clone(), f) else { panic!("flag") };
+            Bool(all.iter().any(|t| w.holds(*t)))
+        }
+        (HostFn::Needs, [who]) => {
+            let w = w.expect("world");
+            let i = w.running.and_then(|id| w.task_index(id)).expect("task");
+            match who {
+                Handle(h) if w.object(*h).is_some() => {
+                    if !w.tasks[i].needs.contains(h) {
+                        w.tasks[i].needs.push(*h)
+                    }
+                }
+                _ => {
+                    let t = w.tasks.remove(i);
+                    w.forget(&t, Some("what it needs is gone"))
+                }
+            }
+            None
         }
         (f, a) => panic!("bad call {f:?} {a:?}"),
     })
@@ -552,6 +636,7 @@ fn initial(f: &FieldInfo, body: Option<Handle>) -> Slot {
         Ty::Lib(Lib::Stopwatch) => Val::Stopwatch(None),
         Ty::Lib(Lib::Countdown) => Val::Countdown(0),
         Ty::Lib(Lib::Boost) => Val::Boost(Rc::default()),
+        Ty::Lib(Lib::Flag) => Val::Flag(Rc::default()),
         t => f.value.clone().unwrap_or(match t {
             Ty::Bool => Val::Bool(false),
             Ty::Q(_, true) => Val::Vec([0.0; 3]),
@@ -576,7 +661,11 @@ impl World {
             tasks: vec![],
             next_task: 1,
             in_tasks: false,
+            running: None,
+            replaced: BTreeSet::new(),
             messages: VecDeque::new(),
+            endings: VecDeque::new(),
+            faults: vec![],
             moves: vec![],
             prog: prog.clone(),
             defaults: BTreeMap::new(),
@@ -596,10 +685,21 @@ impl World {
         self.prog = p;
     }
     fn note(&mut self, fault: bool, text: String) {
-        if self.messages.len() >= 200 {
-            self.messages.pop_front();
+        if fault && self.keeps_happening(&text) {
+            return;
         }
-        self.messages.push_back(Message { fault, tick: self.tick_no, text })
+        keep(&mut self.messages, Message { fault, tick: self.tick_no, text })
+    }
+    /// A fault in every tick is one message. It is told again if it comes back after a second without it.
+    fn keeps_happening(&mut self, text: &str) -> bool {
+        let (now, second) = (self.tick_no, self.hz as u64);
+        self.faults.retain(|f| now - f.1 <= second);
+        if let Some(f) = self.faults.iter_mut().find(|f| f.0 == text) {
+            f.1 = now;
+            return true;
+        }
+        self.faults.push((text.into(), now));
+        false
     }
     /// How many ticks a duration lasts, as a whole number, so rounding can never add an extra step.
     fn ticks(&self, d: f32) -> u64 {
@@ -671,8 +771,11 @@ impl World {
     }
     pub fn despawn(&mut self, h: Handle) -> bool {
         let Some(o) = self.object(h) else { return false };
-        let body = self.body_of(o);
-        self.tasks.retain(|t| t.owner != h);
+        let (body, why) = (self.body_of(o), format!("{} is gone", o.name));
+        let gone = |x: &Handle| *x == h || Some(*x) == body;
+        for t in self.tasks.extract_if(.., |t| gone(&t.owner) || t.needs.iter().any(gone)).collect::<Vec<_>>() {
+            self.forget(&t, Some(&why))
+        }
         self.places[h.slot as usize].obj = None;
         if let Some(b) = body {
             self.places[b.slot as usize].obj = None
@@ -686,9 +789,18 @@ impl World {
         if self.tasks.len() - old.is_some() as usize >= self.max_tasks {
             return false;
         }
+        let mut stands_in_for = None;
         if let Some(i) = old {
-            let gone = self.tasks.remove(i);
-            self.forget(&gone);
+            let t = if self.tasks[i].fun.name == a.0.name {
+                self.end(i, "it was started again")
+            } else {
+                self.end(i, &format!("{} took its place", a.0.name))
+            };
+            if !t.dead {
+                let before = t.stands_in_for.unwrap_or(t.id);
+                self.replaced.insert(before);
+                stands_in_for = Some(before)
+            }
         }
         let id = self.next_task;
         self.object_mut(owner).expect("object").started.push(id);
@@ -702,6 +814,8 @@ impl World {
             stepped: None,
             frame: Some(frame(&a.0, a.1.clone(), a.2.clone())),
             dead: false,
+            needs: vec![],
+            stands_in_for,
         });
         self.next_task += 1;
         true
@@ -711,18 +825,71 @@ impl World {
         let Some(o) = self.object(owner) else { return };
         let found = o.started.iter().filter_map(|id| self.task_index(*id)).find(|i| running(&self.tasks[*i]));
         if let Some(i) = found {
-            let gone = self.tasks.remove(i);
-            self.forget(&gone);
+            self.end(i, "it was told to");
         }
+    }
+    /// Ends a task because some code asked for it. If that was its own code, the line that asked says enough.
+    fn end(&mut self, i: usize, why: &str) -> Task {
+        let t = self.tasks.remove(i);
+        let by_itself = t.dead || self.running == Some(t.id);
+        self.forget(&t, (!by_itself).then_some(why));
+        t
+    }
+    /// Whether what this task holds is still held.
+    fn holds(&self, id: u64) -> bool {
+        match self.task_index(id) {
+            Some(i) => !self.tasks[i].dead,
+            None => self.replaced.contains(&id),
+        }
+    }
+    fn running_has_ended(&self) -> bool {
+        self.running.is_some_and(|id| self.task_index(id).is_none())
+    }
+    fn is_active(&self, e: &Effect) -> bool {
+        match e.end {
+            End::Tick(end) => self.tick_no < end,
+            End::Task(id) => self.holds(id),
+        }
+    }
+    fn with_effect(&self, mut all: Rc<Vec<Effect>>, new: Effect) -> Rc<Vec<Effect>> {
+        let list = Rc::make_mut(&mut all);
+        list.retain(|e| self.is_active(e) && !e.is_replaced_by(&new));
+        list.push(new);
+        all
+    }
+    /// Effects multiply. Of those with the same name only the strongest counts, for as long as it lasts.
+    fn amount(&self, all: &[Effect]) -> f32 {
+        let on: Vec<_> = all.iter().filter(|e| self.is_active(e)).collect();
+        let first_of_its_name = |(i, e): &(usize, &&Effect)| on[..*i].iter().all(|o| o.name != e.name);
+        on.iter()
+            .enumerate()
+            .filter(first_of_its_name)
+            .map(|(_, e)| {
+                let same = on.iter().filter(|o| o.name == e.name);
+                same.max_by(|a, b| a.strength().total_cmp(&b.strength())).expect("itself").amount
+            })
+            .product()
     }
     /// Tasks stay in the order they were created, so their ids are sorted.
     fn task_index(&self, id: u64) -> Option<usize> {
         self.tasks.binary_search_by_key(&id, |t| t.id).ok()
     }
-    fn forget(&mut self, t: &Task) {
+    /// Tidies up after a task that is no longer in the list. `why` is there if something ended it early.
+    fn forget(&mut self, t: &Task, why: Option<&str>) {
+        if let Some(before) = t.stands_in_for {
+            self.replaced.remove(&before);
+        }
+        if let Some(why) = why {
+            self.explain(t.owner, &t.fun.name, false, why)
+        }
         if let Some(o) = self.object_mut(t.owner) {
             o.started.retain(|id| *id != t.id)
         }
+    }
+    fn explain(&mut self, owner: Handle, task: &str, fault: bool, why: &str) {
+        let owner = self.object(owner).map_or("an object", |o| &o.name);
+        let text = format!("{task} on {owner} stopped: {why}");
+        keep(&mut self.endings, Message { fault, tick: self.tick_no, text })
     }
     fn fault(&mut self, name: &str, e: Error) {
         self.note(true, format!("{name} stopped at line {}: {}", e.at.line, e.message))
@@ -793,12 +960,18 @@ impl World {
             let Some(t) = self.task_index(id).map(|i| &mut self.tasks[i]).filter(|t| !t.dead && t.wake <= now) else {
                 continue;
             };
+            if let Some(before) = t.stands_in_for.take() {
+                self.replaced.remove(&before);
+            }
             let mut f = t.frame.take().expect("frame");
             let mut state = Some((t.stepped, t.wake));
-            let name = t.fun.name.clone();
+            let (name, owner) = (t.fun.name.clone(), t.owner);
+            self.running = Some(id);
             let out = exec(&mut f, Some(self), &mut state, &mut { BUDGET }, 0);
+            self.running = None;
             let again = matches!(out, Ok(Out::Suspend));
             if let Err(e) = out {
+                self.explain(owner, &name, true, &format!("an error at line {}: {}", e.at.line, e.message));
                 self.fault(&name, e)
             }
             if let Some(t) = self.task_index(id).map(|i| &mut self.tasks[i]) {
@@ -809,7 +982,7 @@ impl World {
         }
         self.in_tasks = false;
         for t in self.tasks.extract_if(.., |t| t.dead).collect::<Vec<_>>() {
-            self.forget(&t)
+            self.forget(&t, None)
         }
         self.each(false, &BTreeMap::new());
         self.move_bodies();
@@ -957,6 +1130,7 @@ impl World {
             self.places[i].obj.as_mut().expect("object").fields = f
         }
         self.install(next);
+        self.faults.clear(); // what goes wrong after an edit is news
         Ok(())
     }
 
@@ -1027,10 +1201,21 @@ impl World {
                 Val::Stopwatch(at) => add(&at.map_or(0, |at| at + 1).to_le_bytes()),
                 Val::Countdown(end) => add(&end.to_le_bytes()),
                 Val::Boost(all) => {
-                    for (name, amount, end) in all.iter() {
-                        add(name.as_bytes());
-                        add(&amount.to_bits().to_le_bytes());
-                        add(&end.to_le_bytes())
+                    for e in all.iter() {
+                        add(e.name.as_bytes());
+                        add(&e.amount.to_bits().to_le_bytes());
+                        match e.end {
+                            End::Tick(end) => add(&end.to_le_bytes()),
+                            End::Task(id) => {
+                                add(&[1]);
+                                add(&id.to_le_bytes())
+                            }
+                        }
+                    }
+                }
+                Val::Flag(all) => {
+                    for id in all.iter() {
+                        add(&id.to_le_bytes())
                     }
                 }
                 _ => add(&[0]),

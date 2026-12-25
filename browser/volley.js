@@ -269,7 +269,7 @@ const Volley = (() => {
   /* ---------- virtual machine ---------- */
   const LERP = (_, a, b, t) => Array.isArray(a) ? a.map((x, i) => f32(x + f32(f32(b[i] - x) * t))) : f32(a + f32(f32(b - a) * t));
   const MIN = (_, a, b) => Math.min(a, b), MAX = (_, a, b) => Math.max(a, b), WARN = (w, m) => { w.note('warn', m); return null; };
-  const SUSPEND = Symbol('suspend');
+  const SUSPEND = Symbol('suspend'), ENDED = Symbol('ended'); // ended: its own code replaced the running task, so not one more line of it may run
   function exec(fr, w, budget, depth = 0) {
     const { code, pool } = fr, s = fr.stack, L = fr.slots; let ip = fr.ip;
     const fault = m => { const e = new VolleyError(m, { line: fr.lines[Math.max(0, (ip - 2) >> 1)] }); e.fault = true; throw e; };
@@ -309,9 +309,9 @@ const Volley = (() => {
         case O.JF: if (!s.pop()) ip = a; break;
         case O.JT: if (s.pop()) ip = a; break;
         case O.JNONE: if (s[s.length - 1] === null) { s.pop(); ip = a; } break;
-        case O.CALL: { const [n, c] = pool[a]; s.push(exec(frame(fr.fn.prog.fns[n], s.splice(s.length - c, c)), w, budget, depth + 1)); break; }
+        case O.CALL: { const [n, c] = pool[a]; const r = exec(frame(fr.fn.prog.fns[n], s.splice(s.length - c, c)), w, budget, depth + 1); if (r === ENDED) return ENDED; s.push(r); break; }
         case O.ACTION: { const [n, c] = pool[a]; s.push({ fn: fr.fn.prog.fns[n], args: s.splice(s.length - c, c) }); break; }
-        case O.HOST: { const [n, c] = pool[a]; s.push(HOSTFN[n](w, ...s.splice(s.length - c, c))); break; }
+        case O.HOST: { const [n, c] = pool[a]; s.push(HOSTFN[n](w, ...s.splice(s.length - c, c))); if (w?.running?.dead) return ENDED; break; }
         case O.RET: return s.pop();
         case O.TWEEN: { const d = s.pop(); if (!(d < 1e6)) fault('This duration is too long'); s.push({ k: 0, d, n: w.ticks(d) }); break; }
         case O.NEXT: { // at most one tween step per task per tick, and an exact 1 on the last
@@ -329,11 +329,13 @@ const Volley = (() => {
   /* ---------- world: slots, fixed ticks, tasks, reload ---------- */
   class World {
     constructor(src, { hz = 60, maxTasks = 32, host } = {}) {
-      Object.assign(this, { hz, dt: f32(1 / hz), maxTasks, tickNo: 0, slots: [], tasks: [], log: [], nextTask: 1, defaults: {} });
+      Object.assign(this, { hz, dt: f32(1 / hz), maxTasks, tickNo: 0, slots: [], tasks: [], log: [], faults: [], running: null, nextTask: 1, defaults: {} });
       this.host = host || { move: (b, d) => { const p = b.pos; for (let i = 0; i < 3; i++) p[i] = f32(p[i] + d[i]); b.f.on_ground = p[1] <= 0; if (p[1] < 0) p[1] = 0; } };
       this.install(compile(src));
     }
-    note(kind, text) { this.log.push({ tick: this.tickNo, kind, text }); if (this.log.length > 200) this.log.shift(); }
+    note(kind, text) { if (kind === 'fault' && this.keepsHappening(text)) return; this.log.push({ tick: this.tickNo, kind, text }); if (this.log.length > 200) this.log.shift(); }
+    // a fault in every tick is one message, until it has stayed away for a second or new code goes in
+    keepsHappening(text) { this.faults = this.faults.filter(f => this.tickNo - f.last <= this.hz); const f = this.faults.find(f => f.text === text); if (f) f.last = this.tickNo; else this.faults.push({ text, last: this.tickNo }); return !!f; }
     // ticks a duration lasts, as a whole number, so rounding can never add an extra step
     ticks(d) { return Math.max(1, Math.ceil(d * this.hz - 1e-3)); }
     install(p) { this.prog = p; this.defaults = {}; for (const s of Object.values(p.structs)) if (s.tuning) this.defaults[s.name] = Object.fromEntries(Object.entries(s.fields).map(([n, x]) => [n, x.v])); }
@@ -360,7 +362,7 @@ const Volley = (() => {
       this.tickNo++; const pack = o => { const i = typeof input === 'function' ? input(o) : input || {}; return { f: { move: { f: { x: f32(i.x || 0), y: f32(i.y || 0) } }, jump: { f: { pressed: !!i.jump } }, dash: { f: { pressed: !!i.dash } } } }; };
       this.each('Update', o => [pack(o), this.dt]);
       this.inTasks = true;
-      for (const t of this.tasks.slice()) if (!t.dead && t.wake <= this.tickNo) { const r = this.guard(t.fn.name, () => exec(t.frame, this, { left: 20000 })); if (r !== SUSPEND) t.dead = true; }
+      for (const t of this.tasks.slice()) if (!t.dead && t.wake <= this.tickNo) { this.running = t; const r = this.guard(t.fn.name, () => exec(t.frame, this, { left: 20000 })); this.running = null; if (r !== SUSPEND) t.dead = true; }
       this.inTasks = false; this.tasks = this.tasks.filter(t => !t.dead);
       this.each('Move', () => [this.dt]);
     }
@@ -384,7 +386,7 @@ const Volley = (() => {
       const objs = [], recs = [];
       for (const slot of this.slots) { const o = slot.obj, m = o && moves.find(m => m.s.name === o.type); if (!m) continue; const nf = {}; for (const [k, x] of Object.entries(m.n.fields)) { const src_ = Object.hasOwn(o.f, k) ? k : x.from && m.renamed[x.from] === k ? x.from : null; nf[k] = src_ !== null ? o.f[src_] : this.initial(x, null); if (nf[k]?.over) { const tm = moves.find(q => q.s.name === nf[k].type); if (tm) { const ov = {}; for (const [a, v] of Object.entries(nf[k].over)) { const b = tm.n.fields[a] ? a : tm.renamed[a]; if (b) ov[b] = v; } recs.push([nf[k], ov]); } } } objs.push([o, nf]); }
       const changed = []; for (const m of moves) if (m.s.tuning) for (const [k, y] of Object.entries(m.n.fields)) { const x = m.s.fields[k]; if (x && x.v !== y.v) changed.push({ field: k, from: x.v, to: y.v }); }
-      objs.forEach(([o, nf]) => { o.f = nf; }); recs.forEach(([r, ov]) => { r.over = ov; }); this.install(next);
+      objs.forEach(([o, nf]) => { o.f = nf; }); recs.forEach(([r, ov]) => { r.over = ov; }); this.install(next); this.faults = [];
       return { ok: true, changed, tick: this.tickNo };
     }
     describe(t) { const o = this.lookup(t.owner); return `"${t.fn.name}", which is running on ${o?.name || 'an object'}`; }

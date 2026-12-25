@@ -3,10 +3,11 @@ mod compile;
 mod syntax;
 mod vm;
 use std::{
+    collections::VecDeque,
     ffi::c_char,
     panic::{AssertUnwindSafe, catch_unwind},
 };
-use vm::{Handle, Input, Refusal, World};
+use vm::{Handle, Input, Message, Refusal, World};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -353,13 +354,13 @@ unsafe extern "C" fn volley_set_override(
 unsafe extern "C" fn volley_clear_override(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize) -> Status {
     unsafe { set(w, h, name, len, None) }
 }
-#[unsafe(no_mangle)]
-unsafe extern "C" fn volley_next_message(w: *mut VWorld, out: *mut VMessage) -> u32 {
+/// Takes the oldest message out of one of the world's lists.
+unsafe fn next(w: *mut VWorld, out: *mut VMessage, list: fn(&mut World) -> &mut VecDeque<Message>) -> u32 {
     let Some(out) = (unsafe { out.as_mut() }) else { return 0 };
     let mut got = 0;
     unsafe {
         with(w, |w| {
-            if let Some(m) = w.world.messages.pop_front() {
+            if let Some(m) = list(&mut w.world).pop_front() {
                 out.is_fault = m.fault as u32;
                 out.reserved = 0;
                 out.tick = m.tick;
@@ -370,6 +371,14 @@ unsafe extern "C" fn volley_next_message(w: *mut VWorld, out: *mut VMessage) -> 
         })
     };
     got
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn volley_next_message(w: *mut VWorld, out: *mut VMessage) -> u32 {
+    unsafe { next(w, out, |w| &mut w.messages) }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn volley_next_ending(w: *mut VWorld, out: *mut VMessage) -> u32 {
+    unsafe { next(w, out, |w| &mut w.endings) }
 }
 #[unsafe(no_mangle)]
 extern "C" fn volley_live_tasks(w: *const VWorld) -> u32 {

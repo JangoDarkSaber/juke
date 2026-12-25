@@ -110,6 +110,7 @@ unsafe extern "C" {
     ) -> Status;
     fn volley_clear_override(world: *mut RawWorld, object: Handle, name: *const c_char, length: usize) -> Status;
     fn volley_next_message(world: *mut RawWorld, out: *mut RawMessage) -> u32;
+    fn volley_next_ending(world: *mut RawWorld, out: *mut RawMessage) -> u32;
     fn volley_state_hash(world: *const RawWorld) -> u64;
 }
 
@@ -225,9 +226,16 @@ impl Volley {
     }
     /// Messages from gameplay code: (is it a fault, text).
     pub fn messages(&mut self) -> Vec<(bool, String)> {
+        self.all(volley_next_message)
+    }
+    /// Tasks that something ended early, and why: (was it a fault, text).
+    pub fn endings(&mut self) -> Vec<(bool, String)> {
+        self.all(volley_next_ending)
+    }
+    fn all(&mut self, next: unsafe extern "C" fn(*mut RawWorld, *mut RawMessage) -> u32) -> Vec<(bool, String)> {
         let mut out = vec![];
         let mut m = RawMessage { is_fault: 0, reserved: 0, tick: 0, text: [0; 256] };
-        while unsafe { volley_next_message(self.raw.as_ptr(), &mut m) } != 0 {
+        while unsafe { next(self.raw.as_ptr(), &mut m) } != 0 {
             out.push((m.is_fault != 0, text(&m.text)))
         }
         out

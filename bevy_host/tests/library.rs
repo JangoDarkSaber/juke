@@ -10,6 +10,7 @@ struct Player {
     clock: Stopwatch
     wait: Countdown
     boost: Boost
+    busy: Flag
     count: f32 = 0.0
 }
 @on(Update)
@@ -113,6 +114,85 @@ fn boosts_multiply_and_the_same_name_never_counts_twice() {
 }
 
 #[test]
+fn a_weak_or_short_boost_never_hides_a_strong_or_long_one() {
+    let mut p = Play::new(
+        "if input.jump.pressed { p.boost.add(\"slow\", 0.5, 1s) }
+         if input.dash.pressed { p.boost.add(\"slow\", 0.8, 2s) }
+         body.run(input.direction * 60mps * p.boost.amount())",
+        "",
+    );
+    assert!(near(p.tick(1.0, JUMP)[0], 0.5));
+    assert!(near(p.tick(1.0, DASH)[0], 0.5)); // weaker, so nothing to notice yet
+    let later: Vec<f32> = (0..125).map(|_| p.tick(1.0, 0)[0]).collect();
+    assert!(near(later[57], 0.5) && near(later[58], 0.8)); // the strong one is over, and the long one is not
+    assert!(near(later[118], 0.8) && near(later[119], 1.0));
+}
+
+#[test]
+fn what_a_task_holds_ends_with_the_task() {
+    let start = "if input.dash.pressed && me.replace(\"rest\", rest(me)).is_err() { log.warn(\"full\") }
+        if input.jump.pressed { me.stop(\"rest\") }
+        var speed = 60mps * p.boost.amount()
+        if p.busy.is_on() { speed = 0mps }
+        body.run(input.direction * speed)";
+    let rest = "async fn rest(me: Handle<Player>) {
+            var p = me.get() else { return }
+            p.boost.hold(\"tired\", 0.25)
+            await sleep(0.1s)
+            var later = me.get() else { return }
+            later.boost.hold(\"tired\", 0.5)
+            later.busy.hold()
+            await sleep(0.1s)
+        }";
+    let mut p = Play::new(start, rest);
+    let moved = |p: &mut Play, flags| p.tick(1.0, flags)[0];
+    assert!(near(moved(&mut p, 0), 1.0));
+    // Update runs before tasks, so what a task does shows in the next tick
+    assert!(near(moved(&mut p, DASH), 1.0));
+    let row: Vec<f32> = (0..14).map(|_| moved(&mut p, 0)).collect();
+    assert_eq!(row, [vec![0.25; 6], vec![0.0; 6], vec![1.0; 2]].concat());
+    assert!(p.v.endings().is_empty());
+
+    // stopped half way
+    moved(&mut p, DASH);
+    assert!(near(moved(&mut p, 0), 0.25));
+    assert!(near(moved(&mut p, JUMP), 1.0)); // at once, for the next line already
+    assert!(near(moved(&mut p, 0), 1.0));
+    // started over: there is no gap, and the second one starts at its beginning
+    moved(&mut p, DASH);
+    for _ in 0..5 {
+        assert!(near(moved(&mut p, 0), 0.25));
+    }
+    assert!(near(moved(&mut p, DASH), 0.25));
+    for _ in 0..5 {
+        assert!(near(moved(&mut p, 0), 0.25));
+    }
+    assert!(p.v.despawn(p.ada));
+    let why = ["it was told to", "it was started again", "Ada is gone"];
+    assert_eq!(p.v.endings(), why.map(|why| (false, format!("rest on Ada stopped: {why}"))));
+}
+
+#[test]
+fn a_fault_that_keeps_happening_is_told_once() {
+    let update = "if input.dash.pressed { p.wait.start(1s / 0.0) }";
+    let mut p = Play::new(update, "");
+    for _ in 0..100 {
+        p.tick(0.0, DASH);
+    }
+    let fault = ["update stopped at line 17: This duration is too long"];
+    assert_eq!(p.said(), fault);
+    // it is news again when it comes back, or after an edit
+    for _ in 0..60 {
+        p.tick(0.0, 0);
+    }
+    p.tick(0.0, DASH);
+    assert_eq!(p.said(), fault);
+    p.v.reload(&code(update, "fn other() { }")).unwrap_or_else(|e| panic!("{}", e.message));
+    p.tick(0.0, DASH);
+    assert_eq!(p.said(), fault);
+}
+
+#[test]
 fn falling_does_not_depend_on_the_tick_rate_and_stops_on_the_ground() {
     for hz in [30, 60, 144] {
         let source = code("body.gravity = 20mps2\nif input.jump.pressed { body.velocity.y = 7.5mps }", "");
@@ -203,10 +283,21 @@ fn mistakes_with_the_library_are_refused_and_explained() {
             "A Stopwatch has no function called start. It has restart(), clear() and within(...)",
         ),
         ("p.wait = 1s", "", "wait is a Countdown. Use it with start(...) and finished()"),
-        ("let x = p.boost", "", "boost is a Boost. Use it with add(...) and amount()"),
+        ("let x = p.boost", "", "boost is a Boost. Use it with add(...), hold(...) and amount()"),
         ("if p.wait { return }", "", "wait is a Countdown. Use it with start(...) and finished()"),
         ("if p.clock.within(3m) { return }", "", "within needs Seconds, but this is Distance"),
         ("p.boost.add(\"dash\", 1.5)", "", "add takes 3 values, not 2"),
+        ("p.busy.hold()", "", "hold lasts until the function ends, so it only works inside an async fn"),
+        ("p.boost.hold(\"dash\", 1.5)", "", "hold lasts until the function ends, so it only works inside an async fn"),
+        ("p.busy = true", "", "busy is a Flag. Use it with hold() and is_on()"),
+        ("if p.busy { return }", "", "busy is a Flag. Use it with hold() and is_on()"),
+        ("needs(me)", "", "needs only works inside an async fn"),
+        ("", "async fn f(me: Handle<Player>) {\nneeds()\n}", "needs takes 1 value, not 0"),
+        (
+            "",
+            "async fn f(me: Handle<Player>) {\nvar p = me.get() else { return }\nneeds(p)\n}",
+            "needs takes a handle, but this is Player",
+        ),
         ("body.run(input.direction * p.tuning.size)", "", "run needs Velocity3, but this is Displacement3"),
         ("body.gravity = 20mps", "", "This needs Acceleration, but this is Speed"),
         ("body.on_ground = true", "", "CharacterBody cannot be changed here"),
@@ -246,5 +337,5 @@ fn a_speed_that_is_not_a_number_stops_one_player_and_says_so() {
 fn a_duration_that_makes_no_sense_is_a_fault_with_its_line() {
     let mut p = Play::new("p.wait.start(1s / 0.0)", "");
     p.tick(0.0, 0);
-    assert_eq!(p.said(), ["update stopped at line 16: This duration is too long"]);
+    assert_eq!(p.said(), ["update stopped at line 17: This duration is too long"]);
 }

@@ -31,7 +31,7 @@ struct Player {
 }
 ```
 
-The types are `f32` (number), `bool`, `Seconds`, `Distance`, `Speed`, `Acceleration`, `Vec3`, `Velocity3`, `Displacement3`, `Stopwatch`, `Countdown` and `Boost`.
+The types are `f32` (number), `bool`, `Seconds`, `Distance`, `Speed`, `Acceleration`, `Vec3`, `Velocity3`, `Displacement3`, `Stopwatch`, `Countdown`, `Boost` and `Flag`.
 
 ## Doing things
 
@@ -71,7 +71,20 @@ if me.replace("rest", rest(me)).is_err() { log.warn("Too much going on") }
 me.stop("rest")
 ```
 
-`return` inside an `async fn` ends it.
+`return` inside an `async fn` ends it. So does stopping or replacing itself.
+
+A `Flag` or a `Boost` can be held. It lasts until the `async fn` that holds it ends, for whatever reason, so there is nothing to switch off. Two can hold the same one.
+
+```text
+async fn stun(me: Handle<Player>) {
+    var p = me.get() else { return }
+    p.stunned.hold()                      // stunned: Flag
+    p.boost.hold("slow", 0.5)             // boost: Boost
+    await sleep(2s)
+}
+```
+
+What you start with `me.replace` ends when `me` is gone. If it cannot go on without someone else either, write `needs(someone)` in it. The terminal says why something ended early.
 
 ## What you can use
 
@@ -81,6 +94,7 @@ me.stop("rest")
 | `body` | `on_ground`, `velocity`, `gravity`, `run(speed)`, `move(distance)`, and `await body.slide(distance, time)` in an `async fn` |
 | `Stopwatch` | `restart()`, `clear()`, `within(time)` |
 | `Countdown` | `start(time)`, `finished()` |
-| `Boost` | `add(name, amount, time)`, and `amount()` to multiply by |
+| `Boost` | `add(name, amount, time)`, `hold(name, amount)` in an `async fn`, and `amount()` to multiply by. Of those with the same name only the strongest counts |
+| `Flag` | `hold()` in an `async fn`, and `is_on()` |
 | A direction | `is_zero()`, `normalized()` for a length of 1 |
-| Built in | `min`, `max`, `lerp`, `log.warn` |
+| Built in | `min`, `max`, `lerp`, `log.warn`, and `needs(someone)` in an `async fn` |
