@@ -1,0 +1,54 @@
+play module guards
+@tuning
+struct Tuning {
+    wind_up: Seconds = 0.5s
+    time_between_attacks: Seconds = 1s
+    damage: f32 = 10.0
+}
+@tuning
+struct MageTuning {
+    max: f32 = 100.0
+}
+struct Mage {
+    tuning: MageTuning
+    amount: f32 = 100.0
+    stunned: Flag
+    walked: Distance = 0m
+}
+struct Guard {
+    tuning: Tuning
+    target: Handle<Mage>
+    delay: Seconds = 0s
+    age: Seconds = 0s
+    eyes_glow: Flag
+    cooldown: Countdown
+    hits: f32 = 0.0
+}
+@on(Update)
+fn update_mage(me: Handle<Mage>, input: Input, dt: Seconds) {
+    var m = me.get() else { return }
+    if !m.stunned.is_on() { m.walked += 2mps * dt }
+    if m.amount < 30.0 { m.amount = m.tuning.max }
+}
+@on(Update)
+fn update_guard(me: Handle<Guard>, input: Input, dt: Seconds) {
+    var g = me.get() else { return }
+    g.age += dt
+    let target = g.target.get() else { return }
+    if g.age >= g.delay && g.cooldown.finished() {
+        g.cooldown.start(g.tuning.time_between_attacks)
+        if me.replace("attack", attack(me, g.target)).is_err() { log.warn("Attack failed") }
+    }
+}
+async fn attack(me: Handle<Guard>, enemy_handle: Handle<Mage>) {
+    needs(enemy_handle)
+    var g = me.get() else { return }
+    var enemy = enemy_handle.get() else { return }
+    g.eyes_glow.hold()
+    enemy.stunned.hold()
+    await sleep(g.tuning.wind_up)
+    var later = me.get() else { return }
+    var hit = enemy_handle.get() else { return }
+    hit.amount -= later.tuning.damage
+    later.hits += 1.0
+}

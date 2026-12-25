@@ -18,6 +18,8 @@ struct C<'a> {
     out: String,
     f: usize,
     states: u32,
+    /// Inside of a loop that does many objects at once, where the start of every column is already at hand.
+    many: bool,
 }
 
 /// Writes the whole game as one C file. `file` is what a debugger should call the Volley source.
@@ -29,12 +31,19 @@ pub fn write(p: &Program, file: &str) -> String {
         n += k.tasks.len()
     }
     let file = format!("{}", Quoted(file));
-    let mut c = C { p, file, tasks, reach: BTreeMap::new(), helpers: String::new(), out: String::new(), f: 0, states: 0 };
+    let mut c = C { p, file, tasks, reach: BTreeMap::new(), helpers: String::new(), out: String::new(), f: 0, states: 0, many: false };
     for f in 0..p.funs.len() {
         c.f = f;
-        c.function()
+        if !is_simple(p, f) {
+            c.function()
+        }
     }
-    c.f = 0;
+    for k in 0..p.kinds.len() {
+        if let Some(f) = p.kinds[k].update {
+            c.f = f;
+            c.update(k)
+        }
+    }
     c.table();
     let mut top = String::from("#include \"volley_rt.h\"\n\n");
     for (i, f) in p.funs.iter().enumerate() {
@@ -46,7 +55,7 @@ pub fn write(p: &Program, file: &str) -> String {
             let _ = writeln!(top, "    char none;\n}} L{i};");
         }
     }
-    for i in 0..p.funs.len() {
+    for i in (0..p.funs.len()).filter(|i| !is_simple(p, *i)) {
         let _ = writeln!(top, "{};", c.head(i, ""));
     }
     top + "\n" + &c.helpers + &c.out
@@ -75,6 +84,9 @@ fn c_type(t: Ty) -> &'static str {
         Ty::Count => "int64_t",
     }
 }
+fn zero(t: Ty) -> &'static str {
+    if t == Ty::Vec { "{ 0, 0, 0 }" } else { "0" }
+}
 fn stored(s: Store) -> &'static str {
     match s {
         Store::Num => "float",
@@ -90,9 +102,10 @@ fn local(f: &Fun, i: usize) -> String {
 fn number(v: f32) -> String {
     if v.is_finite() { format!("{v:?}f") } else if v.is_nan() { "NAN".into() } else if v > 0.0 { "INFINITY".into() } else { "(-INFINITY)".into() }
 }
-/// Work on nothing but the object whose turn it is, without anything that could stop halfway. Many objects can take
-/// such a turn at once, and nobody could tell.
-fn is_simple(f: &Fun) -> bool {
+/// An update that works on nothing but the object whose turn it is, without anything that could stop halfway. Many
+/// objects can take such a turn at once, and nobody could tell.
+fn is_simple(p: &Program, i: usize) -> bool {
+    let f = &p.funs[i];
     fn all(b: &[Stmt]) -> bool {
         b.iter().all(|s| match &s.kind {
             St::Let(..) | St::Set(..) | St::SetVec(..) => true,
@@ -100,7 +113,7 @@ fn is_simple(f: &Fun) -> bool {
             _ => false,
         })
     }
-    !f.is_task && f.facts.alone && !f.facts.can_fail && f.gives.is_none() && all(&f.body)
+    p.kinds.iter().any(|k| k.update == Some(i)) && f.facts.alone && !f.facts.can_fail && all(&f.body)
 }
 
 impl C<'_> {
@@ -142,17 +155,12 @@ impl C<'_> {
         } else {
             let f = self.fun();
             let mine: Vec<String> = (f.params..f.locals.len())
-                .map(|l| format!("{} {} = {};", c_type(f.locals[l].1), local(f, l), if f.locals[l].1 == Ty::Vec { "{ 0, 0, 0 }" } else { "0" }))
+                .map(|l| format!("{} {} = {};", c_type(f.locals[l].1), local(f, l), zero(f.locals[l].1)))
                 .collect();
             self.put(&mine.join("\n"))
         }
         let p = self.p;
-        let f = &p.funs[self.f];
-        if is_simple(f) {
-            self.choices(&f.body, "1")
-        } else {
-            self.block(&f.body)
-        }
+        self.block(&p.funs[self.f].body);
         if is_task {
             self.put("}")
         }
@@ -168,6 +176,29 @@ impl C<'_> {
             let head = self.head(self.f, "");
             self.put(&format!("{head} {{\nv_enter(w, {line});\n{keep}{call};\nw->depth--;\n{give}\n}}"))
         }
+    }
+    /// The turns of all objects of one kind.
+    fn update(&mut self, k: usize) {
+        let p = self.p;
+        let f = &p.funs[self.f];
+        self.line(f.line, &format!("static void update{k}(VWorld *w, const VBound *b, int from) {{\nconst int n = w->kinds[b->rows[{k}]].rows;"));
+        if is_simple(p, self.f) {
+            for (_, c) in &f.facts.uses {
+                let t = stored(p.kinds[k].columns[*c].store);
+                self.put(&format!("{t} *restrict const c{c}_ = V_AT({t}, {k}, {c});"))
+            }
+            self.put("const float dt_ = w->dt; (void)dt_;\nV_MANY_AT_ONCE\nfor (int row_ = from; row_ < n; row_++) {");
+            for l in 0..f.locals.len() {
+                self.put(&format!("{} {} = {};", c_type(f.locals[l].1), local(f, l), zero(f.locals[l].1)))
+            }
+            (self.many, self.states) = (true, 0);
+            self.choices(&f.body, "1");
+            self.many = false
+        } else {
+            let begin = if f.facts.can_fail { "v_begin(w, row_); " } else { "" };
+            self.put(&format!("for (int row_ = from; row_ < n; row_++) {{\n{begin}{}(w, b, row_);", self.name(self.f)))
+        }
+        self.put("}\n}")
     }
     fn block(&mut self, b: &[Stmt]) {
         for s in b {
@@ -403,6 +434,9 @@ impl C<'_> {
         match &p.who {
             Who::Me => {
                 let (k, c) = p.at[0];
+                if self.many {
+                    return format!("c{}_[row_]", c + axis);
+                }
                 format!("V_AT({}, {k}, {})[row_]", stored(self.p.kinds[k].columns[c].store), c + axis)
             }
             Who::Link(l) => {
@@ -446,6 +480,7 @@ impl C<'_> {
             Expr::Text(t) => format!("{}", Quoted(&self.p.texts[*t])),
             Expr::Nobody => "(VLink)0".into(),
             Expr::Me => format!("v_me(w, b, {}, row_)", self.fun().kind.expect("kind")),
+            Expr::Dt if self.many => "dt_".into(),
             Expr::Dt => "w->dt".into(),
             Expr::Local(i) => self.local(*i),
             Expr::Get(p) => self.place(p, 0, line),
@@ -504,17 +539,6 @@ impl C<'_> {
     fn table(&mut self) {
         let p = self.p;
         let mut o = String::from("\n#line 1 \"volley\"\n");
-        for (k, kind) in p.kinds.iter().enumerate() {
-            let Some(u) = kind.update else { continue };
-            let f = &p.funs[u];
-            let (many, begin) = if is_simple(f) { ("V_MANY_AT_ONCE\n", "") } else { ("", if f.facts.can_fail { "v_begin(w, row_); " } else { "" }) };
-            let _ = writeln!(
-                o,
-                "static void update{k}(VWorld *w, const VBound *b, int from) {{\nconst int n = w->kinds[b->rows[{k}]].rows;\n\
-                 {many}for (int row_ = from; row_ < n; row_++) {{ {begin}{}(w, b, row_); }}\n}}",
-                self.name(u)
-            );
-        }
         for (k, kind) in p.kinds.iter().enumerate() {
             let _ = writeln!(o, "static const VColumnInfo columns{k}[] = {{");
             for c in &kind.columns {

@@ -51,6 +51,7 @@ typedef struct World {
     int fault_count;
     VMove *moves;
     int move_count, move_room;
+    struct Bodies *bodies; /* for each kind, where its bodies are kept */
     Later *later;
     int later_count, later_room;
     jmp_buf stop;
@@ -469,43 +470,63 @@ static Col *role(const World *w, int kind, int which, int i) {
     int at = w->kinds[kind].role[which];
     return at < 0 ? NULL : w->kinds[kind].cols[at + i];
 }
-/* Works out this tick's movement for every body that gameplay code moves. */
+typedef struct Bodies { float *velocity[3], *push[3], *gravity; _Bool *moves, *ground; } Bodies;
+/* Works out this tick's movement for one body, if gameplay code moves it. */
+static void move_body(World *w, const Bodies *b, int row, int32_t place) {
+    float dt = w->v.dt, *up = &b->velocity[1][row], *gravity = &b->gravity[row];
+    if (!b->moves[row]) return;
+    if (b->ground[row] && *up < 0) *up = 0;
+    /* Move at the average of this tick's start and end speeds, so the tick rate cannot change a jump */
+    float fall = *gravity * dt;
+    *up -= fall;
+    b->push[1][row] += fall * dt * 0.5f;
+    float d[3];
+    for (int i = 0; i < 3; i++) {
+        d[i] = b->velocity[i][row] * dt + b->push[i][row];
+        b->push[i][row] = 0;
+    }
+    const VPlace *p = &w->v.places[place];
+    if (isfinite(d[0]) && isfinite(d[1]) && isfinite(d[2])) {
+        w->moves[w->move_count++] = (VMove){ (VLink)(uint32_t)place << 32 | p->generation, p->host_id, d[0], d[1], d[2], 0 };
+        return;
+    }
+    for (int i = 0; i < 3; i++) b->velocity[i][row] = 0;
+    *gravity = 0;
+    char text[256];
+    snprintf(text, sizeof text, "%.150s cannot move, because its velocity or gravity is not a number", p->name);
+    note(w, 1, text);
+}
+/* By place, whatever kind of object is there. */
 static void move_bodies(World *w) {
     VWorld *v = &w->v;
-    float dt = v->dt;
-    if (w->move_room < v->place_count) {
+    int with_body = 0, last = 0;
+    w->move_count = 0;
+    w->bodies = more(w->bodies, (size_t)v->kind_count * sizeof(Bodies));
+    for (int k = 0; k < v->kind_count; k++) {
+        Bodies *b = &w->bodies[k];
+        memset(b, 0, sizeof *b);
+        if (!role(w, k, V_MOVES, 0) || !v->kinds[k].rows) continue;
+        for (int i = 0; i < 3; i++) {
+            b->velocity[i] = role(w, k, V_VELOCITY, i)->c.data;
+            b->push[i] = role(w, k, V_PUSH, i)->c.data;
+        }
+        b->gravity = role(w, k, V_GRAVITY, 0)->c.data;
+        b->moves = role(w, k, V_MOVES, 0)->c.data;
+        b->ground = role(w, k, V_GROUND, 0)->c.data;
+        with_body++;
+        last = k;
+    }
+    if (with_body && w->move_room < v->place_count) {
         w->move_room = v->place_count;
         w->moves = more(w->moves, (size_t)w->move_room * sizeof(VMove));
     }
-    for (int p = 0; p < v->place_count; p++) {
-        int k = v->places[p].kind, row = v->places[p].row;
-        Col *moves = k < 0 ? NULL : role(w, k, V_MOVES, 0);
-        if (!moves || !((_Bool *)moves->c.data)[row]) continue;
-        float *vel[3], *push[3], d[3];
-        for (int i = 0; i < 3; i++) {
-            vel[i] = &NUM(role(w, k, V_VELOCITY, i), row);
-            push[i] = &NUM(role(w, k, V_PUSH, i), row);
+    if (with_body == 1) {
+        for (int row = 0; row < v->kinds[last].rows; row++) move_body(w, &w->bodies[last], row, v->kinds[last].place[row]);
+    } else if (with_body) {
+        for (int p = 0; p < v->place_count; p++) {
+            const VPlace *at = &v->places[p];
+            if (at->kind >= 0 && w->bodies[at->kind].moves) move_body(w, &w->bodies[at->kind], at->row, p);
         }
-        float *gravity = &NUM(role(w, k, V_GRAVITY, 0), row);
-        if (((_Bool *)role(w, k, V_GROUND, 0)->c.data)[row] && *vel[1] < 0) *vel[1] = 0;
-        /* Move at the average of this tick's start and end speeds, so the tick rate cannot change a jump */
-        float fall = *gravity * dt;
-        *vel[1] -= fall;
-        *push[1] += fall * dt * 0.5f;
-        int fine = 1;
-        for (int i = 0; i < 3; i++) {
-            d[i] = *vel[i] * dt + *push[i];
-            *push[i] = 0;
-            fine &= isfinite(d[i]) != 0;
-        }
-        if (!fine) {
-            *vel[0] = *vel[1] = *vel[2] = *gravity = 0;
-            char text[256];
-            snprintf(text, sizeof text, "%.150s cannot move, because its velocity or gravity is not a number", v->places[p].name);
-            note(w, 1, text);
-            continue;
-        }
-        w->moves[w->move_count++] = (VMove){ (VLink)p << 32 | v->places[p].generation, v->places[p].host_id, d[0], d[1], d[2], 0 };
     }
 }
 V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
@@ -741,7 +762,7 @@ V_EXPORT void vr_free(World *w) {
         free((void *)o->b.at), free((void *)o->b.kind_of), free((void *)o->b.rows), free((void *)o->b.texts), free(o);
     }
     free(w->kinds), free(v->kinds), free(v->tasks), free(v->places), free(v->log), free(w->free_slots), free(w->order), free(w->texts);
-    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->gone), free(w);
+    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->gone), free(w->bodies), free(w);
 }
 V_EXPORT const VMove *vr_moves(const World *w, size_t *count) { *count = (size_t)w->move_count; return w->moves; }
 V_EXPORT int vr_message(World *w, int endings, VMessage *out) { return take_message(endings ? &w->endings : &w->messages, out); }
