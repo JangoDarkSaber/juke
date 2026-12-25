@@ -54,6 +54,9 @@ impl Game {
         std::thread::sleep(std::time::Duration::from_millis(15));
         fs::write(&self.path, text).unwrap()
     }
+    pub fn saved_so_far(&self) -> usize {
+        self.saves.len()
+    }
     pub fn saved(&mut self) -> Vec<Saved> {
         std::mem::take(&mut self.saves)
     }

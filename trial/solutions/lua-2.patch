@@ -1,0 +1,19 @@
+--- a/game/player.lua
++++ b/game/player.lua
+@@ -13,4 +13,5 @@
+     self.last_on_ground = Stopwatch()
+     self.last_jump_press = Stopwatch()
++    self.extra_jump = true
+ end
+ 
+@@ -29,5 +30,10 @@
+         self.last_on_ground:clear()
+         self.last_jump_press:clear()
++    elseif input.jump.pressed and not body.on_ground and self.extra_jump then
++        body.velocity.y = self.jump_speed
++        self.last_jump_press:clear()
++        self.extra_jump = false
+     end
++    if body.on_ground then self.extra_jump = true end
+ 
+     if input.dash.pressed and not input.move:is_zero() then

@@ -1,0 +1,21 @@
+--- a/game/player.lua
++++ b/game/player.lua
+@@ -13,4 +13,5 @@
+     self.last_on_ground = Stopwatch()
+     self.last_jump_press = Stopwatch()
++    self.stunned = Countdown()
+ end
+ 
+@@ -18,4 +19,12 @@
+     local body = self.body
+     body.gravity = self.gravity
++    if body.on_ground and body.velocity.y < -7 then
++        self.stunned:start(0.5)
++        self:stop("dash")
++    end
++    if not self.stunned:finished() then
++        body:run(vec())
++        return
++    end
+     body:run(input.move * self.run_speed)
+ 

@@ -1,97 +1,146 @@
-# Volley and plain Rust, compared
+# Volley, plain Rust and Lua, compared
 
-The jump lab exists twice: once with its gameplay in Volley, once in plain Rust and Bevy. Scene, controls, physics and file watching are shared code. This page is what a machine can measure. Whether people work better in one of them is a question for the trial.
+The jump lab exists three times: with its gameplay in Volley, in plain Rust and Bevy, and in Lua. Scene, controls, physics and file watching are shared code. This page is what a machine can measure. Whether people work better in one of them is a question for [the trial](../trial/README.md).
 
 **The short version**
 
-- Rust with Bevy's hot patching is a strong baseline. Many gameplay edits reach the running game in about 1.4 seconds.
-- Volley's advantage is **which** edits reach the running game. Volley applied all six of the trial's behavior and tuning changes live. Rust applied two, and silently kept the old behavior for the other four until a restart.
-- Volley's gameplay code is shorter, but only because about 3,100 lines of runtime and connecting code sit underneath it.
-- Rust is far faster with many players. With 10,000, Volley misses 60 frames a second and Rust does not come close to the limit.
+- **Lua matches Volley on live editing.** Both took in all six trial solutions while the game ran, and 10,000 generated edits each without a silent fault. Rust with hot patching took in two of the six.
+- **Lua needs about a quarter of the code underneath:** 807 lines of library and connecting code, against 3,127 for Volley. Lua itself comes on top, but other people maintain it.
+- **Volley notices mistakes earlier.** Of ten easy mistakes it refused nine when saving. Lua refused one, found five only when that code ran, and never noticed four. A free type checker brings that to four in the editor, two when run and four never.
+- Lua and Volley are about equally fast, and both are far slower than Rust.
 
-Measured on 24 December 2026 on a two-core Linux machine with no graphics card, Rust 1.100.1 and Bevy 0.20.1. A normal development computer will be faster. The ratios matter more than the numbers.
+So the case for Volley over Lua is no longer live editing. It is **catching mistakes before they reach the game**, and whatever people turn out to prefer.
+
+Measured on 24 December 2026 on a two-core Linux machine with no graphics card, with Rust 1.100.1, Bevy 0.20.1 and Lua 5.4.9. A normal development computer will be faster. The ratios matter more than the numbers.
 
 ## Same behavior
 
-`rust_host/tests/parity.rs` plays both versions with the same controls. Over 30,000 random ticks at four tick rates, positions stayed within 0.02 mm. The tests also cover jump height, dash distance, late jumps, live settings, broken saves, and removing a player in mid-dash.
+`rust_host/tests/parity.rs` plays all three with the same controls. Over 30,000 random ticks at four tick rates, positions stayed within 0.02 mm. The tests also cover jump height, dash distance, late jumps, live settings, broken saves, and removing a player in mid-dash.
 
-Writing them found a fault in both versions. Rounding could cost a player the last tick of the late-jump allowance: at 30 and 240 ticks a second in Volley, and at 60 and 240 in Rust. Both now have the same one-line correction. The two copies of the gameplay in Draft 2.1 do not have it yet.
+There is one known difference. When a jump lasts an exact number of ticks, rounding decides which tick it lands on, and Lua can land one tick later than the other two.
 
-## Size
+Writing the tests also found a fault in the first two versions. Rounding could cost a player the last tick of the late-jump allowance: at 30 and 240 ticks a second in Volley, and at 60 and 240 in Rust. Both now have a one-line correction. The two copies of the gameplay in Draft 2.1 do not have it yet. The Lua library counts whole ticks, so it never had the fault.
+
+## Size and what is underneath
 
 Lines of code, without blank lines, comments or tests.
 
-| | Volley | Rust |
-| --- | --- | --- |
-| Gameplay and its numbers | 62 | 193 |
-| Connecting it to Bevy | 358 | 23 |
-| Compiler and runtime | 2,769 | 0 |
+| | Volley | Rust | Lua |
+| --- | --- | --- | --- |
+| Gameplay and its numbers | 62 | 193 | 33 |
+| Gameplay library | 0 | 0 | 534 |
+| Connecting it to Bevy | 358 | 23 | 273 |
+| Compiler and runtime we maintain | 2,769 | 0 | 0 |
+| Maintained by others | Nothing | Bevy only | Lua (29,000 lines of C) and mlua (31,000 of Rust) |
 
-Rust's 193 lines are 95 of gameplay, 90 that load the settings and let one player override them, and 8 of settings. Volley gets loading, overrides and unit checks from its runtime, for every number, without any code in the game. The Rust version supports an override for jump speed only.
+Lua's gameplay is the shortest because clocks, falling and dashing are in its library. Volley could have the same library, and then its gameplay would be about as short. That is what the simpler design proposes, so **do not read 62 against 33 as a fact about the languages.**
+
+Of the 534 lines in the Lua library, 192 take in edited files, 114 are what the host calls, 70 run functions that take time, 55 define kinds of object, and the rest are clocks, vectors and movement. The editor also gets 108 lines that describe the library to it. Those never run.
+
+**The library is new code with its own faults.** Writing its tests found five, all fixed. In one, a single character with a broken speed stopped the whole game. In another, the guard against endless loops mistook a save with thousands of characters for an endless loop. Volley's runtime went through the same stage, with more code to go wrong.
+
+## Live editing
+
+### What reaches a running game
+
+Each solved trial task was saved into a running game, and then the new behavior was tried. `trial/check-solutions.sh` repeats this for Volley and Lua.
+
+| Task | Volley | Lua | Rust with hot patching |
+| --- | --- | --- | --- |
+| Jump height | Live | Live | Live, through the settings file |
+| Double jump | Live | Live | Live |
+| Dash cooldown | Live | Live | Old behavior until restart |
+| Hard landing | Live | Live | Old behavior until restart |
+| Speed boost | Live | Live | Old behavior until restart |
+| Three dashes | Live | Live | Old behavior until restart |
+
+In the four Rust cases the tool said the patch succeeded, the game kept running, and nothing changed. These solutions add components or systems, which is the usual way to write them in Bevy. Hot patching replaces the code of systems that already exist. It does not run the setup code again or give existing players new components. Someone who knows this can write some of these changes in a form that patches, as the double jump shows.
+
+### Ten thousand edits
+
+`rust_host/tests/live_edits.rs` changes numbers and code, adds, removes and renames what players remember, and saves broken files, all in the middle of play. It works out for itself where both players should be, and compares every tick. Neither language had a fault. Breaking the Lua library on purpose in five ways made the test fail each time.
+
+### The hard cases
+
+| Edit | Volley today | Lua |
+| --- | --- | --- |
+| Something new to remember | Existing players get its starting value | The same |
+| A new name | Kept, if the file says what the old name was | The same |
+| A different type | Refused | Starts over, with a message |
+| Removing something that running code may use | Waits, only if that code really uses it | Waits for anything running on that kind of object |
+| A loop that never ends | Volley has none yet | Takes in the edit at its next round, if it was started with `loop`. Otherwise it keeps the old code, and a message says so after 5 seconds |
+| A value changed at the top of the file | Cannot happen | Kept if its name and type stay the same. Otherwise lost, with a message |
+
+Lua itself does none of this. A plain reload would lose or mix up state in most of these rows. The 192 lines that prevent it are the part of the library most likely to need care later.
+
+## When a mistake is noticed
+
+`rust_host/tests/mistakes.rs` makes the same ten mistakes in Volley and Lua. The Rust and type checker columns were checked by hand.
+
+| Mistake | Volley | Rust | Lua | Lua with a type checker |
+| --- | --- | --- | --- | --- |
+| A missing bracket | Saving | Compiling | Saving | Editor |
+| A misspelled setting | Saving | Compiling | When it runs | Editor |
+| A misspelled variable | Saving | Compiling | When it runs | Editor |
+| Text where a number belongs | Saving | Saving the settings | When it runs | Editor |
+| A missing argument | Saving | Compiling | When it runs | When it runs |
+| A function that does not exist | Saving | Compiling | When it runs | When it runs |
+| A time where a speed belongs | Saving | **Never** | **Never** | **Never** |
+| A speed used as a distance | Saving | **Never** | **Never** | **Never** |
+| Asking about the button, not whether it is pressed | Saving | Cannot be written here | **Never** | **Never** |
+| Wrong logic, such as a longer dash | **Never** | **Never** | **Never** | **Never** |
+
+"When it runs" means that the game is already using the broken code. The message names the line, and everything that does not run that code carries on.
+
+The type checker is `emmylua_check` 0.25.1, reading `game/types/gameplay.lua`. Run it with `emmylua_check game`. An editor with a Lua language server uses the same file. Two mistakes escape it because functions that take time are started by name, as in `self:start("dash")`.
+
+## Finding out why something happened
+
+| | Volley | Rust | Lua |
+| --- | --- | --- | --- |
+| An error while playing | Line and message | Line and message, but the whole game stops | Line, message and the calls that led there |
+| Pausing on a line and stepping | No | Yes, with a normal debugger | Debuggers exist for Lua 5.4. None has been tried here, and our guard against endless loops uses the same hook they need |
+| What the library did by itself, such as stopping an attack | Not recorded | Not applicable | The last 50 are recorded, with the reason |
+
+## Speed
+
+Microseconds per tick with nothing drawn, average and 99th percentile. At 60 frames a second there are 16,667 to spend.
+
+| Players | Bevy alone | Rust | Volley | Lua |
+| --- | --- | --- | --- | --- |
+| 2 | 160 / 236 | 265 / 381 | 170 / 241 | 175 / 252 |
+| 100 | 160 / 235 | 270 / 386 | 375 / 470 | 373 / 1,008 |
+| 1,000 | 158 / 229 | 291 / 426 | 2,215 / 3,137 | 2,397 / 9,247 |
+| 10,000 | 169 / 240 | 462 / 1,782 | 21,416 / 31,229 | 24,469 / 117,526 |
+
+Five minutes with 300 players:
+
+| | Average | Slowest 1 in 1,000 | Slowest |
+| --- | --- | --- | --- |
+| Rust | 279 | 475 | 1,873 |
+| Volley | 773 | 1,336 | 3,850 |
+| Lua | 769 | 2,908 | 4,005 |
+
+Both languages stay inside the proposed budget of 4 ms in 99.9% of ticks and 8 ms at worst. Lua is less even. Its slowest ticks are the ones where every player starts a dash at once, because starting a function that waits costs more there.
+
+Neither has had much speed work. LuaJIT and Luau are faster kinds of Lua, and have not been tried. `cargo bench-both` repeats these tests.
 
 ## Time to see a change
 
-| Change | Volley | Rust |
+| Change | Volley and Lua | Rust |
 | --- | --- | --- |
 | A number | Under 0.1 s, game keeps running | Under 0.1 s, game keeps running |
 | Code inside a function | Under 0.1 s, game keeps running | 1.4 s with hot patching, game keeps running |
 | The same, without hot patching | | 1.7 s to build and 0.3 s to open. The game starts over |
 | The same, with Bevy linked dynamically | | 0.9 s to build and 0.3 s to open. The game starts over |
 
-Larger patches, such as the trial tasks below, took 7 to 9 seconds in Rust. Checking and compiling the whole Volley file takes under a millisecond. The rest of its time is noticing the save and drawing the next frame.
+Larger patches, such as the trial tasks, took 7 to 9 seconds in Rust.
 
-### What reaches a running game
-
-Each solved trial task was saved into a running game, and then the new behavior was tried.
-
-| Task | Volley | Rust with hot patching |
-| --- | --- | --- |
-| Jump height | Live | Live, through the settings file |
-| Double jump | Live | Live |
-| Dash cooldown | Live | Old behavior until restart |
-| Hard landing | Live | Old behavior until restart |
-| Speed boost | Live | Old behavior until restart |
-| Three dashes | Live | Old behavior until restart |
-
-In the four Rust cases the tool said the patch succeeded, the game kept running, and nothing changed. These solutions add components or systems, which is the usual way to write them in Bevy. Hot patching replaces the code of systems that already exist. It does not run the setup code again or give existing players new components. Someone who knows this can write some of these changes in a form that patches, as the double jump shows, by adding fields to components that already exist.
-
-### When the change is wrong
-
-| Mistake | Volley | Rust |
-| --- | --- | --- |
-| Gravity not multiplied by time | Refused: "Line 48: Cannot subtract Acceleration from Speed" | Compiles. The player cannot jump |
-| A time where a speed belongs, in the settings | Refused, and names both units | Refused as badly formed text |
-| A wrong type in the code | Refused with a line number | Refused by the compiler with a line number |
-
-Rust can check units with an extra library or hand-made types. The baseline uses plain numbers for speeds because most Bevy projects do.
-
-## Build time
-
-| | Time |
-| --- | --- |
-| Bevy, first build for development | 9 to 12 min. The same for both versions |
-| Bevy, first build for hot patching | 12 min, on top of that |
-| Volley's runtime | 3 s |
-
-A Volley designer who is given a built game never compiles anything. A Rust gameplay change always needs the Rust tools.
-
-## Speed with many players
-
-Microseconds per tick, average, with nothing drawn. At 60 frames a second there are 16,667 to spend.
-
-| Players | Bevy alone | Rust | Volley |
-| --- | --- | --- | --- |
-| 2 | 167 | 281 | 184 |
-| 100 | 169 | 284 | 385 |
-| 1,000 | 170 | 318 | 2,201 |
-| 10,000 | 180 | 487 | 21,910 |
-
-Each extra player costs about 2 microseconds in Volley and about 0.03 in Rust. That is fine for a few hundred characters and not for thousands. Volley's runtime interprets its code and has had no speed work beyond one fix: this test first showed costs growing with the square of the number of players, which was a fault in how the runtime looked things up.
-
-`cargo bench-both` repeats this test.
+The first development build of Bevy takes 9 to 12 minutes for every version. A build for hot patching takes 12 more. After that, Volley's runtime builds in 3 seconds, and Lua with its host in 13. A designer who is given a built game compiles nothing in Volley or Lua.
 
 ## What these numbers cannot say
 
-- **Claude wrote both versions**, and Volley's runtime too. Someone who works in Bevy every day might write a shorter or more patchable Rust version, and should try.
-- The lab is tiny. Large projects patch more slowly in Rust, and nobody knows yet how Volley's checks behave there.
-- Nobody else has used Volley. None of this shows that people prefer it.
+- **Claude wrote all three versions**, both libraries and the tests. Someone who works in Bevy or Lua every day might do better, and should try. An experienced Lua developer should review `game/player.lua` and `lua_host/src/gameplay.lua` before anyone is tested on them.
+- The lab is tiny. Large projects patch more slowly in Rust, and nobody knows how either library behaves there.
+- Ten mistakes are a sample chosen by the author, not a measure of how often people make each one.
+- Nobody else has used Volley or this Lua library. None of this shows that people prefer either.

@@ -1,7 +1,13 @@
-//! cargo trial <volley|rust> <task number>
+//! cargo trial <volley|rust|lua> <task number>
 //! Plays the tester's version without a window and says what works and what does not.
+//! With --live at the end, Volley and Lua start from the original game and take in the tester's file while it runs.
+use bevy::prelude::Plugin;
 use lab::{Saved, testing::Game};
-use std::{fs, path::Path, process::ExitCode};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    process::ExitCode,
+};
 
 const TICK: f32 = 1.0 / 60.0;
 const RUN: f32 = 6.0 * TICK;
@@ -167,27 +173,47 @@ fn check(task: u32, c: &mut Check) {
     }
 }
 
+fn start<P: Plugin>(original: &str, text: &str, live: bool, gameplay: impl FnOnce(PathBuf) -> P) -> Game {
+    let mut g = Game::new(60, if live { original } else { text }, gameplay);
+    if live && original != text {
+        g.wait(10);
+        g.save(text);
+        while g.saved_so_far() == 0 {
+            g.wait(1)
+        }
+    }
+    g
+}
+
 fn main() -> ExitCode {
-    let args: Vec<String> = std::env::args().skip(1).collect();
+    let (flags, args): (Vec<_>, Vec<_>) = std::env::args().skip(1).partition(|a| a.starts_with("--"));
+    let live = flags.iter().any(|f| f == "--live");
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
     let (Some(version), Some(task)) =
         (args.first(), args.get(1).and_then(|t| t.parse().ok()).filter(|t| (1..=7).contains(t)))
     else {
-        eprintln!("Use: cargo trial <volley|rust> <1 to 7>");
+        eprintln!("Use: cargo trial <volley|rust|lua> <1 to 7>");
         return ExitCode::from(2);
     };
     let new: Box<dyn Fn() -> Game> = match version.as_str() {
         "volley" => {
             let file = args.get(2).map(Into::into).unwrap_or(root.join("game/player.vol"));
             let text = fs::read_to_string(&file).expect("could not read the game file");
-            Box::new(move || Game::new(60, &text, |path| volley_jump_lab::VolleyPlugin { path }))
+            Box::new(move || {
+                start(volley_jump_lab::BUILT_IN, &text, live, |path| volley_jump_lab::VolleyPlugin { path })
+            })
         }
         "rust" => {
             let text = fs::read_to_string(root.join("game/player.ron")).expect("could not read game/player.ron");
             Box::new(move || Game::new(60, &text, |path| rust_jump_lab::RustPlugin { path }))
         }
+        "lua" => {
+            let file = args.get(2).map(Into::into).unwrap_or(root.join("game/player.lua"));
+            let text = fs::read_to_string(&file).expect("could not read the game file");
+            Box::new(move || start(lua_jump_lab::BUILT_IN, &text, live, |path| lua_jump_lab::LuaPlugin { path }))
+        }
         _ => {
-            eprintln!("The version is volley or rust");
+            eprintln!("The version is volley, rust or lua");
             return ExitCode::from(2);
         }
     };

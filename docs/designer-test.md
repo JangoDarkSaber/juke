@@ -1,6 +1,6 @@
 # Designer test: the jump lab
 
-> This short test covers Volley on its own. To compare it with Rust, use [the trial](../trial/README.md) instead.
+> This short test covers Volley on its own. To compare it with Rust and Lua, use [the trial](../trial/README.md) instead.
 
 **Question:** can a game designer change how a character feels, in a running game, without a programmer?
 
