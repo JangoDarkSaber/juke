@@ -32,6 +32,10 @@ const NAMED: [(&str, Ty); 9] = [
     ("Direction", Ty::Vec(0, 0)),
     ("Velocity", Ty::Vec(1, -1)),
 ];
+/// "a Wolf" and "an Archer".
+fn one(n: &str) -> String {
+    format!("{} {n}", if n.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) { "an" } else { "a" })
+}
 impl Ty {
     fn show(&self) -> String {
         let unit = |m: &i8, s: &i8| {
@@ -48,16 +52,15 @@ impl Ty {
             Ty::Num(0, 0) => "a plain number".into(),
             Ty::Vec(0, 0) => "a direction".into(),
             t if NAMED.iter().any(|n| n.1 == *t) => {
-                format!("a {}", NAMED.iter().find(|n| n.1 == *t).expect("name").0.to_lowercase())
-                    .replace("a acc", "an acc")
+                one(&NAMED.iter().find(|n| n.1 == *t).expect("name").0.to_lowercase())
             }
             Ty::Num(m, s) => format!("a number in {}", unit(m, s)),
             Ty::Vec(m, s) => format!("a vector in {}", unit(m, s)),
-            Ty::Link(n) => format!("a {n}"),
-            Ty::Maybe(n) => format!("a {n} that may be missing"),
+            Ty::Link(n) => one(n),
+            Ty::Maybe(n) => format!("{} that may be missing", one(n)),
             Ty::Nobody => "none".into(),
-            Ty::Part(n) => format!("a {n}"),
-            Ty::Lib(n) => format!("a {n}"),
+            Ty::Part(n) => one(n),
+            Ty::Lib(n) => one(n),
             Ty::List(t) => match &**t {
                 Ty::Link(n) => format!("a list of {n}"),
                 t => match NAMED.iter().find(|n| n.1 == *t) {
@@ -116,6 +119,89 @@ struct Checker<'a> {
     out: ir::Program,
     done: BTreeMap<(Seat, Name), (usize, Option<Ty>)>,
     busy: Vec<(Seat, Name)>,
+    /// The names of all fields that a call to something with this name can change, through whatever else it calls.
+    sets: BTreeMap<Name, Names>,
+}
+type Names = BTreeSet<Name>;
+/// Which functions some code calls by name, and which fields it sets.
+fn look(all: &[Stmt], calls: &mut Names, sets: &mut Names) {
+    for s in all {
+        let mut x = |x: &Expr| look_expr(x, calls);
+        match &s.kind {
+            St::Let(_, a) | St::Wait(a) | St::Start(a) | St::Stop(a) | St::Needs(a) | St::Destroy(a) | St::Do(a) => {
+                x(a)
+            }
+            St::Return(a) => a.iter().for_each(x),
+            St::Set(to, _, a) => {
+                x(to);
+                x(a);
+                if let Ex::Name(n) | Ex::Dot(_, n) = &to.kind {
+                    sets.insert(n.clone());
+                }
+            }
+            St::If(a, yes, no) => {
+                x(a);
+                look(yes, calls, sets);
+                look(no, calls, sets)
+            }
+            St::While(a, b) => {
+                x(a);
+                look(b, calls, sets)
+            }
+            St::Each(_, over, b) => {
+                match over {
+                    Over::Count(a, c) => {
+                        x(a);
+                        x(c)
+                    }
+                    Over::List(a) => x(a),
+                    Over::All(_) => {}
+                }
+                look(b, calls, sets)
+            }
+            St::Break | St::Continue => {}
+        }
+    }
+}
+fn look_expr(x: &Expr, calls: &mut Names) {
+    match &x.kind {
+        Ex::Num(..) | Ex::Text(_) | Ex::Name(_) => {}
+        Ex::Dot(a, _) | Ex::Neg(a) | Ex::Not(a) => look_expr(a, calls),
+        Ex::Bin(_, a, c) => {
+            look_expr(a, calls);
+            look_expr(c, calls)
+        }
+        Ex::Call(f, args) => {
+            if let Ex::Name(n) | Ex::Dot(_, n) = &f.kind {
+                calls.insert(n.clone());
+            }
+            look_expr(f, calls);
+            args.iter().for_each(|a| look_expr(a, calls))
+        }
+        Ex::Make(_, given, at) => {
+            given.iter().for_each(|g| look_expr(&g.1, calls));
+            at.iter().for_each(|a| look_expr(a, calls))
+        }
+    }
+}
+/// The same for calls inside of calls, by name. Two functions with the same name count as one, which is on the safe side.
+fn all_sets(tree: &[Thing]) -> BTreeMap<Name, Names> {
+    let mut out: BTreeMap<Name, (Names, Names)> = BTreeMap::new();
+    for f in tree.iter().flat_map(|t| &t.funs) {
+        let (calls, sets) = out.entry(f.name.clone()).or_default();
+        look(&f.body, calls, sets)
+    }
+    loop {
+        let before = out.clone();
+        for (calls, sets) in out.values_mut() {
+            for (_, more) in calls.iter().filter_map(|c| before.get(c)) {
+                sets.extend(more.iter().cloned())
+            }
+        }
+        if out == before {
+            return out.into_iter().map(|(n, x)| (n, x.1)).collect();
+        }
+    }
 }
 /// A function that is being checked.
 #[derive(Clone)]
@@ -174,6 +260,7 @@ pub fn check(src: &str) -> Res<ir::Program> {
         out: ir::Program::default(),
         done: BTreeMap::new(),
         busy: vec![],
+        sets: all_sets(&tree),
     };
     for t in &tree {
         if named(&t.name).is_some() || LIB.contains(&&*t.name) || c.things.insert(t.name.clone(), t).is_some() {
@@ -225,7 +312,7 @@ pub fn check(src: &str) -> Res<ir::Program> {
             vec![Seat { kind, thing: t.name.clone(), prefix: String::new() }]
         };
         if t.is_part && seats.is_empty() && !t.funs.is_empty() {
-            return fail(format!("no object has a {}, so nothing can use it yet", t.name), t.at);
+            return fail(format!("no object has {}, so nothing can use it yet", one(&t.name)), t.at);
         }
         for seat in seats {
             for f in &t.funs {
@@ -400,10 +487,10 @@ impl<'a> Checker<'a> {
             }
             if let Ty::Lib(l) = ty {
                 if let Some(v) = &f.value {
-                    return fail(format!("a {l} starts by itself, so it needs no value"), v.at);
+                    return fail(format!("{} starts by itself, so it needs no value", one(l)), v.at);
                 }
                 if matches!(l, "Body" | "Input") && self.fields.iter().any(|(k2, f)| k2.0 == k && f.ty == ty) {
-                    return fail(format!("{} already has a {l}", self.kinds[k]), f.at);
+                    return fail(format!("{} already has {}", self.kinds[k], one(l)), f.at);
                 }
                 self.library(k, &full, l, f.at)?;
                 for (n, x) in &f.given {
@@ -510,7 +597,7 @@ impl<'a> Checker<'a> {
                     store,
                     first,
                     tuning: false,
-                    shown: format!("a {l}"),
+                    shown: one(l),
                     role,
                     line: from_at.line,
                 });
@@ -577,7 +664,7 @@ impl<'a> Checker<'a> {
         for (n, t) in &f.params {
             let ty = self.ty(t)?;
             if matches!(ty, Ty::Lib(_)) {
-                return fail(format!("a {} cannot be handed over", t.name), t.at);
+                return fail(format!("{} cannot be handed over", one(&t.name)), t.at);
             }
             if matches!(ty, Ty::List(_)) {
                 return fail("a list cannot be handed over yet. Hand over whoever has it", t.at);
@@ -614,7 +701,7 @@ impl<'a> Checker<'a> {
         let Some(n) = t.who().filter(|n| self.things[*n].is_part) else { return Ok(()) };
         let all = self.has.get(n).map(|v| &v[..]).unwrap_or_default();
         if all.is_empty() {
-            return fail(format!("no object has a {n}, so this can never happen"), at);
+            return fail(format!("no object has {}, so this can never happen", one(n)), at);
         }
         for (k, prefix) in all {
             if all.iter().any(|o| o.0 == *k && o.1 != *prefix) {
@@ -685,7 +772,7 @@ impl<'a> Checker<'a> {
                     );
                 }
                 if let Ty::Lib(l) = t.ty {
-                    return fail(format!("{name} is a {l}. Use it with {}", how_to_use(l)), s.at);
+                    return fail(format!("{name} is {}. Use it with {}", one(l), how_to_use(l)), s.at);
                 }
                 if matches!(t.ty, Ty::Part(_)) {
                     return fail(format!("{name} belongs to its object, so it cannot be replaced"), s.at);
@@ -731,7 +818,7 @@ impl<'a> Checker<'a> {
                 if let Some(p) = &t.path {
                     // a field of the same object can be known under another name
                     if t.place.is_some() && t.ty.who().is_some() {
-                        b.forget_fields()
+                        b.forget(&p.rsplit('.').next().map(Name::from).into_iter().collect())
                     }
                     b.here.remove(p);
                     b.needed.remove(p);
@@ -1052,13 +1139,13 @@ impl<'a> Checker<'a> {
         for (n, v) in values {
             let known = self.fields.get(&(kind, n.to_string())).cloned();
             let Some(f) = known.filter(|f| !matches!(f.ty, Ty::Lib(_) | Ty::Part(_) | Ty::List(_))) else {
-                return fail(format!("a {name} has no {n} that could be given a value"), v.at);
+                return fail(format!("{} has no {n} that could be given a value", one(name)), v.at);
             };
             all.push((n.to_string(), f.at, f.ty, v))
         }
         if let Some(p) = place {
             let Some(at) = self.out.kinds[kind].columns.iter().position(|c| c.role == Role::Place) else {
-                return fail(format!("a {name} has no Body, so it cannot be anywhere"), p.at);
+                return fail(format!("{} has no Body, so it cannot be anywhere", one(name)), p.at);
             };
             all.push(("at".into(), at, Ty::Vec(1, 0), p))
         }
@@ -1113,10 +1200,15 @@ impl<'a> Checker<'a> {
             let k = self.kinds.iter().position(|k| k == g).expect("kind");
             return match self.has.get(w).into_iter().flatten().find(|h| h.0 == k) {
                 Some((_, p)) => fail(
-                    format!("{what} needs a {w}, but this is a {g}. Hand over its {}", p.trim_end_matches('.')),
+                    format!(
+                        "{what} needs {}, but this is {}. Hand over its {}",
+                        one(w),
+                        one(g),
+                        p.trim_end_matches('.')
+                    ),
                     at,
                 ),
-                None => fail(format!("{what} needs a {w}, but this is a {g}, and that has none"), at),
+                None => fail(format!("{what} needs {}, but this is {}, and that has none", one(w), one(g)), at),
             };
         }
         fail(format!("{what} needs {}, but this is {}", want.show(), got.show()), at)
@@ -1136,7 +1228,7 @@ impl<'a> Checker<'a> {
             Ty::Maybe(n) if g.path.as_ref().is_some_and(|p| b.here.contains(p)) => g.ty = Ty::Link(n),
             Ty::Link(n) if g.path.as_ref().is_some_and(|p| !b.here.contains(p)) => g.ty = Ty::Maybe(n),
             Ty::Lib(l) => {
-                return fail(format!("{} is a {l}. Use it with {}", text(x), how_to_use(l)), x.at);
+                return fail(format!("{} is {}. Use it with {}", text(x), one(l), how_to_use(l)), x.at);
             }
             Ty::List(_) => return fail(format!("{} is a list. {USE_LIST}", text(x)), x.at),
             _ => {}
@@ -1263,9 +1355,12 @@ impl<'a> Checker<'a> {
                 let (mut is, mut is_not) = (is, is_not);
                 if !inner.is_empty() {
                     // what the right side calls may have changed a field that the left side looked at
-                    b.forget_fields();
-                    is.retain(|h| !h.contains('.'));
-                    is_not.retain(|h| !h.contains('.'))
+                    let mut calls = Names::new();
+                    look_expr(r, &mut calls);
+                    let sets = calls.iter().filter_map(|c| self.sets.get(c)).flatten().cloned().collect();
+                    b.forget(&sets);
+                    is.retain(|h| !leads_through(h, &sets));
+                    is_not.retain(|h| !leads_through(h, &sets))
                 }
                 let both = |a: Vec<String>, b: Vec<String>| [a, b].concat();
                 let facts = if and { (both(is, is2), vec![]) } else { (vec![], both(is_not, is_not2)) };
@@ -1396,7 +1491,7 @@ impl<'a> Checker<'a> {
                     return fail("owner is not part of this first version", at);
                 }
                 if !keys.iter().all(|k| self.fields.contains_key(k)) {
-                    return fail(format!("a {n} has no {f}"), at);
+                    return fail(format!("{} has no {f}", one(n)), at);
                 }
                 b.facts.can_fail = true;
                 b.facts.alone = false;
@@ -1573,6 +1668,10 @@ impl<'a> Checker<'a> {
                 return Ok(Some(match &**n {
                     "is_zero" => Got::new(Ty::Bool, I::IsZero(Box::new(g.x))),
                     "normalized" => Got::new(Ty::Vec(0, 0), I::Normalized(Box::new(g.x))),
+                    "length" => {
+                        let Ty::Vec(m, s) = g.ty else { unreachable!() };
+                        Got::new(Ty::Num(m, s), I::Far(Box::new(g.x)))
+                    }
                     _ => return fail(format!("{} has no function called {n}", g.ty.show()), at),
                 }));
             }
@@ -1612,7 +1711,12 @@ impl<'a> Checker<'a> {
                     ("Boost", "hold") => &[Ty::Text, PLAIN],
                     ("Body", "run") => &[Ty::Vec(1, -1)],
                     ("Body", "slide") => return fail("slide takes time. Write \"wait\" in front of it", at),
-                    _ => return fail(format!("a {l} has no function called {n}. Use it with {}", how_to_use(l)), at),
+                    _ => {
+                        return fail(
+                            format!("{} has no function called {n}. Use it with {}", one(l), how_to_use(l)),
+                            at,
+                        );
+                    }
                 };
                 let args = self.args(b, n, args, want, at, out)?;
                 if &**n == "hold" && b.fun.kind != FunKind::Task {
@@ -1709,12 +1813,18 @@ impl<'a> Checker<'a> {
             gives = ty
         }
         let args = self.args(b, &n, args, &params, at, out)?;
-        // whatever it changes, a link in one of our own fields may lead to someone else now
-        b.forget_fields();
+        // a field that it changes may lead to someone else now
+        if let Some(sets) = self.sets.get(&n) {
+            b.forget(sets)
+        }
         let into = gives.as_ref().filter(|_| wanted).map(|t| b.local("got", t.ir()));
         out.push(ir::Stmt { line, kind: ir::St::Call(into, ir::Call { who, funs, args }) });
         Ok(into.map(|i| Got::new(gives.expect("type"), I::Local(i))))
     }
+}
+/// Whether a path such as `self.foe.hero` goes through a field with one of these names.
+fn leads_through(path: &str, names: &Names) -> bool {
+    path.split('.').skip(1).any(|p| names.contains(p))
 }
 impl<'a> Body<'a> {
     fn local(&mut self, name: &str, ty: ir::Ty) -> usize {
@@ -1751,8 +1861,9 @@ impl<'a> Body<'a> {
             self.facts.can_fail = true
         }
     }
-    fn forget_fields(&mut self) {
-        self.here.retain(|h| !h.contains('.'))
+    /// Fields with these names may have changed, whoever has them.
+    fn forget(&mut self, names: &Names) {
+        self.here.retain(|h| !leads_through(h, names))
     }
     /// A duration can be too long, unless it is written right here.
     fn may_fail(&mut self, d: &ir::Expr) {

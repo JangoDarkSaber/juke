@@ -282,6 +282,8 @@ pub enum Expr {
     LerpVec(Box<[Expr; 3]>),
     IsZero(Box<Expr>),
     Normalized(Box<Expr>),
+    /// How long a direction is, or how far a place is from the middle.
+    Far(Box<Expr>),
     /// Whether this leads to one of these kinds of object.
     Exists(Box<Expr>, Vec<usize>),
     Within(Place, Box<Expr>),

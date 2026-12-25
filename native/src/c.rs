@@ -763,6 +763,7 @@ impl C<'_> {
             Expr::LerpVec(v) => format!("v_lerp_vec({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),
             Expr::IsZero(v) => format!("v_is_zero({})", e!(v)),
             Expr::Normalized(v) => format!("v_normalized({})", e!(v)),
+            Expr::Far(v) => format!("v_length({})", e!(v)),
             Expr::Exists(l, kinds) => {
                 let l = e!(l);
                 self.is_one(kinds, &l)

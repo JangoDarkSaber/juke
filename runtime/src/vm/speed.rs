@@ -85,7 +85,8 @@ fn luau(what: &str, src: &str, values: &[f32], ticks: usize, want: impl Fn(usize
     }
 }
 fn native_world(src: &str, undo: bool, speed: Speed) -> native::World {
-    let how = native::Options { hz: HZ, max_tasks: 1_000_000, speed, undo, ..Default::default() };
+    let how =
+        native::Options { hz: HZ, max_tasks: 1_000_000, max_objects: 1_000_000, speed, undo, ..Default::default() };
     native::World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
 }
 fn old_world(src: &str) -> World {

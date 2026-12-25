@@ -1,0 +1,189 @@
+//! The small complete game in game/gems.volley, played from beginning to end by simple players that only see what the
+//! world outside can see. Two whole evenings of it are recorded in gems.txt, and have to go the same way everywhere.
+use volley_native::{Event, Input, Link, Options, Speed, Value, World};
+
+const GAME: &str = include_str!("../../game/gems.volley");
+const KINDS: [&str; 7] = ["Game", "Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"];
+
+struct Play {
+    w: World,
+    game: Link,
+}
+#[derive(Clone, Copy, PartialEq)]
+enum Player {
+    /// Runs from wolves and arrows, picks up gems, and uses the blast.
+    Careful,
+    /// Only ever presses Space.
+    Lazy,
+}
+impl Play {
+    fn new(src: &str, speed: Speed) -> Play {
+        let mut w = World::new(src, Options { speed, ..Default::default() })
+            .unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+        let game = w.spawn("Game", "Game", 0).unwrap();
+        Play { w, game }
+    }
+    fn num(&self, who: Link, field: &str) -> f32 {
+        let Some(Value::Num(v)) = self.w.get(who, field) else { panic!("{field}") };
+        v
+    }
+    fn is(&self, field: &str) -> bool {
+        self.w.get(self.game, field) == Some(Value::Bool(true))
+    }
+    /// The places of everyone of a kind, seen from above.
+    fn places(&self, kind: &str) -> Vec<[f32; 2]> {
+        let [x, _, z] = self.w.places(kind).unwrap();
+        x.iter().zip(z).map(|(x, z)| [*x, *z]).collect()
+    }
+    fn tick(&mut self, how: Player) {
+        let (mut way, mut space, mut dash) = ([0.0, 0.0], false, false);
+        if !self.is("playing") {
+            space = true
+        } else if how == Player::Careful
+            && let Some(me) = self.places("Hero").first()
+        {
+            let from = |p: &[f32; 2]| {
+                let d = [me[0] - p[0], me[1] - p[1]];
+                (d, (d[0] * d[0] + d[1] * d[1]).sqrt().max(0.01))
+            };
+            let mut push = |d: [f32; 2], by: f32| way = [way[0] + d[0] * by, way[1] + d[1] * by];
+            let mut close = 0;
+            for (kind, fear) in [("Wolf", 3.0), ("Archer", 0.6), ("Arrow", 1.5)] {
+                for p in self.places(kind) {
+                    let (d, far) = from(&p);
+                    if far < 3.5 {
+                        push(d, fear / (far * far * far))
+                    }
+                    close += (far < 2.0 && kind != "Arrow") as u32;
+                    dash |= far < 1.0
+                }
+            }
+            let gem = self.places("Gem").iter().map(from).min_by(|a, b| a.1.total_cmp(&b.1));
+            if let Some((d, far)) = gem {
+                push(d, -0.9 / far)
+            }
+            push(*me, -0.02 * (me[0] * me[0] + me[1] * me[1]).sqrt());
+            space = close >= 2;
+            let far = (way[0] * way[0] + way[1] * way[1]).sqrt();
+            way = if far > 0.05 { [way[0] / far, way[1] / far] } else { [0.0, 0.0] }
+        }
+        let input = Input::new(self.game, way[0], way[1], true, space, dash);
+        assert!(self.w.tick(&[input]));
+        if let Some(m) = self.w.next_message() {
+            panic!("{} in tick {}", m.text, m.tick)
+        }
+    }
+    /// Plays one game to its end. Says whether it was won, how many ticks it took, and the score.
+    fn game(&mut self, how: Player) -> (bool, u32, f32) {
+        let mut ticks = 0;
+        while !self.is("playing") {
+            self.tick(how)
+        }
+        while self.is("playing") {
+            self.tick(how);
+            ticks += 1;
+            assert!(ticks < 60 * 600, "a game takes less than ten minutes")
+        }
+        (self.is("won"), ticks, self.num(self.game, "score"))
+    }
+}
+
+#[test]
+fn a_careful_player_wins_and_a_lazy_one_loses() {
+    for wait in 0..5 {
+        for how in [Player::Careful, Player::Lazy] {
+            let mut p = Play::new(GAME, Speed::Edit);
+            for _ in 0..wait {
+                assert!(p.w.tick(&[])) // the longer somebody waits, the more the game differs
+            }
+            let (won, ticks, score) = p.game(how);
+            assert_eq!(won, how == Player::Careful, "after {wait} ticks: {ticks} ticks, score {score}");
+            assert_eq!(p.num(p.game, "best"), score);
+            assert_eq!(p.w.all("Hero").len(), won as usize);
+        }
+    }
+}
+
+/// Losing leaves wolves, arrows and gems behind. The next game starts without any of them.
+#[test]
+fn playing_again_starts_from_the_beginning() {
+    let mut p = Play::new(GAME, Speed::Edit);
+    let (_, _, first) = p.game(Player::Lazy);
+    let left = |p: &Play| KINDS[1..].iter().map(|k| p.w.all(k).len()).sum::<usize>();
+    assert!(left(&p) > 0 && p.w.all("Hero").is_empty());
+    p.tick(Player::Lazy);
+    assert!(p.is("playing"));
+    assert_eq!((left(&p), p.num(p.game, "score"), p.num(p.game, "wave")), (1, 0.0, 1.0));
+    let (won, _, second) = p.game(Player::Careful);
+    assert!(won && second > first && p.num(p.game, "best") == second);
+    let (_, _, third) = p.game(Player::Lazy);
+    assert!(third < second && p.num(p.game, "best") == second);
+}
+
+/// The game is changed over and over while it is played. Nothing is lost, and it can still be won.
+#[test]
+fn the_game_can_be_changed_while_it_is_played() {
+    let edits = [
+        ("speed: 2.4m/s", "speed: 2.6m/s"),
+        ("reload = 0.5s", "reload = 0.4s"),
+        ("    busy: Flag\n", "    busy: Flag\n    mood = 0.5\n"),
+        ("bite_reach * 1.2", "bite_reach * 1.1"),
+        ("wait rest\n    }\n}\n\nobject Bolt", "wait rest * 0.9\n    }\n}\n\nobject Bolt"),
+        ("destroy gem\n", "destroy gem\n        if gems == 7 { cue(\"seven\") }\n"),
+    ];
+    let mut p = Play::new(GAME, Speed::Edit);
+    for how in [Player::Careful, Player::Lazy] {
+        while !p.is("playing") {
+            p.tick(how)
+        }
+        let (mut t, mut taken) = (0, 0);
+        while p.is("playing") {
+            p.tick(how);
+            t += 1;
+            if t % 60 == 0 {
+                let chosen = t / 60 % 64;
+                let edit = |s: String, (i, (from, to)): (usize, &(&str, &str))| {
+                    assert!(s.contains(from), "{from}");
+                    if chosen >> i & 1 == 1 { s.replace(from, to) } else { s }
+                };
+                let src = edits.iter().enumerate().fold(GAME.to_string(), edit);
+                let foes = p.w.all("Wolf").len() + p.w.all("Archer").len();
+                match p.w.reload(&src) {
+                    Ok(()) => taken += 1,
+                    Err(why) => assert!(!why.code && !why.task.is_empty(), "{}", why.message),
+                }
+                assert_eq!(p.w.all("Wolf").len() + p.w.all("Archer").len(), foes);
+            }
+        }
+        assert!(taken > 5, "{taken} edits went in");
+        assert_eq!(p.is("won"), how == Player::Careful);
+    }
+}
+
+/// One game after the other, for 100 seconds with each player. c_host/gems.c plays the second evening through the C
+/// interface, and has to come to the same lines. `RECORD=1 cargo test -p volley_native --test gems` records them again.
+#[test]
+fn two_recorded_evenings_go_the_same_way_on_every_machine() {
+    let evening = |how: Player, speed: Speed| {
+        let mut p = Play::new(GAME, speed);
+        let (mut out, mut cues) = (String::new(), 0);
+        for t in 1..=6000 {
+            p.tick(how);
+            cues += p.w.events().iter().filter(|e| matches!(e, Event::Cue { .. })).count();
+            if t % 200 == 0 {
+                let [wave, score, best] = ["wave", "score", "best"].map(|f| p.num(p.game, f));
+                out += &format!("{t} {:016x} wave {wave} score {score} best {best} cues {cues}\n", p.w.hash())
+            }
+        }
+        out
+    };
+    let both = |speed| format!("careful\n{}lazy\n{}", evening(Player::Careful, speed), evening(Player::Lazy, speed));
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/gems.txt");
+    let quick = both(Speed::Edit);
+    if std::env::var("RECORD").is_ok() {
+        std::fs::write(file, &quick).unwrap()
+    }
+    let recorded = std::fs::read_to_string(file).unwrap();
+    assert_eq!(recorded, quick, "compiled for editing");
+    assert_eq!(recorded, both(Speed::Play), "compiled for playing");
+}

@@ -422,6 +422,63 @@ fn mistakes_are_found_before_the_game_runs() {
     }
 }
 
+/// Whoever was there stays certain as long as nothing in between can change the field that leads to them.
+#[test]
+fn a_call_only_casts_doubt_on_what_it_can_change() {
+    let game = |line: &str| {
+        format!(
+            "object Dog {{
+    ball: Ball?
+    friend: Dog?
+    steps = 0
+    nose: Nose
+    on update {{
+        if ball and friend and nose.lead {{
+            {line}
+            ball.worth += 1
+            nose.lead.worth += 1
+        }}
+    }}
+    function walk() {{ steps += 1 }}
+    function run() {{ for each i in 1 to 3 {{ walk() }} }}
+    function lose() {{ ball = none }}
+    function play() {{
+        run()
+        if steps > 3 {{ return min(steps, tired()) }}
+        return 0
+    }}
+    function tired() {{
+        lose()
+        return 1
+    }}
+}}
+part Nose {{
+    lead: Ball?
+    function sniff() {{ lead = none }}
+}}
+object Ball {{ worth = 0 }}"
+        )
+    };
+    for fine in ["walk()", "run()", "steps = 0", "friend = none", "friend.friend = self", "friend.run()"] {
+        assert!(check(&game(fine)).is_ok(), "{fine}");
+    }
+    for (line, who) in [
+        ("lose()", "ball"),
+        ("play()", "ball"),
+        ("if play() > 1 { steps = 1 }", "ball"),
+        ("ball = none", "ball"),
+        // the friend can be the dog itself
+        ("friend.lose()", "ball"),
+        ("friend.ball = none", "ball"),
+        ("nose.sniff()", "nose.lead"),
+        ("friend.nose.sniff()", "nose.lead"),
+        ("friend.nose.lead = none", "nose.lead"),
+    ] {
+        let Err(e) = check(&game(line)) else { panic!("{line}") };
+        assert!(e.message.starts_with(&format!("{who} may be missing")), "{line}: {}", e.message);
+    }
+}
+
 /// Code that is only half written, or wrong in some way, gets a message. It never brings the compiler down.
 #[test]
 fn broken_code_never_breaks_the_compiler() {

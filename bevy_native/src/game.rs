@@ -44,13 +44,14 @@ impl Plugin for GamePlugin {
         let hz = app.world().resource::<Time<Fixed>>().timestep().as_secs_f64().recip().round() as u32;
         let (file, text) = GameFile::open(&self.path);
         let open = |text: &str| {
-            let mut v = Volley::open(text, hz, false).ok()?;
-            let first = v.spawn(self.first, self.first, 0)?;
-            Some((v, first))
+            let mut v = Volley::open(text, hz, false).map_err(|e| format!("line {}: {}", e.line, e.message))?;
+            let first = v.spawn(self.first, self.first, 0).ok_or(format!("there is no {}", self.first))?;
+            Ok::<_, String>((v, first))
         };
-        let ((volley, first), file) = match text.and_then(|t| open(&t)) {
-            Some(v) => (v, file),
-            None => (open(self.built_in).expect("the built-in game compiles"), file.retry()),
+        let ((volley, first), file) = match text.map(|t| open(&t)) {
+            Some(Ok(v)) => (v, file),
+            // without a C compiler, for one, nothing can run
+            _ => (open(self.built_in).unwrap_or_else(|e| panic!("the game cannot start: {e}")), file.retry()),
         };
         app.insert_non_send(volley)
             .insert_resource(file)

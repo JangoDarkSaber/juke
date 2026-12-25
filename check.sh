@@ -1,6 +1,6 @@
 #!/bin/sh
 # Checks that three hosts agree: the browser version, and the Rust runtime driven from plain C.
-# Then the same wrong calls again, with native code behind the interface.
+# Then the same for native code: a whole game played from plain C has to go as native/tests/gems.txt says.
 set -e
 cd "$(dirname "$0")"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -16,5 +16,10 @@ cmp "$work/expected.txt" "$work/got.txt"
 echo "The C host and the browser version agree on $(wc -l < "$work/got.txt") lines of output."
 
 cargo build -p volley_native_c --release
-cc -std=c11 -Wall -Wextra -Wno-unused-result -O1 c_host/misuse.c "${CARGO_TARGET_DIR:-target}/release/libvolley_native_c.a" -lm -lpthread -ldl -o "$work/misuse-native"
+for name in misuse gems; do
+    cc -std=c11 -Wall -Wextra -Wno-unused-result -O1 "c_host/$name.c" "${CARGO_TARGET_DIR:-target}/release/libvolley_native_c.a" -lm -lpthread -ldl -o "$work/$name-native"
+done
 "$work/misuse-native" game/player.volley 7
+"$work/gems-native" game/gems.volley > "$work/gems.txt"
+sed '1,/^lazy$/d' native/tests/gems.txt | cmp - "$work/gems.txt"
+echo "The C host plays the whole game as it was recorded."

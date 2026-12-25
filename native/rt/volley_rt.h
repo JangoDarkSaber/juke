@@ -263,5 +263,6 @@ static inline VVec v_normalized(VVec v) {
     if (!(n != 0) || n != n) return v_vec(0, 0, 0);
     return v_vec((float)(x / n), (float)(y / n), (float)(z / n));
 }
+static inline float v_length(VVec v) { double x = v.x, y = v.y, z = v.z; return (float)sqrt(x * x + y * y + z * z); }
 static inline float v_eased(float t) { return t * (2.0f - t); }
 #endif

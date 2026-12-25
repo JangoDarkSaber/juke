@@ -2,7 +2,7 @@
 //! are the same as in the reference runtime, so a program can only be linked with one of the two.
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use volley_native::{Event, Input, Link, Message, Move, Options, Refusal, Speed, Value, World, check};
+use volley_native::{Event, Input, Link, Message, Move, Options, Refusal, Speed, Tuning, Value, World, check};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -405,6 +405,18 @@ unsafe extern "C" fn volley_reload(w: *mut VWorld, src: *const c_char, len: usiz
         })
     }
 }
+/// What the interface calls a tuning value: `reload`, or `Wolf.rest` if other kinds have one with the same name.
+fn public_name(w: &World, t: &Tuning) -> String {
+    let others = w.tunings().iter().any(|o| o.name == t.name && o.kind != t.kind);
+    if others { format!("{}.{}", t.kind, t.name) } else { t.name.clone() }
+}
+/// The name inside of the object. Both `Wolf.rest` and `rest` are fine for a wolf.
+fn own_name<'a>(w: &World, who: Link, name: &'a str) -> &'a str {
+    match name.split_once('.') {
+        Some((kind, rest)) if w.all(kind).contains(&who) => rest,
+        _ => name,
+    }
+}
 #[unsafe(no_mangle)]
 extern "C" fn volley_tuning_count(w: *const VWorld) -> usize {
     look(w, 0, |w| w.tunings().len())
@@ -414,7 +426,7 @@ unsafe extern "C" fn volley_tuning_at(w: *const VWorld, i: usize, out: *mut VTun
     let Some(out) = (unsafe { out.as_mut() }) else { return Status::BadArgument };
     look(w, Status::BadArgument, |w| {
         let Some(t) = w.tunings().get(i) else { return Status::BadArgument };
-        put(&mut out.name, &t.name);
+        put(&mut out.name, &public_name(w, t));
         put(&mut out.ty, &t.ty);
         out.default_value = t.first;
         Status::Ok
@@ -434,7 +446,7 @@ unsafe extern "C" fn volley_get_tuning(
         if !w.exists(h.into()) {
             return Status::StaleHandle;
         }
-        let Some((v, own)) = w.tuning(h.into(), n) else { return Status::BadArgument };
+        let Some((v, own)) = w.tuning(h.into(), own_name(w, h.into(), n)) else { return Status::BadArgument };
         unsafe {
             if let Some(to) = value.as_mut() {
                 *to = v
@@ -453,6 +465,7 @@ unsafe fn tune(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize, v: O
             if !w.world.exists(h.into()) {
                 return Status::StaleHandle;
             }
+            let n = own_name(&w.world, h.into(), n);
             let fine = v.is_none_or(f32::is_finite) && w.world.tune(h.into(), n, v);
             if fine { Status::Ok } else { Status::BadArgument }
         })

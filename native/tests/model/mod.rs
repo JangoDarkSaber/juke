@@ -460,6 +460,10 @@ impl Model {
                 let n = (v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt();
                 V::Vec(if n == 0.0 || n.is_nan() { [0.0; 3] } else { v.map(|v| (v / n) as f32) })
             }
+            Expr::Far(a) => {
+                let v = self.vec(f, a).map(|v| v as f64);
+                V::Num((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() as f32)
+            }
             Expr::Exists(l, kinds) => {
                 let V::Link(id) = self.eval(f, l) else { panic!("a link") };
                 V::Bool(there(id, kinds))

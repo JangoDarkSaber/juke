@@ -1,0 +1,321 @@
+// Gems and wolves: a small complete game.
+//
+// Space starts it. The hero shoots by itself at whoever is closest, and a bit faster with every gem. Shift dashes, and
+// nothing hurts during a dash. Space spends all gems on one big blast. Whoever outlasts every wave has won.
+//
+// The level is 16 meters wide and 9 meters high. The world outside makes one Game, and that makes everything else.
+
+object Game {
+    tuning {
+        waves = 5
+        first_wave = 3              // wolves in the first wave, and two more in every other
+        pause = 1.5s                // before each wave
+    }
+    input: Input
+    dice: Dice
+    hero: Hero?
+    playing = false
+    won = false
+    wave = 0
+    score = 0
+    best = 0
+
+    on update {
+        dice.roll()                 // so that it matters when somebody starts
+        if playing and hero == none { finish() }
+        if input.jump.pressed and not playing { start play() }
+    }
+    task play() {
+        for each prop in all(Prop) { prop.leave() }
+        playing = true
+        won = false
+        score = 0
+        let player = make Hero(game: self) at vec(0m, 0m, 0m)
+        hero = player
+        needs player                // if the hero falls, this ends
+
+        for each number in 1 to waves {
+            wave = number
+            cue("wave")
+            wait pause
+            for each i in 1 to first_wave + number * 2 - 2 {
+                let wolf = make Wolf at edge()
+                wolf.foe.join(self)
+                wait 0.4s
+            }
+            for each i in 2 to number {
+                let archer = make Archer at edge()
+                archer.foe.join(self)
+                wait 0.4s
+            }
+            while all(Foe).count > 0 { wait 0.1s }
+        }
+        won = true
+        finish()
+    }
+    function finish() {
+        playing = false
+        best = max(best, score)
+        if won { cue("won") } else { cue("lost") }
+    }
+    /// Somewhere just outside of the level.
+    function edge() {
+        let x = lerp(-9m, 9m, dice.roll())
+        let z = lerp(-5.5m, 5.5m, dice.roll())
+        if dice.roll() < 0.6 {
+            if z < 0m { z = -5.5m } else { z = 5.5m }
+        } else {
+            if x < 0m { x = -9m } else { x = 9m }
+        }
+        return vec(x, 0m, z)
+    }
+}
+
+object Hero {
+    tuning {
+        run_speed = 5m/s
+        reload = 0.5s
+        reach = 6m
+        dash_distance = 2.2m
+        dash_time = 0.18s
+        dash_pause = 0.8s
+        blast_price = 5
+    }
+    body: Body(size: 0.7m)
+    health: Health(most: 5)
+    prop: Prop
+    game: Game?
+    target: Foe?
+    loaded: Countdown
+    rested: Countdown
+    gems = 0
+
+    on update {
+        if health.left <= 0 {
+            destroy self
+            return
+        }
+        body.place.x = min(max(body.place.x, -7.6m), 7.6m)
+        body.place.z = min(max(body.place.z, -4.1m), 4.1m)
+        if game { steer(game) }
+        aim()
+        if target and loaded.finished() {
+            loaded.start(reload / (1 + gems / 10))
+            let bolt = make Bolt at body.place
+            bolt.shot.body.velocity = (target.body.place - body.place).normalized() * 11m/s
+            cue("shot")
+        }
+    }
+    on touch(gem: Gem) {
+        gems += 1
+        if game { game.score += 1 }
+        cue("gem")
+        destroy gem
+    }
+    function steer(level: Game) {
+        let way = level.input.direction
+        body.run(way * run_speed)
+        if level.input.dash.pressed and rested.finished() and not way.is_zero() {
+            rested.start(dash_pause)
+            start dash(way.normalized())
+        }
+        if level.input.jump.pressed and gems >= blast_price { blast() }
+    }
+    task dash(way: Direction) {
+        health.safe.hold()
+        cue("dash")
+        wait body.slide(way * dash_distance, dash_time)
+    }
+    function aim() {
+        target = none
+        let closest = reach
+        for each foe in all(Foe) {
+            let far = (foe.body.place - body.place).length()
+            if far < closest {
+                closest = far
+                target = foe
+            }
+        }
+    }
+    function blast() {
+        cue("blast")
+        for each foe in all(Foe) {
+            if (foe.body.place - body.place).length() < 1.5m + gems * 0.2m {
+                start foe.stun(2s)
+                foe.hurt(2)
+            }
+        }
+        gems = 0
+    }
+}
+
+object Wolf {
+    tuning {
+        bite_reach = 0.9m
+        wind_up = 0.35s
+        rest = 0.6s
+    }
+    foe: Foe(speed: 2.4m/s, lives: 2)
+
+    on update {
+        if foe.stunned.is_on() { stop bite }
+        if foe.is_free() and foe.hero {
+            let way = foe.hero.body.place - foe.body.place
+            if way.length() < bite_reach { start bite(foe.hero) } else { foe.walk(way / 1m) }
+        }
+    }
+    task bite(hero: Hero) {
+        needs hero
+        foe.busy.hold()
+        cue("growl")
+        wait wind_up
+        if (hero.body.place - foe.body.place).length() < bite_reach * 1.2 { hero.health.hurt(1) }
+        wait rest
+    }
+}
+
+object Archer {
+    tuning {
+        far = 5m
+        near = 3m
+        wind_up = 0.6s
+        rest = 1.2s
+    }
+    foe: Foe(speed: 1.8m/s, lives: 3)
+
+    on update {
+        if foe.stunned.is_on() { stop shoot }
+        if foe.is_free() and foe.hero {
+            let way = foe.hero.body.place - foe.body.place
+            if way.length() > far { foe.walk(way / 1m) }
+            if way.length() < near { foe.walk(-way / 1m) }
+            if way.length() >= near and way.length() <= far { start shoot(foe.hero) }
+        }
+    }
+    task shoot(hero: Hero) {
+        needs hero
+        foe.busy.hold()
+        cue("aim")
+        wait wind_up
+        let arrow = make Arrow at foe.body.place
+        arrow.shot.body.velocity = (hero.body.place - foe.body.place).normalized() * 6m/s
+        cue("shot")
+        wait rest
+    }
+}
+
+object Bolt {
+    shot: Shot
+    on update { shot.fly() }
+    on touch(foe: Foe) {
+        foe.hurt(1)
+        destroy self
+    }
+}
+
+object Arrow {
+    shot: Shot
+    on update { shot.fly() }
+    on touch(hero: Hero) {
+        hero.health.hurt(1)
+        destroy self
+    }
+}
+
+object Gem {
+    body: Body(size: 0.35m)
+    prop: Prop
+
+    on update {
+        body.velocity = vec(0m/s, 0m/s, 0m/s)
+        for each hero in all(Hero) {
+            let way = hero.body.place - body.place
+            if way.length() < 2m { body.velocity = way.normalized() * 6m/s }
+        }
+    }
+}
+
+/// What wolves and archers have in common.
+part Foe {
+    tuning {
+        speed = 2m/s
+        lives = 2
+        worth = 10
+    }
+    body: Body(size: 0.7m)
+    health: Health(most: lives)
+    prop: Prop
+    game: Game?
+    hero: Hero?
+    busy: Flag
+    stunned: Flag
+
+    function join(level: Game) {
+        game = level
+        hero = level.hero
+    }
+    /// Stops, and says whether there is anything to do.
+    function is_free() {
+        body.velocity = vec(0m/s, 0m/s, 0m/s)
+        return not busy.is_on() and not stunned.is_on()
+    }
+    /// Goes there, and around the others.
+    function walk(way: Direction) {
+        way = way.normalized()
+        for each other in all(Foe) {
+            let gap = (body.place - other.body.place) / 1m
+            if gap.length() < 0.8 { way += gap }
+        }
+        body.velocity = way.normalized() * speed
+    }
+    function hurt(damage: number) {
+        health.hurt(damage)
+        if health.left > 0 { return }
+        if game { game.score += worth }
+        make Gem at body.place
+        cue("fell")
+        destroy self
+    }
+    task stun(length: time) {
+        stunned.hold()
+        wait length
+    }
+}
+
+part Health {
+    tuning { most = 3 }
+    left = most
+    safe: Flag
+
+    function hurt(damage: number) {
+        if safe.is_on() { return }
+        left -= damage
+        cue("hurt")
+    }
+}
+
+/// What flies until it hits something or leaves the level.
+part Shot {
+    body: Body(size: 0.25m)
+    prop: Prop
+
+    function fly() {
+        if max(body.place.x, -body.place.x) > 9.5m or max(body.place.z, -body.place.z) > 6m { destroy self }
+    }
+}
+
+/// Everything that goes away when the game starts over.
+part Prop {
+    function leave() { destroy self }
+}
+
+/// Numbers from 0 to 1 that look random. The same start always gives the same ones, so that a game can be recorded.
+part Dice {
+    seed = 1
+
+    function roll() {
+        seed = seed * 75 + 74
+        while seed >= 65537 { seed -= 65537 }
+        return seed / 65537
+    }
+}

@@ -75,7 +75,8 @@ impl Author<'_> {
             };
         }
         let d = deep - 1;
-        match self.r.below(9) {
+        match self.r.below(10) {
+            9 => format!("({}).length()", self.vec(d)),
             0..5 => {
                 let op = self.r.pick(&["+", "-", "*", "/", "+"]);
                 format!("({} {op} {})", self.num(d), self.num(d))

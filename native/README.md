@@ -2,7 +2,7 @@
 
 One language for gameplay and engine code, translated to C and compiled by an ordinary C compiler. This is an experiment. The runtime in `runtime/` stays the reference: wherever the two disagree, this one is wrong, unless the difference is in the list below.
 
-[docs/rules.md](../docs/rules.md) has the seven rules that it follows. `game/player.volley` is the jump lab's player in the new form, next to `game/player.vol` in the old one.
+[docs/rules.md](../docs/rules.md) has the seven rules that it follows. `game/gems.volley` is a small complete game, and `cargo run -p volley_bevy_native` plays it. `game/player.volley` is the jump lab's player in the new form, next to `game/player.vol` in the old one.
 
 ```
 cargo run -p volley_native -- check game/player.volley    # what is wrong with a file
@@ -88,7 +88,7 @@ Beyond that:
 | --- | --- |
 | Its tests pass | 21 of its 22 tests of tasks and the library are in `tests/reference.rs`. The other one plays random games, and the next row does that with both at once. The Bevy plugin of `bevy_host/` runs on native code without a change, and `bevy_native/tests/jump_lab.rs` has its tests. `c_host/misuse.c` makes the same wrong calls to both |
 | It behaves the same when things go wrong | `runtime/src/vm/native.rs` writes random games in both forms, plays them with random inputs, edits, overrides and departures, and compares every value after every tick, bit for bit. `GAMES=1000` plays more. What the reference does not have, such as loops, lists and making objects, is compared in the same way with a second, much simpler implementation in `tests/model`, which copies the whole world before every step |
-| A small complete game runs on it | Not started |
+| A small complete game runs on it | `game/gems.volley`, 286 lines without comments and empty ones: waves of two kinds of enemies, health, gems, a dash, a blast, winning, losing and starting over. Simple players win and lose it in `tests/gems.rs`, also while it is being changed. A host in Rust, one in plain C and one in Bevy come to the same recorded hashes |
 
 Whether it goes, and when, is not decided here.
 
@@ -100,18 +100,19 @@ Nanoseconds for one object in one tick, the median of seven runs on two shared p
 
 | | `runtime/` | Luau | Luau's native code | **Native** | C by hand |
 | --- | --- | --- | --- | --- | --- |
-| Sparks: arithmetic only, 10,000 | 540 | 58 | 22 | **0.6** | 1.1 or 0.4 |
-| Sparks: arithmetic only, 100,000 | 552 | 67 | 21 | **1.3** | 1.3 or 0.6 |
-| Guards and mages: links, cooldowns, attacks that wait, 2,000 | 404 | 45 | 28 | **9.7** | 3.4 |
-| Guards and mages: links, cooldowns, attacks that wait, 20,000 | 542 | 76 | 48 | **17** | 4.3 |
-| Jump lab players, with input and movement, 1,000 | 942 |  |  | **36** | 12.9 |
+| Sparks: arithmetic only, 10,000 | 537 | 58 | 22 | **0.5** | 1.1 or 0.4 |
+| Sparks: arithmetic only, 100,000 | 535 | 74 | 22 | **1.3** | 1.3 or 0.6 |
+| Guards and mages: links, cooldowns, attacks that wait, 2,000 | 404 | 46 | 28 | **10** | 3.4 |
+| Guards and mages: links, cooldowns, attacks that wait, 20,000 | 558 | 79 | 50 | **20** | 4.4 |
+| Jump lab players, with input and movement, 1,000 | 930 |  |  | **36** | 13 |
 
 "C by hand" checks no links, survives no errors and takes no live edits. For the sparks there are two versions of it: structs, as most people would write it, and one array for each value.
 
-A live edit takes about 0.06 seconds for the jump lab and 0.2 seconds for 1,800 lines. For that the C compiler does not optimize, which makes everyday gameplay 1.6 to 1.8 times slower than the figures above.
+A live edit takes about 0.06 seconds for the jump lab and 0.2 seconds for 1,800 lines. For that the C compiler does not optimize, which makes everyday gameplay 1.6 to 2.1 times slower than the figures above. In Bevy the game stands still while its code is compiled.
 
 ## Not yet
 
+- Compiling a live edit in the background.
 - Handing a list to a function, and lists that start with something in them.
 - Touching compares everyone with everyone. That is fine for some hundreds, and slow for many thousands.
 - Renaming a field in a live edit.

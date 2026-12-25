@@ -47,6 +47,9 @@ volley_status volley_places(const volley_world *world, const char *kind, size_t 
 volley_status volley_get(const volley_world *world, volley_handle object, const char *field, size_t length, float *value);
 volley_status volley_set(volley_world *world, volley_handle object, const char *field, size_t length, float value);
 
+/* Tuning works as in volley.h. If several kinds of objects have a value with the same name, volley_tuning_at puts the
+ * kind in front, as in "Wolf.rest". Such a name can be used for reading and setting as well. */
+
 /* Whether a volley_message was said by a step that failed later. Everything else that the step did has been put back. */
 #define VOLLEY_WAS_UNDONE(message) ((message).reserved != 0)
 
