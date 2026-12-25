@@ -23,23 +23,37 @@ typedef uint64_t VLink;
 typedef struct VVec { float x, y, z; } VVec;
 typedef struct VEffect { int64_t name; uint64_t until; float amount; int32_t is_task; } VEffect;
 typedef struct VList { VEffect *at; int64_t count; } VList;
+/* A list that gameplay code has: numbers, vectors or links. */
+typedef struct VItems { void *at; int32_t count, room; } VItems;
 
-enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST };
+enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST, V_NUMS, V_VECS, V_LINKS };
 enum { V_L_NUM, V_L_VEC, V_L_BOOL, V_L_TEXT, V_L_LINK, V_L_COUNT };
-enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
+enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_PLACE, V_SIZE, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
 enum { V_DONE, V_LATER, V_OVER };
-enum { V_NEEDS = 4, V_DEPTH = 64, V_BUDGET = 20000 };
+/* How much one step may do, and how much all steps of a tick may do together: turns of loops, and calls of functions that
+ * call themselves. It is counted and not timed, so that code stops at the same point on every machine. */
+enum { V_NEEDS = 4, V_DEPTH = 64, V_BUDGET = 1000000, V_TICK_BUDGET = 4000000 };
 
 /* One value that every object of a kind has. All of them stand next to each other. */
-typedef struct VColumn { void *data; } VColumn;
+typedef struct VColumn {
+    void *data;
+    uint8_t *own; /* for tuning: the objects that have a value of their own */
+} VColumn;
 struct VTask;
 struct VBound;
 typedef struct VColumnInfo { const char *name, *shown; int store, role, tuning, line; float first; int64_t tick; } VColumnInfo;
+/* What an object does when it begins to touch one of these kinds. The list of kinds ends with -1. */
+typedef struct VTouchInfo {
+    int fails;
+    const int *kinds;
+    void (*run)(VWorld *, const struct VBound *, int row, VLink other);
+} VTouchInfo;
 typedef struct VKindInfo {
     const char *name;
     const VColumnInfo *columns;
-    int column_count, update_fails;
+    int column_count, touch_count, update_fails;
     void (*update)(VWorld *, const struct VBound *, int from);
+    const VTouchInfo *touches;
 } VKindInfo;
 /* One local that a task keeps while it waits, and what it is. */
 typedef struct VLocalInfo { int offset, type; } VLocalInfo;
@@ -47,7 +61,7 @@ typedef struct VTaskInfo {
     const char *name;
     int kind, size, use_count, local_count;
     int (*turn)(VWorld *, const struct VBound *, struct VTask *);
-    const int *uses; /* every value that it can touch: kind and column, in pairs */
+    const int *uses; /* every value that it can touch: kind and column, in pairs, or -1 for the kind as a whole */
     const VLocalInfo *locals;
 } VTaskInfo;
 typedef struct VGame {
@@ -76,9 +90,24 @@ typedef struct VTask {
     int64_t wake, stepped;
     int32_t state, phase, next;
 } VTask;
-typedef struct VPlace { uint32_t generation; int32_t kind, row, first_task; uint64_t host_id; char *name; } VPlace;
+enum { V_FREE = -1, V_LEFT = -2 };
+typedef struct VPlace {
+    uint32_t generation;
+    int32_t kind; /* V_FREE, or V_LEFT for somebody who is gone and whose memory is not cleared up yet */
+    int32_t row, first_task;
+    uint64_t host_id;
+    uint64_t born; /* everyone who is made gets a higher number */
+    int64_t since; /* the tick */
+    char *name;    /* if the world outside gave it one */
+    int32_t number;
+} VPlace;
 /* Objects of one kind, the oldest first. Which place somebody got in memory decides nothing. */
-typedef struct VKind { int32_t rows; int32_t *place; } VKind;
+typedef struct VKind {
+    int32_t rows;
+    int32_t acting; /* those who were there when the tick began. Only they have turns in it */
+    int32_t alive;  /* without those who have left in this tick */
+    int32_t *place;
+} VKind;
 
 /* What compiled code can ask of the world. */
 typedef struct VRt {
@@ -92,13 +121,28 @@ typedef struct VRt {
     void (*stop)(VWorld *, const VBound *, int task, VLink owner);
     void (*need)(VWorld *, VLink, int line);
     void (*say)(VWorld *, const char *);
+    void (*cue)(VWorld *, VLink, const char *);
+    VLink (*make)(VWorld *, const VBound *, int kind, int line);
+    void (*destroy)(VWorld *, VLink);
+    /* Lists. The numbers say what they hold: V_NUMS, V_VECS or V_LINKS. */
+    void *(*copy)(VWorld *, const VItems *, size_t item);
+    void (*add)(VWorld *, VItems *, const void *item, int what);
+    void (*remove)(VWorld *, VItems *, const void *item, int what);
+    void (*empty)(VWorld *, VItems *);
+    int (*has)(VWorld *, const VItems *, const void *item, int what);
+    float (*length)(VWorld *, const VItems *, int what);
 } VRt;
 
 struct VWorld {
     const VRt *rt;
     int64_t tick;
     float dt;
-    int32_t hz, in_tasks, row, depth, budget;
+    int32_t hz, in_tasks, row, depth;
+    /* What this step has left, what it got, and what the whole tick has left. */
+    int32_t budget, given;
+    int64_t left;
+    int32_t line; /* of the last turn of a loop */
+    uint64_t born;
     /* Something has to be tidied up once this step is certain to stay. */
     int32_t unfinished;
     /* While a step can fail, what it changes is written down here first. */
@@ -153,13 +197,31 @@ static inline void v_set_tick(VWorld *w, int64_t *at, int64_t v) { v_keep(w, at,
 static inline int v_over(const VWorld *w) {
     return w->running && (w->tasks[w->running & 0xffffff].id != w->running || w->tasks[w->running & 0xffffff].phase != 1);
 }
+static inline void v_new_budget(VWorld *w) {
+    w->left -= w->given - w->budget;
+    w->given = w->budget = w->left < V_BUDGET ? (int32_t)w->left : V_BUDGET;
+}
 /* The next object's turn. */
 static inline void v_begin(VWorld *w, int row) {
+    if (w->unfinished) w->rt->finish_step(w);
     w->row = row;
     w->log_used = 0;
     w->depth = 0;
-    w->budget = V_BUDGET;
-    if (w->unfinished) w->rt->finish_step(w);
+    v_new_budget(w);
+}
+/* Whether somebody has left before its turn came. */
+static inline int v_left(const VWorld *w, const VBound *b, int kind, int row) { return w->places[w->kinds[b->rows[kind]].place[row]].kind < 0; }
+/* Whether somebody is there, and was there already when a loop began. */
+static inline int v_is_there(const VWorld *w, const VBound *b, int kind, int row, uint64_t born) {
+    const VPlace *p = &w->places[w->kinds[b->rows[kind]].place[row]];
+    return p->kind >= 0 && p->born <= born;
+}
+#define V_TOO_LONG "This ran too long and was stopped"
+#define V_ALL_TOO_LONG "All loops of this tick together ran too long"
+/* One more turn of a loop. */
+static inline void v_spend(VWorld *w, int line) {
+    w->line = line;
+    if (--w->budget < 0) w->rt->fault(w, line, w->given < V_BUDGET ? V_ALL_TOO_LONG : V_TOO_LONG);
 }
 static inline int64_t v_ticks(VWorld *w, float d, int line) {
     if (!(d < 1e6f)) w->rt->fault(w, line, "This duration is too long");
@@ -168,7 +230,7 @@ static inline int64_t v_ticks(VWorld *w, float d, int line) {
 }
 static inline void v_enter(VWorld *w, int line) {
     if (++w->depth > V_DEPTH) w->rt->fault(w, line, "Too many nested calls");
-    if (--w->budget < 0) w->rt->fault(w, line, "This ran too long and was stopped");
+    v_spend(w, line);
 }
 static inline int v_within(const VWorld *w, int64_t at, float d) { return at >= 0 && (double)(w->tick - at) <= (double)d * (double)w->hz + 0.5; }
 static inline int v_is_on(VWorld *w, const VList *l) { for (int64_t i = 0; i < l->count; i++) if (w->rt->holds(w, l->at[i].until)) return 1; return 0; }

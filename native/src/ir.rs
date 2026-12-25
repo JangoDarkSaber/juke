@@ -23,6 +23,8 @@ pub struct Kind {
     pub name: Name,
     pub columns: Vec<Column>,
     pub update: Option<usize>,
+    /// What it does when it begins to touch one of these kinds: the kinds, and the function.
+    pub touches: Vec<(Vec<usize>, usize)>,
     pub tasks: Vec<Task>,
 }
 #[derive(Debug)]
@@ -51,7 +53,11 @@ pub enum Store {
     /// The tick of a clock.
     Tick,
     /// Effects, or the tasks that hold a flag.
-    List,
+    Effects,
+    /// A list of numbers, of places and the like, or of links.
+    Nums,
+    Vecs,
+    Links,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum First {
@@ -70,6 +76,8 @@ pub enum Role {
     Push,
     /// Whether gameplay code moves this body at all.
     Moves,
+    Place,
+    Size,
     Direction,
     Jump,
     Dash,
@@ -100,10 +108,11 @@ pub struct Fun {
     pub body: Vec<Stmt>,
     pub facts: Facts,
 }
+pub const ANY: usize = usize::MAX;
 /// What the compiler has worked out about a function and everything that it calls.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
-    /// Every column that it may read or change, as (kind, column).
+    /// Every column that it may read or change, as (kind, column). `ANY` stands for the kind as a whole.
     pub uses: std::collections::BTreeSet<(usize, usize)>,
     pub changes: std::collections::BTreeSet<(usize, usize)>,
     /// The same as `uses`, with everything that is used by tasks that it starts. A live edit has to leave these alone,
@@ -146,6 +155,48 @@ pub enum St {
     },
     /// Ends the task unless this leads to one of these kinds of object, now and from now on.
     Needs(Expr, Vec<usize>),
+    /// The condition can need statements of its own before it.
+    While(Vec<Stmt>, Expr, Vec<Stmt>),
+    /// Goes from one number to another, both included, in steps of one. The locals are the number that people see,
+    /// where it began, where it ends, and how many there were.
+    Count {
+        from: Expr,
+        to: Expr,
+        state: [usize; 4],
+        body: Vec<Stmt>,
+    },
+    /// Goes through a list as it was at the beginning, without those who are gone. For links, the kinds they can be.
+    Each {
+        item: usize,
+        list: Place,
+        kinds: Vec<usize>,
+        body: Vec<Stmt>,
+    },
+    /// Everyone of these kinds who was there at the beginning.
+    All {
+        item: usize,
+        kinds: Vec<usize>,
+        body: Vec<Stmt>,
+    },
+    Break,
+    Continue,
+    /// A new object of this kind, with these columns set. The link to it goes into a local.
+    Make {
+        into: usize,
+        kind: usize,
+        /// The column, whether it is the first of three, and the value.
+        given: Vec<(usize, bool, Expr)>,
+    },
+}
+impl St {
+    /// The statements inside of this one.
+    pub fn inner(&self) -> Vec<&[Stmt]> {
+        match self {
+            St::If(_, a, b) | St::While(a, _, b) => vec![a, b],
+            St::Count { body, .. } | St::Each { body, .. } | St::All { body, .. } => vec![body],
+            _ => vec![],
+        }
+    }
 }
 #[derive(Debug)]
 pub struct Call {
@@ -167,6 +218,12 @@ pub enum Act {
     /// The kind, and the place of the task in it.
     Start(Who, Vec<(usize, usize)>, Vec<Expr>),
     Stop(Who, Vec<(usize, usize)>),
+    Destroy(Expr),
+    /// Tells the world outside, once the step is certain to stay.
+    Cue(Expr),
+    Add(Place, Expr),
+    Remove(Place, Expr),
+    Empty(Place),
 }
 #[derive(Clone, Debug)]
 pub enum Who {
@@ -230,6 +287,10 @@ pub enum Expr {
     Within(Place, Box<Expr>),
     Finished(Place),
     IsOn(Place),
+    /// How many are in a list, how many there are of these kinds, and whether something is in a list.
+    Length(Place),
+    HowMany(Vec<usize>),
+    Has(Place, Box<Expr>),
     Amount(Place),
 }
 impl Expr {

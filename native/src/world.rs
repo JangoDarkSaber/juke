@@ -31,6 +31,24 @@ pub struct Move {
     reserved: u32,
 }
 #[repr(C)]
+struct RawEvent {
+    what: u32,
+    reserved: u32,
+    object: Link,
+    host_id: u64,
+    text: *const c_char,
+}
+/// Something that the world outside has to know. It is only told once the step that did it is over and cannot fail.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Event {
+    /// Gameplay code has made an object of this kind. Its fields can be read already.
+    Made { object: Link, kind: String },
+    /// Gameplay code has destroyed an object. `host_id` is what the world outside called it.
+    Gone { object: Link, host_id: u64 },
+    /// `cue("coin")`: a sound, some sparks, or whatever the world outside makes of it.
+    Cue { object: Link, host_id: u64, name: String },
+}
+#[repr(C)]
 struct RawMessage {
     is_fault: u32,
     was_undone: u32,
@@ -86,13 +104,14 @@ macro_rules! runtime {
 }
 type Raw = *mut c_void;
 runtime! {
-    vr_new(c_int, c_int, c_int) -> Raw;
+    vr_new(c_int, c_int, c_int, c_int) -> Raw;
     vr_free(Raw);
     vr_adopt(Raw, *const c_void, *mut RawRefusal) -> c_int;
     vr_spawn(Raw, *const c_char, *const c_char, u64) -> Link;
     vr_despawn(Raw, Link) -> c_int;
     vr_tick(Raw, *const Input, usize) -> c_int;
     vr_moves(Raw, *mut usize) -> *const Move;
+    vr_events(Raw, *mut usize) -> *const RawEvent;
     vr_message(Raw, c_int, *mut RawMessage) -> c_int;
     vr_live_tasks(Raw) -> c_int;
     vr_exists(Raw, Link) -> c_int;
@@ -156,6 +175,7 @@ fn c_text(s: &str) -> CString {
 pub struct Options {
     pub hz: u32,
     pub max_tasks: u32,
+    pub max_objects: u32,
     pub speed: Speed,
     /// What the source is called in a debugger.
     pub file: String,
@@ -165,7 +185,14 @@ pub struct Options {
 }
 impl Default for Options {
     fn default() -> Options {
-        Options { hz: 60, max_tasks: 1024, speed: Speed::Edit, file: "game.volley".into(), undo: true }
+        Options {
+            hz: 60,
+            max_tasks: 1024,
+            max_objects: 65536,
+            speed: Speed::Edit,
+            file: "game.volley".into(),
+            undo: true,
+        }
     }
 }
 pub struct World {
@@ -186,7 +213,9 @@ impl World {
         let code = build(src, &how.file, how.speed)?;
         let rt = runtime().map_err(|e| wrong(&e))?;
         // SAFETY: see above.
-        let raw = unsafe { (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.undo as c_int) };
+        let raw = unsafe {
+            (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.max_objects as c_int, how.undo as c_int)
+        };
         let mut w = World { raw, code: vec![], rt, how };
         w.adopt(code.game)?;
         w.code.push(code);
@@ -236,6 +265,22 @@ impl World {
         let at = unsafe { (self.rt.vr_moves)(self.raw, &mut n) };
         // SAFETY: the list stays until the next tick, and that needs `&mut self`.
         if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(at, n) } }
+    }
+    /// What happened in the last tick, in this order. Objects that the world outside spawns or despawns are not in here.
+    pub fn events(&self) -> Vec<Event> {
+        let mut n = 0;
+        let at = unsafe { (self.rt.vr_events)(self.raw, &mut n) };
+        // SAFETY: the list stays until the next tick, and its texts end in a zero byte.
+        let all = if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(at, n) } };
+        let one = |e: &RawEvent| {
+            let text = || unsafe { CStr::from_ptr(e.text) }.to_string_lossy().into_owned();
+            match e.what {
+                0 => Event::Made { object: e.object, kind: text() },
+                1 => Event::Gone { object: e.object, host_id: e.host_id },
+                _ => Event::Cue { object: e.object, host_id: e.host_id, name: text() },
+            }
+        };
+        all.iter().map(one).collect()
     }
     fn next(&mut self, endings: bool) -> Option<Message> {
         // SAFETY: a struct of numbers, for which zero is fine.

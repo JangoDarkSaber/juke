@@ -20,11 +20,10 @@ typedef struct Col {
     int store, role, tuning;
     float first;
     int64_t tick;
-    uint8_t *own; /* for tuning: the objects that have a value of their own */
 } Col;
 typedef struct Kind {
     char name[64];
-    int live, room, count;
+    int live, room, count, made;
     Col **cols;
     int role[V_ROLES]; /* the first column with that role, or -1 */
 } Kind;
@@ -33,6 +32,11 @@ typedef struct VMessage { uint32_t is_fault, was_undone; uint64_t tick; char tex
 typedef struct Ring { VMessage *at; int first, count; } Ring;
 typedef struct VInput { VLink object; float x, y; uint32_t flags, reserved; } VInput;
 typedef struct VMove { VLink object; uint64_t host_id; float dx, dy, dz; uint32_t reserved; } VMove;
+/* What the world outside has to know, in the order in which it happened. */
+enum { V_MADE, V_GONE_NOW, V_CUE };
+typedef struct VEvent { uint32_t what, reserved; VLink object; uint64_t host_id; const char *text; } VEvent;
+/* Who touches whom, for those who want to know. */
+typedef struct Touch { VLink a, b; int kind, which; } Touch;
 typedef struct VRefusal { int32_t line; char message[512], field[192], task[96], owner[64]; } VRefusal;
 typedef struct Later { void *if_kept, *if_undone; } Later;
 typedef struct Fault { char text[256]; int64_t tick; } Fault;
@@ -44,6 +48,15 @@ typedef struct World {
     int gone_count;
     Version *versions; /* the newest first */
     int max_tasks, alive;
+    int max_objects, objects;
+    /* What this step wants to destroy, and whom it has made. The step can still fail. */
+    VLink *doomed, *made;
+    int doomed_count, doomed_room, made_count, made_room;
+    VEvent *events; /* the last ones belong to a step that can still fail */
+    int event_count, event_room, sure_events;
+    Touch *touching, *before; /* now, by who goes first, and in the last tick, sorted by link */
+    int touch_count, touch_room, before_count, before_room;
+    int in_step;
     int32_t *free_slots;
     int free_count;
     uint64_t next_id;
@@ -76,9 +89,19 @@ static void *more(void *old, size_t n) {
     if (!p) { fputs("Volley: out of memory\n", stderr); abort(); }
     return p;
 }
-static const size_t WIDTH[] = { sizeof(float), sizeof(_Bool), sizeof(VLink), sizeof(int64_t), sizeof(VList) };
+static const size_t WIDTH[] = { sizeof(float), sizeof(_Bool), sizeof(VLink), sizeof(int64_t), sizeof(VList), sizeof(VItems), sizeof(VItems), sizeof(VItems) };
+/* Room for one more at the end of an array. */
+#define ROOM(at, count, room) do { if ((count) == (room)) { (room) = (room) ? (room) * 2 : 16; (at) = more((at), (size_t)(room) * sizeof *(at)); } } while (0)
 #define NUM(col, row) (((float *)(col)->c.data)[row])
 #define COPY(to, from) snprintf(to, sizeof to, "%s", from)
+
+static const char *name_of(const World *w, VLink who, char *to, size_t room) {
+    const VPlace *p = &w->v.places[who >> 32];
+    if (p->name) return p->name;
+    snprintf(to, room, "%s %d", w->kinds[p->kind].name, p->number);
+    return to;
+}
+#define NAME(w, who) name_of(w, who, (char[96]){ 0 }, 96)
 
 /* --- messages ------------------------------------------------------------------------------------------------- */
 static VMessage *add_message(Ring *r) {
@@ -131,22 +154,44 @@ static void explain(World *w, const VTask *t, int fault, const char *why) {
     /* while a step can still be undone, its endings wait */
     VMessage *m = add_message(w->v.careful ? &w->new_endings : &w->endings);
     w->v.unfinished = w->v.careful;
-    VPlace *p = &w->v.places[t->owner >> 32];
     m->is_fault = (uint32_t)fault;
     m->tick = (uint64_t)w->v.tick;
-    snprintf(m->text, sizeof m->text, "%s on %s stopped: %s", t->info->name, p->name ? p->name : "an object", why);
+    snprintf(m->text, sizeof m->text, "%s on %s stopped: %s", t->info->name, NAME(w, t->owner), why);
     whole_letters(m->text);
 }
 
 /* --- steps that can be undone --------------------------------------------------------------------------------- */
+static V_NEVER_BACK void fault(VWorld *v, int line, const char *why) {
+    World *w = (World *)v;
+    w->fault_line = line;
+    w->why = why;
+    longjmp(w->stop, 1);
+}
 static void keep_more(VWorld *v) {
+    if (v->log_room >= (size_t)256 << 20) fault(v, v->line, "This changed too much at once and was stopped");
     v->log_room = v->log_room ? v->log_room * 2 : 4096;
     v->log = more(v->log, v->log_room);
 }
+/* An array has got a new place in memory. What was written down about it belongs there now. */
+static void moved(World *w, uintptr_t old, size_t size, void *new) {
+    VWorld *v = &w->v;
+    if (!v->careful) return;
+    for (size_t at = v->log_used; at;) {
+        uintptr_t where;
+        uint64_t n;
+        memcpy(&where, v->log + at - 16, sizeof where);
+        memcpy(&n, v->log + at - 8, 8);
+        if (where - old < size) {
+            where = where - old + (uintptr_t)new;
+            memcpy(v->log + at - 16, &where, sizeof where);
+        }
+        at -= ((n + 7) & ~(uint64_t)7) + 16;
+    }
+}
 #define KEEP(w, place) v_keep(&(w)->v, &(place), sizeof(place))
 static void later(World *w, void *if_kept, void *if_undone) {
-    /* a task that ends itself still looks at its locals until its turn is over */
-    if (!w->v.careful && !w->v.running) { free(if_kept); return; }
+    /* until the step is over, its code can still look at it */
+    if (!w->in_step) { free(if_kept); return; }
     if (w->later_count == w->later_room) {
         w->later_room = w->later_room ? w->later_room * 2 : 64;
         w->later = more(w->later, (size_t)w->later_room * sizeof(Later));
@@ -154,13 +199,23 @@ static void later(World *w, void *if_kept, void *if_undone) {
     w->later[w->later_count++] = (Later){ if_kept, if_undone };
     w->v.unfinished = 1;
 }
+static void leave(World *, VLink, int tell);
+static void unmake(World *, VLink);
 static void finish_step(VWorld *v) {
     World *w = (World *)v;
     w->said = 0;
+    w->sure_events = w->event_count;
+    w->made_count = 0;
     for (int i = 0; i < w->later_count; i++) free(w->later[i].if_kept);
     w->later_count = 0;
     VMessage m;
     while (take_message(&w->new_endings, &m)) *add_message(&w->endings) = m;
+    /* now it is certain, so whoever was destroyed is gone from here on */
+    int careful = v->careful, in_step = w->in_step;
+    v->careful = w->in_step = 0;
+    for (int i = 0; i < w->doomed_count; i++) leave(w, w->doomed[i], 1);
+    w->doomed_count = 0;
+    v->careful = careful, w->in_step = in_step;
     v->log_used = 0;
     v->unfinished = 0;
 }
@@ -180,13 +235,9 @@ static void undo_step(World *w) {
         w->messages.at[(w->messages.first + w->messages.count - i) % LAST_MESSAGES].was_undone = 1;
     w->said = 0;
     for (int i = 0; i < w->later_count; i++) free(w->later[i].if_undone);
-    w->later_count = w->new_endings.count = v->unfinished = 0;
-}
-static V_NEVER_BACK void fault(VWorld *v, int line, const char *why) {
-    World *w = (World *)v;
-    w->fault_line = line;
-    w->why = why;
-    longjmp(w->stop, 1);
+    while (w->made_count) unmake(w, w->made[--w->made_count]);
+    w->event_count = w->sure_events;
+    w->later_count = w->new_endings.count = w->doomed_count = v->unfinished = 0;
 }
 
 /* --- tasks ---------------------------------------------------------------------------------------------------- */
@@ -242,9 +293,10 @@ static void *start(VWorld *v, const VBound *b, int which, VLink owner, int line)
     KEEP(w, w->alive);
     w->alive++;
     VPlace *p = &v->places[owner >> 32];
+    int soon = v->in_tasks || p->since == v->tick; /* somebody new acts from the next tick on */
     KEEP(w, p->first_task);
     *t = (VTask){ .id = ++w->next_id << SLOT_BITS | (uint64_t)slot, .stands_in_for = before, .owner = owner, .info = info,
-                  .bound = b, .locals = get((size_t)info->size), .wake = v->tick + v->in_tasks, .stepped = -1, .phase = 1,
+                  .bound = b, .locals = get((size_t)info->size), .wake = v->tick + soon, .stepped = -1, .phase = 1,
                   .next = p->first_task };
     p->first_task = slot;
     if (v->careful) later(w, NULL, t->locals);
@@ -292,6 +344,7 @@ static int is_active(VWorld *v, const VEffect *e) { return e->is_task ? holds(v,
 static void add_effect(VWorld *v, VList *l, VEffect new) {
     World *w = (World *)v;
     VEffect *to = get((size_t)(l->count + 1) * sizeof *to);
+    v->budget -= (int32_t)l->count;
     int64_t n = 0;
     for (int64_t i = 0; i < l->count; i++) {
         VEffect *e = &l->at[i];
@@ -307,6 +360,7 @@ static void add_effect(VWorld *v, VList *l, VEffect new) {
 /* Effects multiply. Of those with the same name only the strongest counts, for as long as it lasts. */
 static float amount(VWorld *v, const VList *l) {
     float all = 1;
+    v->budget -= (int32_t)l->count;
     for (int64_t i = 0; i < l->count; i++) {
         const VEffect *e = &l->at[i], *best = e;
         int first = is_active(v, e);
@@ -319,7 +373,6 @@ static float amount(VWorld *v, const VList *l) {
     return all;
 }
 
-static const VRt RT = { fault, keep_more, finish_step, holds, add_effect, amount, start, stop, need, say };
 
 /* --- objects -------------------------------------------------------------------------------------------------- */
 static void set_first(const Col *c, int row) {
@@ -331,25 +384,17 @@ static void set_first(const Col *c, int row) {
     default: memset(at, 0, WIDTH[c->store]);
     }
 }
-static void make_room(Kind *k, VKind *seen, int room) {
+static void make_room(World *w, Kind *k, VKind *seen, int room) {
     for (int i = 0; i < k->count; i++) {
-        k->cols[i]->c.data = more(k->cols[i]->c.data, (size_t)room * WIDTH[k->cols[i]->store]);
-        if (k->cols[i]->tuning) k->cols[i]->own = more(k->cols[i]->own, (size_t)room);
+        VColumn *c = &k->cols[i]->c;
+        size_t wide = WIDTH[k->cols[i]->store];
+        uintptr_t old = (uintptr_t)c->data;
+        c->data = more(c->data, (size_t)room * wide);
+        moved(w, old, (size_t)k->room * wide, c->data);
+        if (k->cols[i]->tuning) c->own = more(c->own, (size_t)room);
     }
     seen->place = more(seen->place, (size_t)room * sizeof(int32_t));
     k->room = room;
-}
-/* Everyone after this one moves up, so the oldest stay first. */
-static void take_row(Kind *k, VKind *seen, int row) {
-    size_t n = (size_t)(--seen->rows - row);
-    for (int i = 0; i < k->count; i++) {
-        Col *c = k->cols[i];
-        size_t wide = WIDTH[c->store];
-        char *at = (char *)c->c.data + (size_t)row * wide;
-        memmove(at, at + wide, n * wide);
-        if (c->own) memmove(c->own + row, c->own + row + 1, n);
-    }
-    memmove(seen->place + row, seen->place + row + 1, n * sizeof(int32_t));
 }
 static int find_kind(const World *w, const char *name) {
     for (int i = 0; i < w->v.kind_count; i++) if (!strcmp(w->kinds[i].name, name)) return i;
@@ -359,62 +404,214 @@ static Col *find_col(const Kind *k, const char *name) {
     for (int i = 0; i < k->count; i++) if (!strcmp(k->cols[i]->name, name)) return k->cols[i];
     return NULL;
 }
-V_EXPORT VLink vr_spawn(World *w, const char *kind, const char *name, uint64_t host_id) {
-    int k = find_kind(w, kind);
-    if (k < 0 || !w->kinds[k].live) return 0;
+/* Somebody new, with the first values of its kind, as the youngest. */
+static VLink new_object(World *w, int k, char *name, uint64_t host_id) {
     VWorld *v = &w->v;
     int p = w->first_free;
     /* a place is given up when its numbers are used up, so that no old link can ever lead to a newcomer */
-    while (p < v->place_count && (v->places[p].kind >= 0 || v->places[p].generation == UINT32_MAX)) p++;
+    while (p < v->place_count && (v->places[p].kind != V_FREE || v->places[p].generation == UINT32_MAX)) p++;
     if (p == v->place_count) {
         if (p == w->place_room) {
+            uintptr_t old = (uintptr_t)v->places;
+            size_t size = (size_t)w->place_room * sizeof(VPlace);
             w->place_room = p ? p * 2 : 64;
             v->places = more(v->places, (size_t)w->place_room * sizeof(VPlace));
+            moved(w, old, size, v->places);
         }
         memset(&v->places[p], 0, sizeof(VPlace));
         v->place_count++;
     }
     w->first_free = p + 1;
+    Kind *kind = &w->kinds[k];
     VKind *seen = &v->kinds[k];
-    int row = seen->rows++; /* newcomers go last, whichever place they get */
-    if (row == w->kinds[k].room) make_room(&w->kinds[k], seen, row ? row * 2 : 16);
-    for (int i = 0; i < w->kinds[k].count; i++) {
-        set_first(w->kinds[k].cols[i], row);
-        if (w->kinds[k].cols[i]->own) w->kinds[k].cols[i]->own[row] = 0;
+    int row = seen->rows; /* newcomers go last, whichever place they get */
+    if (row == kind->room) make_room(w, kind, seen, row ? row * 2 : 16);
+    seen->rows++, seen->alive++, w->objects++;
+    for (int i = 0; i < kind->count; i++) {
+        set_first(kind->cols[i], row);
+        if (kind->cols[i]->c.own) kind->cols[i]->c.own[row] = 0;
     }
     seen->place[row] = p;
-    size_t n = strlen(name) + 1;
     VPlace *at = &v->places[p];
-    *at = (VPlace){ .generation = at->generation + 1, .kind = k, .row = row, .first_task = -1, .host_id = host_id, .name = get(n) };
-    memcpy(at->name, name, n);
-    return (VLink)p << 32 | at->generation;
+    *at = (VPlace){ .generation = at->generation + 1, .kind = k, .row = row, .first_task = -1, .host_id = host_id,
+                    .born = ++v->born, .since = v->tick, .name = name, .number = ++kind->made };
+    return (VLink)(uint32_t)p << 32 | at->generation;
 }
-V_EXPORT int vr_despawn(World *w, VLink who) {
+static void event(World *w, uint32_t what, VLink who, const char *text) {
+    ROOM(w->events, w->event_count, w->event_room);
+    w->events[w->event_count++] = (VEvent){ what, 0, who, w->v.places[who >> 32].host_id, text };
+    w->v.unfinished = 1;
+}
+static void cue(VWorld *v, VLink who, const char *text) { event((World *)v, V_CUE, who, text); }
+static VLink make(VWorld *v, const VBound *b, int kind, int line) {
+    World *w = (World *)v;
+    if (w->objects >= w->max_objects) fault(v, line, "Too many objects are in the level");
+    VLink who = new_object(w, b->rows[kind], NULL, 0);
+    ROOM(w->made, w->made_count, w->made_room);
+    w->made[w->made_count++] = who;
+    event(w, V_MADE, who, w->kinds[b->rows[kind]].name);
+    return who;
+}
+/* The step that made it has failed, so it never was. Nobody has been made after it, so it is the last of its kind. */
+static void unmake(World *w, VLink who) {
+    VPlace *p = &w->v.places[who >> 32];
+    VKind *seen = &w->v.kinds[p->kind];
+    seen->rows--, seen->alive--, w->objects--;
+    w->kinds[p->kind].made--;
+    p->kind = V_FREE;
+    if (w->first_free > (int)(who >> 32)) w->first_free = (int)(who >> 32);
+}
+static void destroy(VWorld *v, VLink who) {
+    World *w = (World *)v;
+    ROOM(w->doomed, w->doomed_count, w->doomed_room);
+    w->doomed[w->doomed_count++] = who;
+    v->unfinished = 1;
+}
+/* From here on, somebody is gone for everyone. The memory is cleared up at the end of the tick. */
+static void leave(World *w, VLink who, int tell) {
     VWorld *v = &w->v;
-    if (!v_exists(v, who)) return 0;
-    VPlace *p = &v->places[who >> 32];
+    if (!v_exists(v, who)) return;
     char why[256];
-    snprintf(why, sizeof why, "%s is gone", p->name);
+    snprintf(why, sizeof why, "%s is gone", NAME(w, who));
     /* everyone who ends because of this is told in the order in which they were started */
     for (int i = 0; i < w->order_count; i++) {
         VTask *t = task(w, w->order[i]);
         if (!t) continue;
         int ends = t->owner == who;
         for (int j = 0; j < V_NEEDS; j++) ends |= t->needs[j] == who;
-        if (ends) end(w, t, why);
+        if (ends) end(w, t, unless_itself(w, t, why));
     }
-    Kind *k = &w->kinds[p->kind];
-    VKind *seen = &v->kinds[p->kind];
-    int row = p->row;
-    for (int i = 0; i < k->count; i++) if (k->cols[i]->store == V_LIST) free(((VList *)k->cols[i]->c.data)[row].at);
-    take_row(k, seen, row);
-    for (int i = row; i < seen->rows; i++) v->places[seen->place[i]].row = i;
-    free(p->name);
-    if (w->first_free > (int)(who >> 32)) w->first_free = (int)(who >> 32);
-    p->kind = -1;
-    p->name = NULL;
+    if (tell) event(w, V_GONE_NOW, who, "");
+    w->sure_events = w->event_count;
+    VPlace *p = &v->places[who >> 32];
+    v->kinds[p->kind].alive--, w->objects--;
+    p->kind = V_LEFT;
+}
+static void drop_cell(const Col *c, int row) {
+    if (c->store >= V_LIST) free(*(void **)(void *)((char *)c->c.data + (size_t)row * WIDTH[c->store]));
+}
+/* Clears up after everyone who has left. Those who stay keep their order. */
+static void sweep(World *w) {
+    VWorld *v = &w->v;
+    for (int k = 0; k < v->kind_count; k++) {
+        VKind *seen = &v->kinds[k];
+        Kind *kind = &w->kinds[k];
+        if (seen->rows == seen->alive) continue;
+        int to = 0;
+        for (int row = 0; row < seen->rows; row++) {
+            int at = seen->place[row];
+            VPlace *p = &v->places[at];
+            if (p->kind == V_LEFT) {
+                for (int i = 0; i < kind->count; i++) drop_cell(kind->cols[i], row);
+                free(p->name);
+                p->name = NULL;
+                p->kind = V_FREE;
+                if (w->first_free > at) w->first_free = at;
+                continue;
+            }
+            if (to != row) {
+                for (int i = 0; i < kind->count; i++) {
+                    Col *c = kind->cols[i];
+                    size_t wide = WIDTH[c->store];
+                    memcpy((char *)c->c.data + (size_t)to * wide, (char *)c->c.data + (size_t)row * wide, wide);
+                    if (c->c.own) c->c.own[to] = c->c.own[row];
+                }
+                seen->place[to] = at;
+                p->row = to;
+            }
+            to++;
+        }
+        seen->rows = to;
+    }
+}
+V_EXPORT VLink vr_spawn(World *w, const char *kind, const char *name, uint64_t host_id) {
+    int k = find_kind(w, kind);
+    if (k < 0 || !w->kinds[k].live || w->objects >= w->max_objects) return 0;
+    size_t n = strlen(name) + 1;
+    char *own = get(n);
+    memcpy(own, name, n);
+    return new_object(w, k, own, host_id);
+}
+V_EXPORT int vr_despawn(World *w, VLink who) {
+    if (!v_exists(&w->v, who)) return 0;
+    leave(w, who, 0);
+    sweep(w);
     return 1;
 }
+
+/* --- lists ---------------------------------------------------------------------------------------------------- */
+static size_t item_size(int what) { return what == V_NUMS ? sizeof(float) : what == V_VECS ? sizeof(VVec) : sizeof(VLink); }
+#define LINK(l, i) (((const VLink *)(l)->at)[i])
+/* Whoever is gone is no longer in a list, even while the link is still kept there. */
+static int is_item(const VWorld *v, const VItems *l, int i, int what) { return what != V_LINKS || v_exists(v, LINK(l, i)); }
+static int same_item(const void *a, const void *b, int what) {
+    if (what == V_LINKS) return *(const VLink *)a == *(const VLink *)b;
+    const float *x = a, *y = b;
+    for (size_t i = 0; i < item_size(what) / sizeof(float); i++) if (!(x[i] == y[i])) return 0;
+    return 1;
+}
+/* These take longer the longer the list is, so they count as more than nothing. */
+static void spend(VWorld *v, const VItems *l) { v->budget -= l->count >> 3; }
+/* The list as it is now, for a loop. What happens in the loop does not change what it goes through. */
+static void *copy(VWorld *v, const VItems *l, size_t item) {
+    if (!l->count) return NULL;
+    void *to = get((size_t)l->count * item);
+    memcpy(to, l->at, (size_t)l->count * item);
+    spend(v, l);
+    later((World *)v, to, to);
+    return to;
+}
+static void add(VWorld *v, VItems *l, const void *item, int what) {
+    World *w = (World *)v;
+    size_t size = item_size(what);
+    if (l->count == l->room) {
+        VItems new = { .room = l->room ? l->room * 2 : 4 };
+        new.at = get((size_t)new.room * size);
+        for (int i = 0; i < l->count; i++)
+            if (is_item(v, l, i, what)) memcpy((char *)new.at + (size_t)new.count++ * size, (char *)l->at + (size_t)i * size, size);
+        spend(v, l);
+        later(w, l->at, v->careful ? new.at : NULL);
+        KEEP(w, *l);
+        *l = new;
+    }
+    KEEP(w, l->count);
+    memcpy((char *)l->at + (size_t)l->count++ * size, item, size);
+}
+static int find_item(const VWorld *v, const VItems *l, const void *item, int what) {
+    for (int i = 0; i < l->count; i++)
+        if (is_item(v, l, i, what) && same_item((char *)l->at + (size_t)i * item_size(what), item, what)) return i;
+    return -1;
+}
+static void remove_item(VWorld *v, VItems *l, const void *item, int what) {
+    int i = find_item(v, l, item, what);
+    spend(v, l);
+    if (i < 0) return;
+    size_t size = item_size(what), n = (size_t)(l->count - i) * size;
+    char *at = (char *)l->at + (size_t)i * size;
+    v_keep(v, at, n);
+    KEEP((World *)v, l->count);
+    memmove(at, at + size, n - size);
+    l->count--;
+}
+static void empty(VWorld *v, VItems *l) {
+    later((World *)v, l->at, NULL);
+    KEEP((World *)v, *l);
+    *l = (VItems){ 0 };
+}
+static int has(VWorld *v, const VItems *l, const void *item, int what) {
+    spend(v, l);
+    return find_item(v, l, item, what) >= 0;
+}
+static float length(VWorld *v, const VItems *l, int what) {
+    if (what != V_LINKS) return (float)l->count;
+    spend(v, l);
+    int n = 0;
+    for (int i = 0; i < l->count; i++) n += v_exists(v, LINK(l, i));
+    return (float)n;
+}
+
+static const VRt RT = { fault, keep_more, finish_step, holds, add_effect, amount, start, stop, need, say,
+                        cue, make, destroy, copy, add, remove_item, empty, has, length };
 
 /* --- time ----------------------------------------------------------------------------------------------------- */
 static void clear_order(World *w) {
@@ -432,9 +629,11 @@ static void step(World *w, int careful) {
     w->v.careful = careful && w->undo;
     w->v.log_used = 0;
     w->v.depth = 0;
-    w->v.budget = V_BUDGET;
+    w->in_step = 1;
+    v_new_budget(&w->v);
 }
 static void finish(World *w) {
+    w->in_step = 0;
     finish_step(&w->v);
     w->v.careful = 0;
 }
@@ -464,7 +663,7 @@ static void run_task(World *w, uint64_t id) {
     step(w, 1);
     if (setjmp(w->stop)) {
         undo_step(w);
-        w->v.running = w->v.careful = 0;
+        w->v.running = w->v.careful = w->in_step = 0;
         t = task(w, id);
         char why[256];
         snprintf(why, sizeof why, "an error at line %d: %s", w->fault_line, w->why);
@@ -476,7 +675,8 @@ static void run_task(World *w, uint64_t id) {
     int how = t->info->turn(&w->v, t->bound, t);
     finish(w);
     w->v.running = 0;
-    if (how == V_DONE) t->phase = 2;
+    /* it can be gone, if it has destroyed its own object */
+    if (how == V_DONE && (t = task(w, id))) t->phase = 2;
 }
 static Col *role(const World *w, int kind, int which, int i) {
     int at = w->kinds[kind].role[which];
@@ -493,14 +693,15 @@ static void move_bodies(World *w) {
     }
     for (int k = 0; k < v->kind_count; k++) {
         if (!role(w, k, V_MOVES, 0)) continue;
-        float *velocity[3], *push[3], *gravity = role(w, k, V_GRAVITY, 0)->c.data;
+        float *velocity[3], *push[3], *at[3], *gravity = role(w, k, V_GRAVITY, 0)->c.data;
         const _Bool *moves = role(w, k, V_MOVES, 0)->c.data, *ground = role(w, k, V_GROUND, 0)->c.data;
         for (int i = 0; i < 3; i++) {
             velocity[i] = role(w, k, V_VELOCITY, i)->c.data;
             push[i] = role(w, k, V_PUSH, i)->c.data;
+            at[i] = role(w, k, V_PLACE, i)->c.data;
         }
-        for (int row = 0; row < v->kinds[k].rows; row++) {
-            if (!moves[row]) continue;
+        for (int row = 0; row < v->kinds[k].acting; row++) {
+            if (!moves[row] || v->places[v->kinds[k].place[row]].kind < 0) continue;
             if (ground[row] && velocity[1][row] < 0) velocity[1][row] = 0;
             /* Move at the average of this tick's start and end speeds, so the tick rate cannot change a jump */
             float fall = gravity[row] * dt, d[3];
@@ -513,15 +714,82 @@ static void move_bodies(World *w) {
             int32_t place = v->kinds[k].place[row];
             const VPlace *p = &v->places[place];
             if (isfinite(d[0]) && isfinite(d[1]) && isfinite(d[2])) {
+                for (int i = 0; i < 3; i++) at[i][row] += d[i];
                 w->moves[w->move_count++] = (VMove){ (VLink)(uint32_t)place << 32 | p->generation, p->host_id, d[0], d[1], d[2], 0 };
                 continue;
             }
             for (int i = 0; i < 3; i++) velocity[i][row] = 0;
             gravity[row] = 0;
             char text[256];
-            snprintf(text, sizeof text, "%.150s cannot move, because its velocity or gravity is not a number", p->name);
+            VLink who = (VLink)(uint32_t)place << 32 | p->generation;
+            snprintf(text, sizeof text, "%.150s cannot move, because its velocity or gravity is not a number", NAME(w, who));
             note(w, 1, text);
         }
+    }
+}
+/* --- touching ------------------------------------------------------------------------------------------------- */
+static int by_link(const void *a, const void *b) {
+    const Touch *x = a, *y = b;
+    if (x->a != y->a) return x->a < y->a ? -1 : 1;
+    return x->b < y->b ? -1 : x->b > y->b;
+}
+static void run_touch(World *w, const Touch *t) {
+    const VBound *b = &w->versions->b;
+    const VKindInfo *info = &b->game->kinds[t->kind];
+    if (setjmp(w->stop)) {
+        undo_step(w);
+        w->v.careful = w->in_step = 0;
+        char name[128];
+        snprintf(name, sizeof name, "%s.touch", info->name);
+        report(w, name);
+        return;
+    }
+    step(w, info->touches[t->which].fails);
+    info->touches[t->which].run(&w->v, b, v_row(&w->v, t->a), t->b);
+    finish(w);
+}
+/* Two bodies touch if they are closer to each other than their sizes together. All who begin to touch in this tick are
+ * found first, and then they have their turns: by who is told, kind by kind and the oldest first, and then by whom it
+ * touches, in the same order. If one of the two is gone by then, there is nobody left to touch. */
+static void touch(World *w) {
+    VWorld *v = &w->v;
+    const VBound *b = &w->versions->b;
+    Touch *last = w->touching;
+    int n = w->touch_count, room = w->touch_room;
+    w->touching = w->before, w->touch_room = w->before_room;
+    w->before = last, w->before_count = n, w->before_room = room;
+    w->touch_count = 0;
+    if (n) qsort(w->before, (size_t)n, sizeof(Touch), by_link);
+    for (int k = 0; k < b->game->kind_count; k++) {
+        const VKindInfo *info = &b->game->kinds[k];
+        const int mine = b->rows[k];
+        if (!info->touch_count) continue;
+        for (int row = 0; row < v->kinds[mine].acting; row++) {
+            const int place = v->kinds[mine].place[row];
+            const float size = NUM(role(w, mine, V_SIZE, 0), row);
+            if (v->places[place].kind < 0 || !(size > 0)) continue;
+            const float x = NUM(role(w, mine, V_PLACE, 0), row), y = NUM(role(w, mine, V_PLACE, 1), row), z = NUM(role(w, mine, V_PLACE, 2), row);
+            for (int t = 0; t < info->touch_count; t++) for (const int *o = info->touches[t].kinds; *o >= 0; o++) {
+                const int other = b->rows[*o];
+                if (!role(w, other, V_SIZE, 0)) continue;
+                const float *sizes = role(w, other, V_SIZE, 0)->c.data, *xs = role(w, other, V_PLACE, 0)->c.data;
+                const float *ys = role(w, other, V_PLACE, 1)->c.data, *zs = role(w, other, V_PLACE, 2)->c.data;
+                for (int i = 0; i < v->kinds[other].acting; i++) {
+                    const float dx = xs[i] - x, dy = ys[i] - y, dz = zs[i] - z, far = sizes[i] + size;
+                    if (!(dx * dx + dy * dy + dz * dz <= far * far) || !(sizes[i] > 0) || (other == mine && i == row)) continue;
+                    const int at = v->kinds[other].place[i];
+                    if (v->places[at].kind < 0) continue;
+                    ROOM(w->touching, w->touch_count, w->touch_room);
+                    w->touching[w->touch_count++] = (Touch){ (VLink)(uint32_t)place << 32 | v->places[place].generation,
+                                                             (VLink)(uint32_t)at << 32 | v->places[at].generation, k, t };
+                }
+            }
+        }
+    }
+    for (int i = 0; i < w->touch_count; i++) {
+        const Touch *t = &w->touching[i];
+        if (w->before_count && bsearch(t, w->before, (size_t)w->before_count, sizeof(Touch), by_link)) continue;
+        if (v_exists(v, t->a) && v_exists(v, t->b)) run_touch(w, t);
     }
 }
 V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
@@ -544,8 +812,11 @@ V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
             NUM(role(w, k, V_DIRECTION, 2), row) = in[i].y;
         }
     }
-    w->move_count = 0;
+    w->move_count = w->event_count = w->sure_events = 0;
     v->tick++;
+    v->left = V_TICK_BUDGET;
+    v->budget = v->given = 0;
+    for (int k = 0; k < v->kind_count; k++) v->kinds[k].acting = v->kinds[k].rows;
     update(w);
     v->in_tasks = 1;
     clear_order(w);
@@ -556,8 +827,10 @@ V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
         VTask *t = task(w, w->order[i]);
         if (t && t->phase == 2) end(w, t, NULL);
     }
-    clear_order(w);
     move_bodies(w);
+    touch(w);
+    sweep(w);
+    clear_order(w);
     return 1;
 }
 
@@ -575,7 +848,8 @@ static VTask *who_uses(const World *w, int kind, const Col *c) {
         VTask *t = task(w, w->order[i]);
         for (int u = 0; t && u < t->info->use_count; u++) {
             const int *use = &t->info->uses[u * 2];
-            if (t->bound->rows[use[0]] == kind && (!c || (const Col *)t->bound->at[use[0]][use[1]] == c)) return t;
+            if (t->bound->rows[use[0]] != kind) continue;
+            if (!c || (use[1] >= 0 && (const Col *)t->bound->at[use[0]][use[1]] == c)) return t;
         }
     }
     return NULL;
@@ -585,7 +859,7 @@ static int refuse(World *w, VRefusal *why, const char *kind, const char *field, 
     snprintf(why->field, sizeof why->field, "%s%s%s", kind, field ? "." : "", field ? field : "");
     if (t) {
         COPY(why->task, t->info->name);
-        COPY(why->owner, w->v.places[t->owner >> 32].name);
+        COPY(why->owner, NAME(w, t->owner));
         size_t n = strlen(why->message);
         snprintf(why->message + n, sizeof why->message - n, " is still used by \"%s\", which is running on %s%s", why->task, why->owner,
                  field ? ". Save again when it finishes" : "");
@@ -600,13 +874,13 @@ static Col *new_col(const VColumnInfo *x, int room) {
     c->role = x->role;
     c->tuning = x->tuning;
     c->c.data = get((size_t)room * WIDTH[c->store]);
-    if (c->tuning) c->own = get((size_t)room);
+    if (c->tuning) c->c.own = get((size_t)room);
     return c;
 }
 static void drop_col(const Col *c, int rows) {
-    if (c->store == V_LIST) for (int i = 0; i < rows; i++) free(((VList *)c->c.data)[i].at);
+    for (int i = 0; i < rows; i++) drop_cell(c, i);
     free(c->c.data);
-    free(c->own);
+    free(c->c.own);
 }
 static const VKindInfo *kind_info(const VGame *g, const char *name) {
     for (int i = 0; i < g->kind_count; i++) if (!strcmp(g->kinds[i].name, name)) return &g->kinds[i];
@@ -684,8 +958,7 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
             /* No code that can still run looks at this column. What compiled code points to stays, and is empty. */
             Col *c = old->cols[i];
             drop_col(c, v->kinds[k].rows);
-            c->c.data = NULL;
-            c->own = NULL;
+            c->c = (VColumn){ 0 };
             w->gone = more(w->gone, (size_t)(w->gone_count + 1) * sizeof(Col *));
             w->gone[w->gone_count++] = c;
         }
@@ -699,7 +972,7 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
             c->tick = x->tick;
             if (old->role[x->role] < 0) old->role[x->role] = i;
             for (int row = 0; row < v->kinds[k].rows; row++)
-                if (is_new || (c->tuning && !c->own[row])) set_first(c, row);
+                if (is_new || (c->tuning && !c->c.own[row])) set_first(c, row);
         }
         VColumn **seen = get((size_t)n * sizeof *seen);
         for (int i = 0; i < n; i++) seen[i] = &cols[i]->c;
@@ -728,12 +1001,13 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
 }
 
 /* --- everything else ------------------------------------------------------------------------------------------ */
-V_EXPORT World *vr_new(int hz, int max_tasks, int undo) {
+V_EXPORT World *vr_new(int hz, int max_tasks, int max_objects, int undo) {
     World *w = get(sizeof *w);
     w->v.rt = &RT;
     w->v.hz = hz;
     w->v.dt = (float)(1.0 / (double)hz);
     w->max_tasks = max_tasks;
+    w->max_objects = max_objects;
     w->undo = undo;
     w->v.tasks = get((size_t)(max_tasks + 1) * sizeof(VTask));
     w->free_slots = get((size_t)(max_tasks + 1) * sizeof(int32_t));
@@ -757,9 +1031,11 @@ V_EXPORT void vr_free(World *w) {
         free((void *)o->b.at), free((void *)o->b.kind_of), free((void *)o->b.rows), free((void *)o->b.texts), free(o);
     }
     free(w->kinds), free(v->kinds), free(v->tasks), free(v->places), free(v->log), free(w->free_slots), free(w->order), free(w->texts);
-    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->gone), free(w);
+    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->gone), free(w->doomed), free(w->made), free(w->events), free(w->touching), free(w->before), free(w);
 }
 V_EXPORT const VMove *vr_moves(const World *w, size_t *count) { *count = (size_t)w->move_count; return w->moves; }
+/* What the world outside has to know about the last tick: who was made, who is gone, and cues. */
+V_EXPORT const VEvent *vr_events(const World *w, size_t *count) { *count = (size_t)w->sure_events; return w->events; }
 V_EXPORT int vr_message(World *w, int endings, VMessage *out) { return take_message(endings ? &w->endings : &w->messages, out); }
 V_EXPORT int vr_live_tasks(const World *w) { return w->alive; }
 V_EXPORT int vr_exists(const World *w, VLink who) { return v_exists(&w->v, who); }
@@ -782,14 +1058,14 @@ V_EXPORT int vr_get_tuning(const World *w, VLink who, const char *name, float *v
     Col *c = col_of(w, who, name, &row);
     if (!c || !c->tuning) return 0;
     *value = NUM(c, row);
-    *is_own = c->own[row];
+    *is_own = c->c.own[row];
     return 1;
 }
 V_EXPORT int vr_set_tuning(World *w, VLink who, const char *name, const float *value) {
     int row;
     Col *c = col_of(w, who, name, &row);
     if (!c || !c->tuning) return 0;
-    c->own[row] = value != NULL;
+    c->c.own[row] = value != NULL;
     NUM(c, row) = value ? *value : c->first;
     return 1;
 }
@@ -835,6 +1111,15 @@ static uint64_t mix_effects(uint64_t h, World *w, const VList *l) {
     }
     return mix_whole(h, -1);
 }
+static uint64_t mix_items(uint64_t h, const World *w, const VItems *l, int what) {
+    for (int i = 0; i < l->count; i++) {
+        if (!is_item(&w->v, l, i, what)) continue;
+        const float *at = (const float *)((const char *)l->at + (size_t)i * item_size(what));
+        if (what == V_LINKS) h = mix_link(h, w, LINK(l, i));
+        else for (size_t j = 0; j < item_size(what) / sizeof(float); j++) h = mix_float(h, at[j]);
+    }
+    return mix_whole(h, -1);
+}
 static uint64_t mix_task(uint64_t h, const World *w, const VTask *t) {
     h = mix_link(mix_text(mix_whole(h, (int64_t)t->bound->game->code), t->info->name), w, t->owner);
     h = mix_whole(mix_whole(mix_whole(h, t->wake), t->stepped), t->state);
@@ -874,16 +1159,22 @@ V_EXPORT uint64_t vr_hash(World *w) {
                 case V_BOOL: h = mix_whole(h, *(const _Bool *)data); break;
                 case V_LINK: h = mix_link(h, w, *(const VLink *)(const void *)data); break;
                 case V_TICK: h = mix_whole(h, *(const int64_t *)(const void *)data); break;
-                default: h = mix_effects(h, w, (const void *)data);
+                case V_LIST: h = mix_effects(h, w, (const void *)data); break;
+                default: h = mix_items(h, w, (const void *)data, c->store);
                 }
                 /* a value of its own stays when the default changes */
-                if (c->own) h = mix_whole(h, c->own[row]);
+                if (c->c.own) h = mix_whole(h, c->c.own[row]);
             }
         }
     }
     for (int i = 0; i < w->order_count; i++) {
         const VTask *t = task(w, w->order[i]);
         if (t) h = mix_task(h, w, t);
+    }
+    /* who touches already is not told again */
+    for (int i = 0; i < w->touch_count; i++) {
+        const Touch *t = &w->touching[i];
+        if (v_exists(v, t->a) && v_exists(v, t->b)) h = mix_link(mix_link(h, w, t->a), w, t->b);
     }
     return h;
 }

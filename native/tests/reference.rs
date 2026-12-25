@@ -302,7 +302,11 @@ fn mistakes_with_the_library_are_refused_and_explained() {
         ("wait body.slide(vec(1m, 0m, 0m), 1s)", "", "only a task can wait"),
         ("", "function f(c: Stopwatch) { }", "a Stopwatch cannot be handed over"),
         ("", "other: Stopwatch = 1s", "a Stopwatch starts by itself, so it needs no value"),
-        ("body = 1", "", "body is a Body. Use it with run(...), slide(...), velocity, gravity and on_ground"),
+        (
+            "body = 1",
+            "",
+            "body is a Body. Use it with run(...), slide(...), place, size, velocity, gravity and on_ground",
+        ),
     ] {
         let e = check(&code(update, more)).expect_err(update);
         assert_eq!(e.message, why, "{update} {more}");

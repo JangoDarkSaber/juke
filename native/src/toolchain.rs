@@ -15,7 +15,8 @@ pub enum Speed {
 }
 /// How every C file is compiled. The compiler may not reorder or merge calculations with numbers: that could change
 /// the last bit of a result, and with it the game.
-const ALWAYS: [&str; 7] = [
+const ALWAYS: [&str; 8] = [
+    "-Wno-parentheses-equality",
     "-std=gnu11",
     "-ffp-contract=off",
     "-fno-fast-math",

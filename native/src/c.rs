@@ -19,6 +19,8 @@ struct C<'a> {
     out: String,
     f: usize,
     states: u32,
+    /// For each loop around: the label behind it, if it is two loops in C.
+    out_of: Vec<Option<u32>>,
     /// Inside of a loop that does many objects at once, where the start of every column is already at hand.
     many: bool,
 }
@@ -41,6 +43,7 @@ pub fn write(p: &Program, file: &str) -> String {
         out: String::new(),
         f: 0,
         states: 0,
+        out_of: vec![],
         many: false,
     };
     for f in 0..p.funs.len() {
@@ -106,7 +109,8 @@ fn stored(s: Store) -> &'static str {
         Store::Bool => "_Bool",
         Store::Link => "VLink",
         Store::Tick => "int64_t",
-        Store::List => "VList",
+        Store::Effects => "VList",
+        Store::Nums | Store::Vecs | Store::Links => "VItems",
     }
 }
 fn local(f: &Fun, i: usize) -> String {
@@ -206,7 +210,7 @@ impl C<'_> {
     fn update(&mut self, k: usize) {
         let p = self.p;
         let f = &p.funs[self.f];
-        self.line(f.line, &format!("static void update{k}(VWorld *w, const VBound *b, int from) {{\nconst int n = w->kinds[b->rows[{k}]].rows;"));
+        self.line(f.line, &format!("static void update{k}(VWorld *w, const VBound *b, int from) {{\nconst int n = w->kinds[b->rows[{k}]].acting;"));
         if is_simple(p, self.f) {
             for (_, c) in &f.facts.uses {
                 let t = stored(p.kinds[k].columns[*c].store);
@@ -221,9 +225,18 @@ impl C<'_> {
             self.many = false
         } else {
             let begin = if f.facts.can_fail { "v_begin(w, row_); " } else { "" };
-            self.put(&format!("for (int row_ = from; row_ < n; row_++) {{\n{begin}{}(w, b, row_);", self.name(self.f)))
+            self.put(&format!(
+                "for (int row_ = from; row_ < n; row_++) {{\n{begin}if (v_left(w, b, {k}, row_)) continue;\n{}(w, b, row_);",
+                self.name(self.f)
+            ))
         }
         self.put("}\n}")
+    }
+    /// The inside of something that is one loop in C as well.
+    fn inside(&mut self, b: &[Stmt]) {
+        self.out_of.push(None);
+        self.block(b);
+        self.out_of.pop();
     }
     fn block(&mut self, b: &[Stmt]) {
         for s in b {
@@ -303,7 +316,7 @@ impl C<'_> {
             Store::Bool => "bool",
             Store::Link => "link",
             Store::Tick => "tick",
-            Store::List => unreachable!("the runtime changes lists"),
+            _ => unreachable!("the runtime changes lists"),
         };
         format!("v_set_{kind}(w, &{to}, {v});")
     }
@@ -410,6 +423,104 @@ impl C<'_> {
                     ),
                 )
             }
+            St::While(before, c, body) => {
+                self.line(line, "for (;;) {");
+                self.block(before);
+                let c = self.expr(c, line);
+                self.line(line, &format!("if (!({c})) break;\nv_spend(w, {line});"));
+                self.inside(body);
+                self.put("}")
+            }
+            St::Count { from, to, state, body } => {
+                let (from, to) = (self.expr(from, line), self.expr(to, line));
+                let [i, first, last, n] = state.map(|i| self.local(i));
+                self.line(
+                    line,
+                    &format!(
+                        "{first} = {from}; {last} = {to};\nfor ({n} = 0;; {n}++) {{\n{i} = {first} + (float){n};\nif (!({i} <= {last})) break;\nv_spend(w, {line});"
+                    ),
+                );
+                self.inside(body);
+                self.put("}")
+            }
+            St::Each { item, list, kinds, body } => {
+                let store = self.p.kinds[list.at[0].0].columns[list.at[0].1].store;
+                let (list, item) = (self.place(list, 0, line), self.local(*item));
+                self.states += 1;
+                let n = self.states;
+                let (t, skip) = match store {
+                    Store::Nums => ("float", String::new()),
+                    Store::Vecs => ("VVec", String::new()),
+                    _ => ("VLink", format!("\nif (!{}) continue;", self.is_one(kinds, &item))),
+                };
+                self.line(
+                    line,
+                    &format!(
+                        "{{ VItems l{n}_ = {list}; const {t} *const at{n}_ = w->rt->copy(w, &l{n}_, sizeof({t}));\n\
+                         for (int i{n}_ = 0; i{n}_ < l{n}_.count; i{n}_++) {{\nv_spend(w, {line});\n{item} = at{n}_[i{n}_];{skip}"
+                    ),
+                );
+                self.inside(body);
+                self.put("} }")
+            }
+            St::All { item, kinds, body } => {
+                self.states += 1;
+                let (n, item) = (self.states, self.local(*item));
+                let all: String = kinds.iter().map(|k| format!("{k}, ")).collect();
+                self.line(
+                    line,
+                    &format!(
+                        "{{ static const int k{n}_[] = {{ {all}-1 }}; const uint64_t born{n}_ = w->born;\n\
+                         for (int j{n}_ = 0; k{n}_[j{n}_] >= 0; j{n}_++)\n\
+                         for (int i{n}_ = 0; i{n}_ < w->kinds[b->rows[k{n}_[j{n}_]]].rows; i{n}_++) {{\nv_spend(w, {line});\n\
+                         if (!v_is_there(w, b, k{n}_[j{n}_], i{n}_, born{n}_)) continue;\n{item} = v_me(w, b, k{n}_[j{n}_], i{n}_);"
+                    ),
+                );
+                if kinds.len() > 1 {
+                    // two loops in C, and leaving them has to leave both
+                    self.out_of.push(Some(n))
+                } else {
+                    self.out_of.push(None)
+                }
+                self.block(body);
+                self.out_of.pop();
+                self.put("}");
+                if kinds.len() > 1 {
+                    self.put(&format!("out{n}_:;"))
+                }
+                self.put("}")
+            }
+            St::Break => match self.out_of.last() {
+                Some(Some(n)) => self.line(line, &format!("goto out{n}_;")),
+                _ => self.line(line, "break;"),
+            },
+            St::Continue => self.line(line, "continue;"),
+            St::Make { into, kind, given } => {
+                let into = self.local(*into);
+                let (mut first, mut then) = (String::new(), String::new());
+                for (i, (at, vec, x)) in given.iter().enumerate() {
+                    let x = self.expr(x, line);
+                    let c = &self.p.kinds[*kind].columns[*at];
+                    let t = if *vec { "VVec" } else { stored(c.store) };
+                    let _ = write!(first, "const {t} a{i}_ = {x}; ");
+                    if *vec {
+                        for (j, a) in ["x", "y", "z"].iter().enumerate() {
+                            let _ = write!(then, " V_AT(float, {kind}, {})[r_] = a{i}_.{a};", at + j);
+                        }
+                    } else {
+                        let _ = write!(then, " V_AT({t}, {kind}, {at})[r_] = a{i}_;");
+                    }
+                    if c.tuning {
+                        let _ = write!(then, " b->at[{kind}][{at}]->own[r_] = 1;");
+                    }
+                }
+                self.line(
+                    line,
+                    &format!(
+                        "{{ {first}{into} = w->rt->make(w, b, {kind}, {line}); const int r_ = v_row(w, {into}); (void)r_;{then} }}"
+                    ),
+                )
+            }
             St::Needs(x, kinds) => {
                 let x = self.expr(x, line);
                 let is = self.is_one(kinds, &x);
@@ -463,6 +574,18 @@ impl C<'_> {
                 )
             }
             Act::Say(t) => format!("w->rt->say(w, {});", self.expr(t, line)),
+            Act::Cue(t) => {
+                let me = self.expr(&Expr::Me, line);
+                format!("w->rt->cue(w, {me}, {});", self.expr(t, line))
+            }
+            Act::Destroy(x) => format!("w->rt->destroy(w, {});", self.expr(x, line)),
+            Act::Add(p, x) | Act::Remove(p, x) => {
+                let (t, kind) = self.item(p);
+                let (p, x) = (self.place(p, 0, line), self.expr(x, line));
+                let what = if matches!(a, Act::Add(..)) { "add" } else { "remove" };
+                format!("{{ const {t} n_ = {x}; w->rt->{what}(w, &{p}, &n_, {kind}); }}")
+            }
+            Act::Empty(p) => format!("w->rt->empty(w, &{});", self.place(p, 0, line)),
             Act::Start(who, to, args) => {
                 let args: Vec<String> = args.iter().map(|a| self.expr(a, line)).collect();
                 let one = |c: &Self, k: usize, i: usize, owner: &str| {
@@ -505,6 +628,14 @@ impl C<'_> {
                     to.iter().map(|(k, i)| format!("case {k}: {} break; ", one(self, *k, *i, &l))).collect();
                 format!("switch (v_kind(w, b, {l})) {{ {all}default: {} }}", gone(line))
             }
+        }
+    }
+    /// What a list holds, in C and for the runtime.
+    fn item(&self, p: &Place) -> (&'static str, &'static str) {
+        match self.p.kinds[p.at[0].0].columns[p.at[0].1].store {
+            Store::Nums => ("float", "V_NUMS"),
+            Store::Vecs => ("VVec", "V_VECS"),
+            _ => ("VLink", "V_LINKS"),
         }
     }
     /// One single value, or one of the three of a vector.
@@ -636,6 +767,19 @@ impl C<'_> {
                 let l = e!(l);
                 self.is_one(kinds, &l)
             }
+            Expr::Length(p) => {
+                let kind = self.item(p).1;
+                format!("w->rt->length(w, &{}, {kind})", self.place(p, 0, line))
+            }
+            Expr::HowMany(kinds) => {
+                let all: Vec<_> = kinds.iter().map(|k| format!("w->kinds[b->rows[{k}]].alive")).collect();
+                format!("(float)({})", all.join(" + "))
+            }
+            Expr::Has(p, x) => {
+                let (t, kind) = self.item(p);
+                let (p, x) = (self.place(p, 0, line), e!(x));
+                format!("w->rt->has(w, &{p}, (const {t}[]){{ {x} }}, {kind})")
+            }
             Expr::Within(p, d) => format!("v_within(w, {}, {})", self.place(p, 0, line), e!(d)),
             Expr::Finished(p) => format!("(w->tick >= {})", self.place(p, 0, line)),
             Expr::IsOn(p) => format!("v_is_on(w, &{})", self.place(p, 0, line)),
@@ -665,17 +809,30 @@ impl C<'_> {
             }
             o += "    { 0 }\n};\n"
         }
+        for (k, kind) in p.kinds.iter().enumerate() {
+            for (i, (kinds, _)) in kind.touches.iter().enumerate() {
+                let all: String = kinds.iter().map(|k| format!("{k}, ")).collect();
+                let _ = writeln!(o, "static const int touched{k}_{i}[] = {{ {all}-1 }};");
+            }
+            let one = |(i, (_, f)): (usize, &(Vec<usize>, usize))| {
+                format!("{{ {}, touched{k}_{i}, {} }}, ", p.funs[*f].facts.can_fail as u8, self.name(*f))
+            };
+            let all: String = kind.touches.iter().enumerate().map(one).collect();
+            let _ = writeln!(o, "static const VTouchInfo touches{k}[] = {{ {all}{{ 0 }} }};");
+        }
         o += "static const VKindInfo kinds[] = {\n";
         for (k, kind) in p.kinds.iter().enumerate() {
             let fails = kind.update.is_some_and(|u| p.funs[u].facts.can_fail) as u8;
             let update = if kind.update.is_some() { format!("update{k}") } else { "0".into() };
-            let _ =
-                writeln!(o, "    {{ {}, columns{k}, {}, {fails}, {update} }},", Quoted(&kind.name), kind.columns.len());
+            let (name, columns, touches) = (Quoted(&kind.name), kind.columns.len(), kind.touches.len());
+            let _ = writeln!(o, "    {{ {name}, columns{k}, {columns}, {touches}, {fails}, {update}, touches{k} }},");
         }
         o += "    { 0 }\n};\n";
         for t in p.kinds.iter().flat_map(|k| &k.tasks) {
             let f = &p.funs[t.fun];
-            let uses: String = f.facts.reaches.iter().map(|u| format!("{}, {}, ", u.0, u.1)).collect();
+            let one =
+                |u: &(usize, usize)| if u.1 == ANY { format!("{}, -1, ", u.0) } else { format!("{}, {}, ", u.0, u.1) };
+            let uses: String = f.facts.reaches.iter().map(one).collect();
             let _ = writeln!(o, "static const int uses{}[] = {{ {uses}0 }};", t.fun);
             let kind = |t: Ty| match t {
                 Ty::Num => "V_L_NUM",
