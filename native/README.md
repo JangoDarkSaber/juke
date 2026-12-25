@@ -22,6 +22,7 @@ cargo test -p volley_native                               # needs clang or gcc
 | Finding and running the C compiler | `src/toolchain.rs` | Yes |
 | Objects, tasks, effects, errors, tuning, live edits | `rt/volley_rt.c`, `rt/volley_rt.h` | Written in it |
 | Using it from Rust | `src/world.rs` | No |
+| Using it from anything else, through C | `c/`, `include/volley_native.h` | Only the interface |
 
 Another backend would replace `c.rs` and `toolchain.rs`, and leave the first three alone.
 
@@ -64,6 +65,12 @@ Beyond that:
 - **Debugging.** A debugger such as `gdb` stops at lines of the `.volley` file and shows Volley's own names.
 - **Many at once.** If an update only calculates with its own object, the compiler does several objects at a time. Nobody has to ask for it, and it changes no result.
 
+## Using it from an engine
+
+`c/` is a library with the interface of the reference, `runtime/include/volley.h`. A host that was written for that one only has to be linked with this one instead. `include/volley_native.h` adds what a game needs that makes its own objects: what was made and destroyed, cues, where everyone is, and reading fields. Volley still never calls the host.
+
+`bevy_native/` uses only that. `GamePlugin` runs a whole game: it spawns one object, and from then on every object that gameplay code makes gets an entity, which follows it and goes when it goes. The game file can be changed while it runs.
+
 ## What is different on purpose
 
 | | `runtime/` | Here |
@@ -79,7 +86,7 @@ Beyond that:
 
 | What has to be true | Today |
 | --- | --- |
-| Its tests pass | 21 of its 22 tests of tasks and the library are in `tests/reference.rs`. The other one plays random games, and the next row does that with both at once. Those that run inside Bevy or from C wait for the C interface |
+| Its tests pass | 21 of its 22 tests of tasks and the library are in `tests/reference.rs`. The other one plays random games, and the next row does that with both at once. The Bevy plugin of `bevy_host/` runs on native code without a change, and `bevy_native/tests/jump_lab.rs` has its tests. `c_host/misuse.c` makes the same wrong calls to both |
 | It behaves the same when things go wrong | `runtime/src/vm/native.rs` writes random games in both forms, plays them with random inputs, edits, overrides and departures, and compares every value after every tick, bit for bit. `GAMES=1000` plays more. What the reference does not have, such as loops, lists and making objects, is compared in the same way with a second, much simpler implementation in `tests/model`, which copies the whole world before every step |
 | A small complete game runs on it | Not started |
 
@@ -107,7 +114,6 @@ A live edit takes about 0.06 seconds for the jump lab and 0.2 seconds for 1,800 
 
 - Handing a list to a function, and lists that start with something in them.
 - Touching compares everyone with everyone. That is fine for some hundreds, and slow for many thousands.
-- The C interface in `runtime/include/volley.h`, and with it Bevy.
 - Renaming a field in a live edit.
 - Packing a game so that players need no C compiler.
 - Words for memory layout, parallel updates and `raw` files.

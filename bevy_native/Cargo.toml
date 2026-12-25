@@ -1,0 +1,10 @@
+[package]
+name = "volley_bevy_native"
+version = "0.1.0"
+edition = "2024"
+description = "Volley games in Bevy, compiled to native code, and reached only through the C interface."
+
+[dependencies]
+volley_native_c = { path = "../native/c" }
+lab = { path = "../lab" }
+bevy.workspace = true

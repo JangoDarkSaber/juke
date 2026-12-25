@@ -1,0 +1,11 @@
+[package]
+name = "volley_native_c"
+version = "0.1.0"
+edition = "2024"
+description = "The C interface to Volley compiled to native code: include/volley.h as in runtime/, and volley_native.h."
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+volley_native = { path = ".." }
