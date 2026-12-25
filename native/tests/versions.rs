@@ -239,3 +239,106 @@ fn effects_keep_their_names_through_edits() {
     reload(&mut w, &src("mud", "ice"));
     assert_eq!(order(&mut w, 2.0), 3.0, "the stronger one replaces the one with the same name");
 }
+
+/// One kind of object, with a field, a turn and a task of its own, so that a mixed-up kind cannot go unnoticed.
+fn kind(name: &str) -> String {
+    let n = name.len();
+    format!(
+        "object {name} {{
+    body: Body
+    {name}_field = {n}
+    seen = 0
+    on update {{
+        seen += {name}_field
+        if seen == {n} {{ start walk() }}
+        cue(\"{name}\")
+    }}
+    task walk() {{
+        for each i in 1 to 3 {{ wait body.slide(vec({n}, i, 0).normalized() * 1m, 0.1s) }}
+        {name}_field += 1
+    }}
+}}
+"
+    )
+}
+/// Plays the same thing in both, and compares all that can be seen.
+fn go_the_same_way(edited: &mut World, src: &str, kinds: &[&str], story: &str) {
+    let mut fresh = world(src);
+    while fresh.now() < edited.now() {
+        run(&mut fresh, 1)
+    }
+    let mut who = vec![];
+    for name in kinds {
+        let both = [&mut *edited, &mut fresh].map(|w| w.spawn(name, "", 7));
+        assert!(both[1].is_some(), "{name}");
+        assert_eq!(both[0].is_some(), both[1].is_some(), "{story}: a {name} cannot be spawned");
+        who.push((*name, both.map(|l| l.unwrap())));
+    }
+    for tick in 0..25 {
+        for w in [&mut *edited, &mut fresh] {
+            run(w, 1)
+        }
+        let look = |w: &World, at: usize| {
+            let events: Vec<_> =
+                w.events().into_iter().map(|e| if let Event::Cue { name, .. } = e { name } else { panic!() }).collect();
+            let moves: Vec<_> = w.moves().iter().map(|m| m.d.map(f32::to_bits)).collect();
+            let fields: Vec<_> =
+                who.iter().map(|(n, l)| [w.get(l[at], &format!("{n}_field")), w.get(l[at], "seen")]).collect();
+            let all: Vec<_> =
+                kinds.iter().map(|k| (w.all(k).len(), w.places(k).map(|p| p.map(<[f32]>::to_vec)))).collect();
+            (events, moves, fields, all, w.live_tasks(), w.hash())
+        };
+        assert_eq!(look(edited, 0), look(&fresh, 1), "{story}, {tick} ticks later");
+    }
+    for (_, l) in who {
+        assert!(edited.despawn(l[0]))
+    }
+}
+
+/// A kind that comes back keeps its place, whichever kinds are new in the same edit and in whatever order they stand.
+#[test]
+fn a_kind_can_come_back_together_with_a_new_one() {
+    for order in
+        [["Game", "Bird", "Coin"], ["Game", "Coin", "Bird"], ["Bird", "Coin", "Game"], ["Coin", "Game", "Bird"]]
+    {
+        let all = |names: &[&str]| names.iter().map(|n| kind(n)).collect::<String>();
+        let mut w = world(&all(&["Game", "Bird"]));
+        run(&mut w, 1);
+        reload(&mut w, &all(&["Game"]));
+        assert!(w.spawn("Bird", "", 0).is_none());
+        run(&mut w, 1);
+        reload(&mut w, &all(&order));
+        go_the_same_way(&mut w, &all(&order), &order, &format!("{order:?}"));
+    }
+}
+
+/// The same with any kinds, in any order, one edit after the other.
+#[test]
+fn kinds_come_and_go_in_any_order() {
+    const NAMES: [&str; 14] =
+        ["Ant", "Bird", "Coin", "Deer", "Egg", "Fish", "Game", "Hut", "Ice", "Jar", "Kite", "Lamp", "Moon", "Nest"];
+    let mut r = 0x2545f4914f6cdd1du64;
+    let mut below = |n: usize| {
+        r ^= r << 13;
+        r ^= r >> 7;
+        r ^= r << 17;
+        (r >> 11) as usize % n
+    };
+    let mut w = world(&kind("Game"));
+    let mut story = vec![vec!["Game"]];
+    let (mut back, mut both) = (0, 0);
+    for _ in 0..40 {
+        let mut left = NAMES.to_vec();
+        let names: Vec<_> = (0..1 + below(5)).map(|_| left.remove(below(left.len()))).collect();
+        let was = |n: &&&str| story.iter().any(|s| s.contains(n));
+        let returning = names.iter().filter(|n| was(n) && !story.last().unwrap().contains(n)).count();
+        back += returning;
+        both += (returning > 0 && names.iter().any(|n| !was(&n))) as usize;
+        let src: String = names.iter().map(|n| kind(n)).collect();
+        reload(&mut w, &src);
+        story.push(names.clone());
+        go_the_same_way(&mut w, &src, &names, &format!("{story:?}"));
+        assert!(w.kept().kinds <= 10, "no more than two edits need: {:?}", w.kept());
+    }
+    assert!(back > 20 && both >= 3, "{back} came back, {both} times together with new ones");
+}

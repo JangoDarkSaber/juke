@@ -996,6 +996,14 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
     }
     memset(why, 0, sizeof *why);
     own_events(w);
+    /* Whoever was here before keeps its place, or gets it back. Only then do new kinds look for one, because they take the
+     * places that nobody claims. */
+    for (int i = 0; i < g->kind_count; i++) {
+        const int k = find_kind(w, g->kinds[i].name);
+        if (k < 0 || w->kinds[k].live) continue;
+        w->kinds[k].live = 1;
+        w->kinds[k].made = 0;
+    }
     for (int i = 0; i < g->kind_count; i++) {
         if (find_kind(w, g->kinds[i].name) >= 0) continue;
         const int k = place_for_kind(w); /* this can move them all */
