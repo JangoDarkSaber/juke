@@ -542,7 +542,15 @@ impl<'a> Checker<'a> {
                 if t.tuning {
                     return fail(format!("{name} is a tuning value. Code can read it, but not change it"), s.at);
                 }
-                if matches!(t.ty, Ty::Part(_) | Ty::Lib(_)) {
+                let role = |p: &Place| self.out.kinds[p.at[0].0].columns[p.at[0].1].role;
+                let from_world = |p: &Place| matches!(role(p), Role::Ground | Role::Direction | Role::Jump | Role::Dash);
+                if !matches!(t.ty, Ty::Part(_)) && t.place.as_ref().is_some_and(from_world) {
+                    return fail(format!("{name} comes from the world outside. Code can read it, but not change it"), s.at);
+                }
+                if let Ty::Lib(l) = t.ty {
+                    return fail(format!("{name} is a {l}. Use it with {}", how_to_use(l)), s.at);
+                }
+                if matches!(t.ty, Ty::Part(_)) {
                     return fail(format!("{name} belongs to its object, so it cannot be replaced"), s.at);
                 }
                 let local = if let ir::Expr::Local(i) = t.x { Some(i) } else { None };
@@ -776,16 +784,7 @@ impl<'a> Checker<'a> {
             Ty::Maybe(n) if g.path.as_ref().is_some_and(|p| b.here.contains(p)) => g.ty = Ty::Link(n),
             Ty::Link(n) if g.path.as_ref().is_some_and(|p| !b.here.contains(p)) => g.ty = Ty::Maybe(n),
             Ty::Lib(l) => {
-                let how = match l {
-                    "Flag" => "hold() and is_on()",
-                    "Boost" => "add(...), hold(...) and amount()",
-                    "Stopwatch" => "restart(), clear() and within(...)",
-                    "Countdown" => "start(...) and finished()",
-                    "Button" => "pressed",
-                    "Input" => "direction, jump and dash",
-                    _ => "run(...), slide(...), velocity, gravity and on_ground",
-                };
-                return fail(format!("{} is a {l}. Use it with {how}", text(x)), x.at);
+                return fail(format!("{} is a {l}. Use it with {}", text(x), how_to_use(l)), x.at);
             }
             _ => {}
         }
@@ -1169,7 +1168,7 @@ impl<'a> Checker<'a> {
                     ("Boost", "hold") => &[Ty::Text, PLAIN],
                     ("Body", "run") => &[Ty::Vec(1, -1)],
                     ("Body", "slide") => return fail("slide takes time. Write \"wait\" in front of it", at),
-                    _ => return fail(format!("a {l} has no function called {n}"), at),
+                    _ => return fail(format!("a {l} has no function called {n}. Use it with {}", how_to_use(l)), at),
                 };
                 let args = self.args(b, n, args, want, at, out)?;
                 if &**n == "hold" && b.fun.kind != FunKind::Task {
@@ -1309,6 +1308,17 @@ impl<'a> Body<'a> {
             let x = std::mem::replace(&mut g.x, ir::Expr::Local(i));
             out.insert(from, ir::Stmt { line, kind: ir::St::Let(i, x) })
         }
+    }
+}
+fn how_to_use(l: &str) -> &'static str {
+    match l {
+        "Flag" => "hold() and is_on()",
+        "Boost" => "add(...), hold(...) and amount()",
+        "Stopwatch" => "restart(), clear() and within(...)",
+        "Countdown" => "start(...) and finished()",
+        "Button" => "pressed",
+        "Input" => "direction, jump and dash",
+        _ => "run(...), slide(...), velocity, gravity and on_ground",
     }
 }
 fn unit(u: &str) -> (i8, i8, f64) {
