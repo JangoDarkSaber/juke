@@ -149,9 +149,9 @@ struct Both {
     all: Vec<(Handle, native::Link)>,
 }
 impl Both {
-    fn new(old: &str, new: &str, hz: u32, undo: bool) -> Both {
+    fn new(old: &str, new: &str, hz: u32, undo: bool, speed: native::Speed) -> Both {
         let old = World::new(old, hz, 4096).unwrap_or_else(|e| panic!("{old}\nline {}: {}", e.at.line, e.message));
-        let how = native::Options { hz, max_tasks: 4096, undo, ..Default::default() };
+        let how = native::Options { hz, max_tasks: 4096, undo, speed, ..Default::default() };
         let new = native::World::new(new, how).unwrap_or_else(|e| panic!("{new}\nline {}: {}", e.line, e.message));
         Both { undo, old, new, all: vec![] }
     }
@@ -234,7 +234,7 @@ fn the_jump_lab_moves_the_same_bit_for_bit() {
     let (mut ticks, mut moves, mut edits, mut faults) = (0, 0, 0, 0);
     for game in 0..how_many(8) {
         let hz = [60, 30, 144, 50][r.below(4)];
-        let mut g = Both::new(PLAYER[0], PLAYER[1], hz, game % 2 == 0);
+        let mut g = Both::new(PLAYER[0], PLAYER[1], hz, game % 2 == 0, native::Speed::Edit);
         let names = ["Ada", "Bo", "Cy", "Dee"];
         for i in 0..1 + r.below(4) {
             g.spawn("Player", names[i], i as u64);
@@ -327,10 +327,15 @@ struct Author<'a> {
     /// Functions that can be called from here. Later ones call only earlier ones, so every game ends.
     functions: usize,
     left: usize,
+    /// Updates only calculate. Then the native compiler does many objects at once, and nobody may notice.
+    simple: bool,
 }
 const KIND: [&str; 2] = ["A", "B"];
 const LOW: [&str; 2] = ["a", "b"];
 impl Author<'_> {
+    fn is_simple(&self) -> bool {
+        self.simple && self.place == Where::Update
+    }
     fn literal(&mut self) -> String {
         const ODD: [&str; 6] = ["0.0", "1.0", "0.1", "1000000.0", "0.000001", "3.0"];
         if self.r.one_in(3) { self.r.pick(&ODD).into() } else { format!("{:?}", self.r.below(2000) as f32 / 64.0) }
@@ -376,13 +381,13 @@ impl Author<'_> {
                 let (x, y, z) = (self.number(d, calls), self.number(d, calls), self.number(d, calls));
                 both!(x, y, z; "lerp({}, {}, {})", "lerp({}, {}, {})")
             }
-            9 => pair("§power.amount()", "power.amount()"),
+            9 if !self.is_simple() => pair("§power.amount()", "power.amount()"),
             10 => {
                 let v = self.vector(d);
                 let axis = self.r.pick(&["x", "y", "z"]);
                 (format!("({}).{axis}", v.0), format!("({}).{axis}", v.1))
             }
-            _ if calls && self.functions > 0 => {
+            _ if calls && self.functions > 0 && !self.is_simple() => {
                 let f = self.r.below(self.functions);
                 let x = self.number(d, calls);
                 (format!("{k}_f{f}(me, {})", x.0), format!("{k}_f{f}({})", x.1))
@@ -444,7 +449,7 @@ impl Author<'_> {
                 0 => pair("§flag", "flag"),
                 1 => pair("§clock.within(0.2s)", "clock.within(0.2s)"),
                 2 => pair("§pause.finished()", "pause.finished()"),
-                3 => pair("§held.is_on()", "held.is_on()"),
+                3 if !self.is_simple() => pair("§held.is_on()", "held.is_on()"),
                 4 => pair("§body.on_ground", "body.on_ground"),
                 5 if self.place == Where::Update => pair("input.jump.pressed", "input.jump.pressed"),
                 6 => pair("§v.is_zero()", "v.is_zero()"),
@@ -507,7 +512,7 @@ impl Author<'_> {
         self.left -= 1;
         let (k, other) = (LOW[self.kind], LOW[1 - self.kind]);
         let task = self.place == Where::Task;
-        match self.r.below(26) {
+        match self.r.below(if self.is_simple() { 14 } else { 26 }) {
             0..5 => {
                 let n = self.r.below(self.numbers);
                 let op = self.r.pick(&["=", "=", "+=", "-=", "*=", "/="]);
@@ -621,12 +626,13 @@ impl Author<'_> {
                 let t = self.time();
                 self.line(both!(t; "await sleep({})", "wait {}"))
             }
+            _ if self.is_simple() => self.line(pair("§flag = !§flag", "flag = not flag")),
             _ => self.line(pair("log.warn(\"hello\")", "say(\"hello\")")),
         }
     }
 }
 /// A whole game. The same `seed` gives the same fields, and `body` decides what the code does.
-fn write_game(r: &mut Rng, numbers: usize) -> Pair {
+fn write_game(r: &mut Rng, numbers: usize, simple: bool) -> Pair {
     let mut lines = vec![pair("play module test", "")];
     let mut late = vec![];
     for kind in 0..2 {
@@ -661,6 +667,7 @@ fn write_game(r: &mut Rng, numbers: usize) -> Pair {
             lines: vec![],
             functions: 0,
             left: 0,
+            simple,
         };
         for f in 0..2 {
             (a.place, a.functions, a.left, a.locals) = (Where::Function, f, 5, vec!["x".into()]);
@@ -757,14 +764,14 @@ fn games_that_nobody_would_write_play_the_same() {
     let (mut ticks, mut early, mut said, mut failed, mut taken, mut refused) = (0u64, 0, 0, 0, 0, 0);
     for seed in from..from + how_many(16) {
         let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let versions: Vec<_> = [3, 3, 2].iter().map(|n| write_game(&mut r, *n)).collect();
+        let versions: Vec<_> = [3, 3, 2].iter().map(|n| write_game(&mut r, *n, false)).collect();
         let fail = |why: String, v: usize| -> ! {
             let dir = std::env::temp_dir();
             let _ = std::fs::write(dir.join("volley-old.vol"), &versions[v].0);
             let _ = std::fs::write(dir.join("volley-new.volley"), &versions[v].1);
             panic!("game {seed}, version {v}, written to {}: {why}", dir.display())
         };
-        let mut g = Both::new(&versions[0].0, &versions[0].1, [60, 30][r.below(2)], seed % 2 == 0);
+        let mut g = Both::new(&versions[0].0, &versions[0].1, [60, 30][r.below(2)], seed % 2 == 0, native::Speed::Edit);
         let mut now = 0;
         for i in 0..5 {
             g.spawn(KIND[i % 2], ["P", "Q", "R", "S", "T"][i], i as u64);
@@ -833,4 +840,44 @@ fn games_that_nobody_would_write_play_the_same() {
     println!(
         "{ticks} ticks, {said} messages, {early} early endings, {failed} errors, {taken} edits taken and {refused} refused, all the same in both"
     );
+}
+
+/// An update that only calculates is turned around by the native compiler: every line for many objects at once.
+/// Nobody may be able to tell, whatever is calculated.
+#[test]
+fn doing_many_objects_at_once_changes_nothing() {
+    let (mut values, mut at_once) = (0, 0);
+    for seed in 0..how_many(16) {
+        let mut r = Rng((seed + 77).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let (old, new) = write_game(&mut r, 3, true);
+        let program = native::check::check(&new).unwrap_or_else(|e| panic!("{new}\nline {}: {}", e.at.line, e.message));
+        at_once += native::c::write(&program, "x").matches("V_MANY_AT_ONCE").count();
+        let mut g = Both::new(&old, &new, 60, true, native::Speed::Play);
+        for i in 0..75 {
+            g.spawn(KIND[r.below(2)], "P", i);
+        }
+        for i in 0..g.all.len() {
+            for n in ["n0", "n1", "n2"] {
+                let odd = [0.0, -0.0, 1e-30, f32::MAX, f32::NAN, f32::INFINITY, -1.0];
+                let v = if r.one_in(5) { odd[r.below(7)] } else { r.below(4000) as f32 / 100.0 - 20.0 };
+                let (a, b) = g.all[i];
+                g.old.set_field(a, n, Val::Num(v));
+                assert!(g.new.set(b, n, native::Value::Num(v)))
+            }
+        }
+        for t in 0..40 {
+            if r.one_in(8) {
+                g.despawn(r.below(g.all.len()));
+            }
+            let inputs: Vec<_> = (0..g.all.len())
+                .map(|i| (i, Input { x: r.below(3) as f32 - 1.0, y: 0.5, jump: r.one_in(3), dash: false }, r.one_in(2)))
+                .collect();
+            g.tick(&inputs);
+            values += g.all.len();
+            let result = g.compare(&format!("tick {t}")).and_then(|_| g.compare_state());
+            result.unwrap_or_else(|e| panic!("{new}\ngame {seed}, tick {t}: {e}"))
+        }
+    }
+    println!("{at_once} updates did many at once, {values} turns, all the same in both");
+    assert!(at_once > how_many(16) as usize)
 }
