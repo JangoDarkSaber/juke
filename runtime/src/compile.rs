@@ -31,12 +31,14 @@ pub enum Lib {
     Stopwatch,
     Countdown,
     Boost,
+    Flag,
 }
 impl Lib {
-    const ALL: [(&'static str, Lib, &'static str); 3] = [
+    const ALL: [(&'static str, Lib, &'static str); 4] = [
         ("Stopwatch", Lib::Stopwatch, "restart(), clear() and within(...)"),
         ("Countdown", Lib::Countdown, "start(...) and finished()"),
         ("Boost", Lib::Boost, "add(...) and amount()"),
+        ("Flag", Lib::Flag, "hold() and is_on()"),
     ];
     fn about(self) -> (&'static str, &'static str) {
         Lib::ALL.iter().find(|l| l.1 == self).map(|l| (l.0, l.2)).unwrap()
@@ -53,6 +55,8 @@ impl Lib {
             (Lib::Countdown, "finished") => (&[], Ty::Bool, HostFn::Finished, false),
             (Lib::Boost, "add") => (BOOST, Ty::Nothing, HostFn::AddBoost, true),
             (Lib::Boost, "amount") => (&[], F32, HostFn::Amount, false),
+            (Lib::Flag, "hold") => (&[], Ty::Nothing, HostFn::Hold, true),
+            (Lib::Flag, "is_on") => (&[], Ty::Bool, HostFn::IsOn, false),
             _ => return None,
         })
     }
@@ -214,6 +218,10 @@ pub enum HostFn {
     Finished,
     AddBoost,
     Amount,
+    Hold,
+    IsOn,
+    Start,
+    OnStop,
 }
 
 #[derive(Default)]
@@ -675,6 +683,9 @@ impl<'a, 'b> Unit<'a, 'b> {
             self.host(h, c, at);
             return Ok(a);
         }
+        if n == "on_stop" {
+            return self.on_stop(args, at);
+        }
         let (want, ret, h): (&[Ty], Ty, HostFn) = match n {
             "ease_out_quad" => (&[F32], F32, HostFn::EaseOut),
             "ease_in_quad" => (&[F32], F32, HostFn::EaseIn),
@@ -689,6 +700,21 @@ impl<'a, 'b> Unit<'a, 'b> {
         self.call(args, want, at, n)?;
         self.host(h, args.len(), at);
         Ok(ret)
+    }
+    /// Experimental. Takes a call of an async fn, which runs when the current one ends. It has to end at once itself.
+    fn on_stop(&mut self, args: &'a [Expr], at: At) -> Res<Ty> {
+        if !self.is_async() {
+            return fail("on_stop only works inside an async fn", at);
+        }
+        self.call(args, &[Ty::Action], at, "on_stop")?;
+        if let Ex::Call(f, _) = &args[0].k
+            && let Ex::Name(f) = &f.k
+            && self.env.m.fns.iter().any(|g| g.name == *f && waits(&g.body))
+        {
+            return fail(format!("{f} waits, so it cannot be used to tidy up"), args[0].at);
+        }
+        self.host(HostFn::OnStop, 1, at);
+        Ok(Ty::Nothing)
     }
     fn call_method(&mut self, on: &'a Expr, n: &str, dot: At, args: &'a [Expr], at: At) -> Res<Ty> {
         if matches!(&on.k, Ex::Name(l) if l == "log") && self.find("log").is_none() {
@@ -722,6 +748,7 @@ impl<'a, 'b> Unit<'a, 'b> {
             ("get", Ty::Handle(o)) => (&[], Ty::Opt(Box::new(Ty::Ref(o.clone()))), HostFn::Get),
             ("spawn", Ty::Handle(_)) => (&[Ty::Action], Ty::Result, HostFn::Spawn),
             ("replace", Ty::Handle(_)) => (&[Ty::Text, Ty::Action], Ty::Result, HostFn::Replace),
+            ("start", Ty::Handle(_)) => (&[Ty::Text, Ty::Action], Ty::Nothing, HostFn::Start),
             ("stop", Ty::Handle(_)) => (&[Ty::Text], Ty::Nothing, HostFn::Stop),
             ("is_err", Ty::Result) => (&[], Ty::Bool, HostFn::IsErr),
             ("move", Ty::Ref(r)) if &**r == BODY => (&[DISPLACEMENT3], Ty::Nothing, HostFn::Move),
@@ -748,6 +775,9 @@ impl<'a, 'b> Unit<'a, 'b> {
         };
         if changes && !self.mutable(on) {
             return fail(format!("{n} changes this object, so declare it with \"var\""), dot);
+        }
+        if h == HostFn::Hold && !self.is_async() {
+            return fail("hold lasts until the function ends, so it only works inside an async fn", dot);
         }
         self.uses.insert(path.into());
         let field = path.rsplit('.').next().unwrap();
@@ -1003,6 +1033,14 @@ impl<'a, 'b> Unit<'a, 'b> {
         self.named(Op::SetF, n, at);
         Ok(())
     }
+}
+
+fn waits(body: &[Stmt]) -> bool {
+    body.iter().any(|s| match &s.k {
+        St::Await(_) | St::For(..) => true,
+        St::If(_, a, b) => waits(a) || b.as_ref().is_some_and(|b| waits(b)),
+        _ => false,
+    })
 }
 
 pub fn compile(src: &str) -> Res<Prog> {

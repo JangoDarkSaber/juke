@@ -165,6 +165,21 @@ local function on_stop(action)
     table.insert(running.on_stop, action)
 end
 
+--- Experimental. On while a function that holds it is still running, so nothing ever has to switch it off.
+local Flag = {}
+Flag.__index, kinds[Flag] = Flag, "Flag"
+function Flag:hold()
+    if not running then error("hold only works in a function that was started with start or loop", 2) end
+    self.holders[running] = running.thread
+end
+function Flag:is_on()
+    for task, thread in pairs(self.holders) do
+        if not task.done and task.thread == thread then return true end -- a new round of a loop has a new thread
+        self.holders[task] = nil
+    end
+    return false
+end
+
 ----------------------------------------------------------------------------------------------------
 -- Bodies. The library works out the movement for each tick, and the host carries it out.
 
@@ -298,6 +313,7 @@ local available = {
     Stopwatch = function() return setmetatable({ started = -math.huge }, Stopwatch) end,
     Countdown = function() return setmetatable({ ends = -math.huge }, Countdown) end,
     Boost = function() return setmetatable({ active = {} }, Boost) end,
+    Flag = function() return setmetatable({ holders = {} }, Flag) end,
     math = math, string = string, table = table, pairs = pairs, ipairs = ipairs, next = next, select = select,
     type = type, tostring = tostring, tonumber = tonumber, error = error, assert = assert, pcall = pcall,
     setmetatable = setmetatable, getmetatable = getmetatable,

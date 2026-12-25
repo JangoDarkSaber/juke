@@ -368,3 +368,46 @@ fn an_endless_file_is_refused_and_the_game_goes_on() {
     p.run(60);
     assert!(near(p.at[lift][1], 3.0));
 }
+
+const STUN: &str = r#"
+local Player = define("Player")
+function Player:created()
+    self.with_code = false
+    self.with_flag = Flag()
+    self.is_stunned = false
+end
+function Player:update() self.is_stunned = self.with_flag:is_on() end
+
+local Guard = define("Guard")
+function Guard:stun(player)
+    player.with_code = true
+    on_stop(function() player.with_code = false end)
+    player.with_flag:hold()
+    sleep(1)
+end
+function Guard:blink(player)
+    player.with_flag:hold()
+    sleep(0.5)
+end
+"#;
+
+#[test]
+fn a_flag_is_on_while_any_function_that_holds_it_is_running() {
+    let mut p = Play::new(STUN);
+    let (first, second, ada) = (p.add("Guard", "First"), p.add("Guard", "Second"), p.add("Player", "Ada"));
+    let now = |p: &mut Play| (p.get::<bool>(ada, "with_code"), p.get::<bool>(ada, "is_stunned"));
+    p.start(first, "stun", Some(ada));
+    p.run(30);
+    p.start(second, "stun", Some(ada));
+    p.run(35);
+    assert_eq!(now(&mut p), (false, true), "the cleanup code of the first guard ends it for the second one too");
+    p.run(30);
+    assert_eq!(now(&mut p), (false, false));
+
+    p.start(second, "stun", Some(ada));
+    p.run(5);
+    assert_eq!(now(&mut p), (true, true));
+    p.w.remove(second);
+    p.run(1);
+    assert_eq!(now(&mut p), (false, false));
+}

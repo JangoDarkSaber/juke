@@ -2,6 +2,9 @@
 mod compile;
 mod syntax;
 mod vm;
+
+#[cfg(test)]
+mod cleanup_tests;
 use std::{
     ffi::c_char,
     panic::{AssertUnwindSafe, catch_unwind},
