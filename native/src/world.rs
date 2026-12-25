@@ -119,6 +119,7 @@ fn runtime() -> Result<Arc<Runtime>, String> {
 }
 /// A version of the game that is compiled and loaded.
 struct Code {
+    src: String,
     game: *const c_void,
     _library: Library,
     _folder: Folder,
@@ -138,7 +139,7 @@ fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
         let game = unsafe {
             std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("volley_game"))
         }();
-        Ok(Code { game, _library: library, _folder: folder })
+        Ok(Code { src: src.into(), game, _library: library, _folder: folder })
     };
     make().map_err(|message| Refusal { code: true, message, ..Default::default() })
 }
@@ -185,14 +186,15 @@ impl World {
         // SAFETY: see above.
         let raw = unsafe { (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.undo as c_int) };
         let mut w = World { raw, code: vec![], rt, how };
-        w.adopt(code)?;
+        w.adopt(code.game)?;
+        w.code.push(code);
         Ok(w)
     }
-    fn adopt(&mut self, code: Code) -> Result<(), Refusal> {
+    fn adopt(&mut self, game: *const c_void) -> Result<(), Refusal> {
         // SAFETY: a struct of numbers, for which zero is fine.
         let mut why: RawRefusal = unsafe { std::mem::zeroed() };
-        // SAFETY: the table lives as long as the library, and that is kept from here on.
-        if unsafe { (self.rt.vr_adopt)(self.raw, code.game, &mut why) } == 0 {
+        // SAFETY: the table lives as long as the library, and whoever calls this keeps that if the code is taken.
+        if unsafe { (self.rt.vr_adopt)(self.raw, game, &mut why) } == 0 {
             return Err(Refusal {
                 code: false,
                 line: why.line as u32,
@@ -203,12 +205,18 @@ impl World {
                 owner: text(&why.owner),
             });
         }
-        self.code.push(code);
         Ok(())
     }
     /// Replaces the code between two ticks. Code, state and tuning change together, or not at all.
     pub fn reload(&mut self, src: &str) -> Result<(), Refusal> {
-        self.adopt(build(src, &self.how.file, self.how.speed)?)
+        // going back to what was there before needs no compiler
+        if let Some(game) = self.code.iter().find(|c| c.src == src).map(|c| c.game) {
+            return self.adopt(game);
+        }
+        let code = build(src, &self.how.file, self.how.speed)?;
+        self.adopt(code.game)?;
+        self.code.push(code);
+        Ok(())
     }
     pub fn spawn(&mut self, kind: &str, name: &str, host_id: u64) -> Option<Link> {
         let l = unsafe { (self.rt.vr_spawn)(self.raw, c_text(kind).as_ptr(), c_text(name).as_ptr(), host_id) };

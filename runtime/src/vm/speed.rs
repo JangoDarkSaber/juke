@@ -316,7 +316,8 @@ fn edits() {
             let how = native::Options { speed, ..Default::default() };
             let mut w = native::World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
             let mut ms: Vec<f64> = (0..15)
-                .map(|_| {
+                .map(|i| {
+                    let src = &format!("{src}\n// {i}");
                     let from = Instant::now();
                     w.reload(src).unwrap_or_else(|e| panic!("{}", e.message));
                     from.elapsed().as_secs_f64() * 1e3
