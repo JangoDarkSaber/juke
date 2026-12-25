@@ -20,12 +20,12 @@ pub struct Object {
     pub kind: String,
     pub handle: Handle,
 }
-/// Where it is, now and one tick ago, and how big it is from one side to the other, in meters.
+/// Where it is, now and one tick ago, and its radius, from the middle to the edge, in meters.
 #[derive(Component, Clone, Copy, Default, Debug)]
 pub struct Place {
     pub now: Vec3,
     pub was: Vec3,
-    pub size: f32,
+    pub radius: f32,
 }
 /// `cue("coin")`, and where it happened.
 #[derive(Message, Clone)]
@@ -107,13 +107,13 @@ fn step(
         }
     }
     for kind in &kinds.0 {
-        let (Some(now), Some(sizes)) = (volley.places(kind), volley.sizes(kind)) else { continue };
-        for ((o, now), size) in volley.objects(kind).into_iter().zip(now).zip(sizes) {
+        let (Some(now), Some(radii)) = (volley.places(kind), volley.radii(kind)) else { continue };
+        for ((o, now), radius) in volley.objects(kind).into_iter().zip(now).zip(radii) {
             let (Some(e), now) = (entity(o.host_id), Vec3::from(now)) else { continue };
             match places.get_mut(e) {
-                Ok(mut p) => *p = Place { now, was: p.now, size },
+                Ok(mut p) => *p = Place { now, was: p.now, radius },
                 Err(_) => {
-                    commands.entity(e).insert(Place { now, was: now, size });
+                    commands.entity(e).insert(Place { now, was: now, radius });
                 }
             }
         }

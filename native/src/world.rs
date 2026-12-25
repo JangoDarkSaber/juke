@@ -125,7 +125,7 @@ runtime! {
     vr_all(Raw, *const c_char, *mut Link, usize) -> usize;
     vr_numbers(Raw, *const c_char, *const c_char, *mut usize) -> *const f32;
     vr_places(Raw, *const c_char, *mut [*const f32; 3], *mut usize) -> c_int;
-    vr_sizes(Raw, *const c_char, *mut usize) -> *const f32;
+    vr_radii(Raw, *const c_char, *mut usize) -> *const f32;
     vr_host_id(Raw, Link) -> *mut u64;
     vr_get_tuning(Raw, Link, *const c_char, *mut f32, *mut c_int) -> c_int;
     vr_set_tuning(Raw, Link, *const c_char, *const f32) -> c_int;
@@ -445,10 +445,10 @@ impl World {
         // SAFETY: as in `numbers`.
         found.then(|| at.map(|at| unsafe { std::slice::from_raw_parts(at, n) }))
     }
-    /// How big everyone of a kind is, in the same order. Nothing if this kind has no Body.
-    pub fn sizes(&self, kind: &str) -> Option<&[f32]> {
+    /// The radius of everyone of a kind, in the same order: from the middle to the edge. Nothing if this kind has no Body.
+    pub fn radii(&self, kind: &str) -> Option<&[f32]> {
         let mut n = 0;
-        let at = unsafe { (self.rt.vr_sizes)(self.raw, c_text(kind).as_ptr(), &mut n) };
+        let at = unsafe { (self.rt.vr_radii)(self.raw, c_text(kind).as_ptr(), &mut n) };
         // SAFETY: as in `numbers`.
         (!at.is_null()).then(|| unsafe { std::slice::from_raw_parts(at, n) })
     }

@@ -47,7 +47,7 @@ unsafe extern "C" {
         out: *mut [*const f32; 3],
         count: *mut usize,
     ) -> i32;
-    fn volley_sizes(
+    fn volley_radii(
         world: *const RawWorld,
         kind: *const c_char,
         length: usize,
@@ -105,10 +105,10 @@ impl Volley {
         let status = unsafe { volley_places(self.raw.as_ptr(), kind.as_ptr().cast(), kind.len(), &mut at, &mut n) };
         (status == 0).then(|| (0..n).map(|i| at.map(|a| unsafe { *a.add(i) })).collect())
     }
-    /// How big they are, in the same order. Nothing if this kind has no Body.
-    pub fn sizes(&self, kind: &str) -> Option<Vec<f32>> {
+    /// The radius of each, in the same order. Nothing if this kind has no Body.
+    pub fn radii(&self, kind: &str) -> Option<Vec<f32>> {
         let (mut at, mut n) = (std::ptr::null(), 0);
-        let status = unsafe { volley_sizes(self.raw.as_ptr(), kind.as_ptr().cast(), kind.len(), &mut at, &mut n) };
+        let status = unsafe { volley_radii(self.raw.as_ptr(), kind.as_ptr().cast(), kind.len(), &mut at, &mut n) };
         (status == 0).then(|| (0..n).map(|i| unsafe { *at.add(i) }).collect())
     }
     /// A number, or 1 and 0 for true and false.

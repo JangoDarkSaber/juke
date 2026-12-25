@@ -748,8 +748,8 @@ static void run_touch(World *w, const Touch *t) {
     info->touches[t->which].run(&w->v, b, v_row(&w->v, t->a), t->b);
     finish(w);
 }
-/* Two bodies touch if they are closer to each other than their sizes together. All who begin to touch in this tick are
- * found first, and then they have their turns: by who is told, kind by kind and the oldest first, and then by whom it
+/* A body is a ball, and its radius goes from the middle to the edge. Two of them touch when their middles are not further
+ * apart than both radii together. All who begin to touch in this tick are found first, and then they have their turns: by who is told, kind by kind and the oldest first, and then by whom it
  * touches, in the same order. If one of the two is gone by then, there is nobody left to touch. */
 static void touch(World *w) {
     VWorld *v = &w->v;
@@ -766,17 +766,17 @@ static void touch(World *w) {
         if (!info->touch_count) continue;
         for (int row = 0; row < v->kinds[mine].acting; row++) {
             const int place = v->kinds[mine].place[row];
-            const float size = NUM(role(w, mine, V_SIZE, 0), row);
-            if (v->places[place].kind < 0 || !(size > 0)) continue;
+            const float radius = NUM(role(w, mine, V_RADIUS, 0), row);
+            if (v->places[place].kind < 0 || !(radius > 0)) continue;
             const float x = NUM(role(w, mine, V_PLACE, 0), row), y = NUM(role(w, mine, V_PLACE, 1), row), z = NUM(role(w, mine, V_PLACE, 2), row);
             for (int t = 0; t < info->touch_count; t++) for (const int *o = info->touches[t].kinds; *o >= 0; o++) {
                 const int other = b->rows[*o];
-                if (!role(w, other, V_SIZE, 0)) continue;
-                const float *sizes = role(w, other, V_SIZE, 0)->c.data, *xs = role(w, other, V_PLACE, 0)->c.data;
+                if (!role(w, other, V_RADIUS, 0)) continue;
+                const float *radii = role(w, other, V_RADIUS, 0)->c.data, *xs = role(w, other, V_PLACE, 0)->c.data;
                 const float *ys = role(w, other, V_PLACE, 1)->c.data, *zs = role(w, other, V_PLACE, 2)->c.data;
                 for (int i = 0; i < v->kinds[other].acting; i++) {
-                    const float dx = xs[i] - x, dy = ys[i] - y, dz = zs[i] - z, far = sizes[i] + size;
-                    if (!(dx * dx + dy * dy + dz * dz <= far * far) || !(sizes[i] > 0) || (other == mine && i == row)) continue;
+                    const float dx = xs[i] - x, dy = ys[i] - y, dz = zs[i] - z, far = radii[i] + radius;
+                    if (!(dx * dx + dy * dy + dz * dz <= far * far) || !(radii[i] > 0) || (other == mine && i == row)) continue;
                     const int at = v->kinds[other].place[i];
                     if (v->places[at].kind < 0) continue;
                     ROOM(w->touching, w->touch_count, w->touch_room);
@@ -1170,13 +1170,13 @@ V_EXPORT int vr_places(const World *w, const char *kind, const float *out[3], si
     for (int i = 0; i < 3; i++) out[i] = role(w, k, V_PLACE, i)->c.data ? role(w, k, V_PLACE, i)->c.data : &none;
     return 1;
 }
-/* How big they are, in the same order. NULL if this kind has no body. */
-V_EXPORT const float *vr_sizes(const World *w, const char *kind, size_t *count) {
+/* Their radii, in the same order: from the middle to the edge. NULL if this kind has no body. */
+V_EXPORT const float *vr_radii(const World *w, const char *kind, size_t *count) {
     int k = find_kind(w, kind);
-    if (k < 0 || !role(w, k, V_SIZE, 0)) return NULL;
+    if (k < 0 || !role(w, k, V_RADIUS, 0)) return NULL;
     static const float none;
     *count = (size_t)w->v.kinds[k].rows;
-    return role(w, k, V_SIZE, 0)->c.data ? role(w, k, V_SIZE, 0)->c.data : &none;
+    return role(w, k, V_RADIUS, 0)->c.data ? role(w, k, V_RADIUS, 0)->c.data : &none;
 }
 /* What the world outside calls somebody. NULL if that one is gone. */
 V_EXPORT uint64_t *vr_host_id(World *w, VLink who) { return v_exists(&w->v, who) ? &w->v.places[who >> 32].host_id : NULL; }

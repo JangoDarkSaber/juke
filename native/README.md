@@ -32,7 +32,7 @@ Objects, parts, tuning, links, tasks with `wait`, `start`, `stop` and `needs`, f
 
 ```
 object Nest {
-    body: Body(size: 1m)
+    body: Body(radius: 1m)
     birds: list of Bird
 
     on update {
@@ -55,7 +55,7 @@ object Nest {
 | `list of number`, `list of Place`, `list of Bird` | `add`, `remove`, `has`, `clear` and `count`. Whoever is gone is no longer in it |
 | `make Bird(age: 2) at place` | Can be linked to and changed at once. Its own first turn is in the next tick |
 | `destroy bird` | Gone for everyone as soon as this step is over |
-| `on touch(bird: Bird)` | Once, when two bodies that both have a `size` begin to touch. Bodies are balls |
+| `on touch(bird: Bird)` | Once, when two bodies that both have a `radius` begin to touch. Bodies are balls, and they touch when their middles are not further apart than both radii together |
 | `cue("coin")` | For sounds and the like. The world outside hears of it only if the step does not fail |
 
 Beyond that:

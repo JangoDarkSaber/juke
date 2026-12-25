@@ -98,7 +98,7 @@ object Hero {
         blast_damage = 2
         blast_stun = 2s
     }
-    body: Body(size: 0.7m)
+    body: Body(radius: 0.7m)
     health: Health(most: 5)
     prop: Prop
     game: Game?
@@ -129,11 +129,16 @@ object Hero {
             destroy self
             return
         }
-        let side = (level.width - body.size) / 2
-        let top = (level.height - body.size) / 2
+        let side = level.width / 2 - body.radius
+        let top = level.height / 2 - body.radius
         body.place.x = min(max(body.place.x, -side), side)
         body.place.z = min(max(body.place.z, -top), top)
         steer(level)
+        // at the edge of the level nobody runs on
+        if body.place.x >= side { body.velocity.x = min(body.velocity.x, 0m/s) }
+        if body.place.x <= -side { body.velocity.x = max(body.velocity.x, 0m/s) }
+        if body.place.z >= top { body.velocity.z = min(body.velocity.z, 0m/s) }
+        if body.place.z <= -top { body.velocity.z = max(body.velocity.z, 0m/s) }
         aim()
         if target and loaded.finished() {
             loaded.start(reload / (1 + gems / 10))
@@ -254,7 +259,7 @@ object Arrow {
 }
 
 object Gem {
-    body: Body(size: 0.35m)
+    body: Body(radius: 0.35m)
     prop: Prop
 
     on update {
@@ -273,7 +278,7 @@ part Foe {
         lives = 2
         worth = 10
     }
-    body: Body(size: 0.7m)
+    body: Body(radius: 0.7m)
     health: Health(most: lives)
     prop: Prop
     game: Game?
@@ -328,7 +333,7 @@ part Health {
 /// What flies until it hits something or leaves the level.
 part Shot {
     tuning { speed = 8m/s }
-    body: Body(size: 0.25m)
+    body: Body(radius: 0.25m)
     prop: Prop
     game: Game?
 

@@ -28,7 +28,7 @@ typedef struct VItems { void *at; int32_t count, room; } VItems;
 
 enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST, V_NUMS, V_VECS, V_LINKS };
 enum { V_L_NUM, V_L_VEC, V_L_BOOL, V_L_TEXT, V_L_LINK, V_L_COUNT };
-enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_PLACE, V_SIZE, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
+enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_PLACE, V_RADIUS, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
 enum { V_DONE, V_LATER, V_OVER };
 /* How much one step may do, and how much all steps of a tick may do together: turns of loops, and calls of functions that
  * call themselves. It is counted and not timed, so that code stops at the same point on every machine. */

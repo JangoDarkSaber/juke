@@ -34,12 +34,22 @@ pub fn run() -> AppExit {
             }),
             ..default()
         }))
-        .add_plugins((LabPlugin { hz: 60 }, GamePlugin { path, built_in: BUILT_IN, first: "Game" }, Words))
+        .add_plugins((LabPlugin { hz: 60 }, GamePlugin { path, built_in: BUILT_IN, first: "Game" }, Figures, Words))
         .insert_resource(ClearColor(NIGHT))
         .add_systems(Startup, camera)
         .add_systems(PreUpdate, keys.after(bevy::input::InputSystems))
-        .add_systems(Update, (dress, (level, turn, show_cues, fade)).chain())
         .run()
+}
+/// The level and everyone in it. It works without a window too, for tests.
+///
+/// The figure of everyone is exactly as big as its body: the circle that is drawn is the one that touches. What is added
+/// to it is only looks and touches nothing: ears, a bow, the tail of a shot, a figure that swells for a moment before it
+/// attacks. A gem is a square inside of its circle, so it is caught a little before the hero is seen to reach it.
+pub struct Figures;
+impl Plugin for Figures {
+    fn build(&self, app: &mut App) {
+        app.add_systems(Update, (dress, (level, turn, show_cues, fade)).chain());
+    }
 }
 /// All that can be read on the screen. It works without a window too, for tests.
 pub struct Words;
@@ -53,7 +63,7 @@ impl Plugin for Words {
 
 /// How somebody looks, and how much of the last hit is left.
 #[derive(Component)]
-struct Look {
+pub struct Look {
     paint: Handle<ColorMaterial>,
     color: Color,
     flash: f32,
@@ -75,7 +85,7 @@ pub struct Heart(usize);
 struct Hearts;
 /// The ground, which is made anew when the level gets another size.
 #[derive(Component)]
-struct Ground;
+pub struct Ground;
 /// Darkens the level behind the title.
 #[derive(Component)]
 struct Shade;
@@ -224,12 +234,8 @@ fn dress(
             "Gem" => (MINT, 2.0),
             _ => (LINE, 2.0),
         };
-        // everybody is as big as its body in the game, so these are one meter from the middle to the side
-        let shape: Mesh = match &o.kind[..] {
-            "Bolt" | "Arrow" => Capsule2d::new(0.9, 2.6).into(),
-            "Gem" => RegularPolygon::new(1.0, 4).into(),
-            _ => Circle::new(1.0).into(),
-        };
+        // these have a radius of one meter, and are drawn as big as the body is in the game
+        let shape: Mesh = if o.kind == "Gem" { RegularPolygon::new(1.0, 4).into() } else { Circle::new(1.0).into() };
         let paint = paints.add(color);
         let mut at = Transform::from_xyz(p.now.x, p.now.z, z);
         at.scale = Vec3::splat(0.01);
@@ -263,6 +269,7 @@ fn dress(
                         part(Circle::new(0.57).into(), CORAL, 0.0, 0.0);
                         part(Rectangle::new(1.77, 0.17).into(), WHITE, 0.0, 1.2)
                     }
+                    "Bolt" | "Arrow" => part(Rectangle::new(0.7, 3.0).into(), color, 0.0, -1.5),
                     _ => {}
                 }
             });
@@ -297,7 +304,7 @@ fn turn(
         t.rotation = Quat::from_rotation_z(look.way);
         look.flash = (look.flash - dt * 5.0).max(0.0);
         look.swell = (look.swell - dt / look.swells_for.max(0.01)).max(0.0);
-        let full = p.size / 2.0 * (1.0 + look.flash * 0.25 + (look.swell * 9.0).sin().abs() * look.swell * 0.3);
+        let full = p.radius * (1.0 + look.flash * 0.25 + (look.swell * 9.0).sin().abs() * look.swell * 0.3);
         t.scale = Vec3::splat(t.scale.x + (full - t.scale.x) * (dt * 18.0).min(1.0));
         if let Some(mut paint) = paints.get_mut(&look.paint) {
             let bright = if look.color == WHITE { CORAL } else { WHITE };

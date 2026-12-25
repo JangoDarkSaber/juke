@@ -114,3 +114,92 @@ fn the_screen_reads_every_rule_from_the_game() {
     assert_eq!(look(&mut app, false).0[2], "1 gem   Space: blast");
     let _ = std::fs::remove_file(path);
 }
+
+/// How far the drawing of an entity goes from its middle, and how far it goes to the right in the level.
+fn drawn(app: &mut App, e: Entity) -> (f32, f32) {
+    let w = app.world();
+    let (mesh, at) = (w.get::<Mesh2d>(e).unwrap(), *w.get::<Transform>(e).unwrap());
+    let mesh = w.resource::<Assets<Mesh>>().get(&mesh.0).unwrap();
+    let points: Vec<Vec3> =
+        mesh.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap().iter().map(|p| Vec3::from(*p)).collect();
+    let reach = points.iter().map(|p| (at.scale * *p).truncate().length()).fold(0.0, f32::max);
+    // a circle made of corners reaches exactly as far as its radius, whichever way it is turned
+    (reach, at.translation.x + reach)
+}
+/// The circle that is drawn is the circle that touches, and the hero stops where its edge meets the edge of the level.
+#[test]
+fn everyone_is_drawn_exactly_as_big_as_it_touches() {
+    use volley_bevy_native::gems::{Figures, Ground, Look};
+    let path = std::env::temp_dir().join(format!("volley-figures-{}", std::process::id()));
+    std::fs::write(&path, GAME).unwrap();
+    let mut app = App::new();
+    app.add_plugins((
+        MinimalPlugins,
+        AssetPlugin::default(),
+        LabPlugin { hz: 60 },
+        GamePlugin { path: path.clone(), built_in: "", first: "Game" },
+        Figures,
+    ))
+    .init_asset::<Mesh>()
+    .init_asset::<ColorMaterial>()
+    .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
+    let mut seen: BTreeMap<String, usize> = BTreeMap::new();
+    let mut at_the_edge = 0;
+    let mut age: BTreeMap<Entity, usize> = BTreeMap::new();
+    for t in 0..1500 {
+        app.world_mut().resource_mut::<Controls>().jump = t == 1;
+        // straight to the right until the edge of the level stops the hero
+        app.world_mut().resource_mut::<Controls>().direction = Vec2::X;
+        app.update();
+        let w = app.world_mut();
+        let all: Vec<(Entity, String, Place)> = w
+            .query_filtered::<(Entity, &Object, &Place), With<Look>>()
+            .iter(w)
+            .map(|(e, o, p)| (e, o.kind.clone(), Place { now: p.now, was: p.was, radius: p.radius }))
+            .collect();
+        // the ground: its two layers are a line around the level, and the level itself
+        let ground: Vec<Entity> = w.query_filtered::<Entity, With<Ground>>().iter(w).collect();
+        let width = {
+            let w = app.world();
+            w.non_send::<Volley>().get(w.resource::<First>().0, "width").unwrap()
+        };
+        for (e, kind, p) in all {
+            let radius = match &kind[..] {
+                "Hero" | "Wolf" | "Archer" => 0.7,
+                "Gem" => 0.35,
+                _ => 0.25,
+            };
+            assert_eq!(p.radius, radius, "{kind}");
+            let (reach, right) = drawn(&mut app, e);
+            let old = age.entry(e).or_default();
+            *old += 1;
+            // newcomers grow for a moment, and whoever is about to attack or was hit swells for a moment, never shrinks
+            if *old > 40 {
+                assert!(reach > radius * 0.999 && reach < radius * 1.4, "{kind} in tick {t}: {reach}");
+                *seen.entry(kind.clone()).or_default() += ((reach - radius).abs() < radius * 0.001) as usize
+            }
+            if kind == "Hero" && *old > 200 && (reach - radius).abs() < 1e-3 {
+                assert_eq!(p.now.x + p.radius, width / 2.0, "the hero stands exactly at the edge");
+                assert!(
+                    (right - width / 2.0).abs() < 1e-3,
+                    "drawn up to {right}, but the level ends at {}",
+                    width / 2.0
+                );
+                at_the_edge += 1
+            }
+        }
+        if t > 1 {
+            let w = app.world();
+            let field = w.get::<Mesh2d>(ground[1]).unwrap();
+            let field = w.resource::<Assets<Mesh>>().get(&field.0).unwrap();
+            let right = field.attribute(Mesh::ATTRIBUTE_POSITION).unwrap().as_float3().unwrap();
+            let right = right.iter().map(|p| p[0]).fold(0.0, f32::max);
+            assert_eq!(right, width / 2.0, "the level that is drawn is the level that holds the hero")
+        }
+    }
+    let _ = std::fs::remove_file(path);
+    assert!(at_the_edge > 30, "{at_the_edge}");
+    for kind in ["Hero", "Wolf", "Gem"] {
+        assert!(seen.get(kind).is_some_and(|n| *n > 30), "{seen:?}")
+    }
+}

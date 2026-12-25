@@ -98,7 +98,7 @@ object Guard {
 // These make, meet and destroy each other, without any help from outside.
 object Pod {
     tuning { brood = 12 }
-    body: Body(size: 0.8m)
+    body: Body(radius: 0.8m)
     sparks: list of Spark
     trail: list of Place
     turn = 0.1
@@ -144,7 +144,7 @@ object Pod {
     }
 }
 object Spark {
-    body: Body(size: 0.25m)
+    body: Body(radius: 0.25m)
     home: Pod?
     rest: Countdown
     heat = 1

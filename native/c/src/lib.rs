@@ -362,7 +362,7 @@ unsafe extern "C" fn volley_places(
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_sizes(
+unsafe extern "C" fn volley_radii(
     w: *const VWorld,
     kind: *const c_char,
     len: usize,
@@ -370,7 +370,7 @@ unsafe extern "C" fn volley_sizes(
     count: *mut usize,
 ) -> Status {
     let Some(k) = (unsafe { text(kind, len) }) else { return Status::BadArgument };
-    look(w, Status::BadArgument, |w| match w.sizes(k) {
+    look(w, Status::BadArgument, |w| match w.radii(k) {
         Some(list) => unsafe { give(list, out, count) },
         None => Status::BadArgument,
     })

@@ -8,7 +8,7 @@ use volley_bevy_native::{Cue, First, GamePlugin, Object, Place, ffi::Volley};
 const SRC: &str = "
 object Nest {
     tuning { most = 5 }
-    body: Body(size: 1m)
+    body: Body(radius: 1m)
     input: Input
     left = 0
     on update {
@@ -24,7 +24,7 @@ object Nest {
     }
 }
 object Bird {
-    body: Body(size: 0.2m)
+    body: Body(radius: 0.2m)
     nest: Nest?
     on update {
         if body.place.y > 5m {
