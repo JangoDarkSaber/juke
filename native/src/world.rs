@@ -1,0 +1,301 @@
+//! A running game: the native world, and the versions of the code that it has been given.
+use crate::toolchain::{Folder, Library, Speed, compile};
+use crate::{c, check};
+use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::sync::{Arc, Mutex};
+
+/// Someone in the level. Stays valid as a question after that one is gone.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+#[repr(transparent)]
+pub struct Link(pub u64);
+#[derive(Clone, Copy, Debug, Default)]
+#[repr(C)]
+pub struct Input {
+    pub object: Link,
+    pub x: f32,
+    pub y: f32,
+    pub flags: u32,
+    reserved: u32,
+}
+impl Input {
+    pub fn new(object: Link, x: f32, y: f32, on_ground: bool, jump: bool, dash: bool) -> Input {
+        Input { object, x, y, flags: on_ground as u32 | (jump as u32) << 1 | (dash as u32) << 2, reserved: 0 }
+    }
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+#[repr(C)]
+pub struct Move {
+    pub object: Link,
+    pub host_id: u64,
+    pub d: [f32; 3],
+    reserved: u32,
+}
+#[repr(C)]
+struct RawMessage {
+    is_fault: u32,
+    reserved: u32,
+    tick: u64,
+    text: [c_char; 256],
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Message {
+    pub fault: bool,
+    pub tick: u64,
+    pub text: String,
+}
+#[repr(C)]
+struct RawRefusal {
+    line: i32,
+    message: [c_char; 512],
+    field: [c_char; 192],
+    task: [c_char; 96],
+    owner: [c_char; 64],
+}
+/// Why new code was not taken. The old code goes on.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Refusal {
+    /// The code itself is wrong, or else it does not fit the game that is running.
+    pub code: bool,
+    pub line: u32,
+    pub col: u32,
+    pub message: String,
+    pub field: String,
+    pub task: String,
+    pub owner: String,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Value {
+    Num(f32),
+    Bool(bool),
+    Link(Link),
+}
+
+macro_rules! runtime {
+    ($($name:ident($($arg:ty),*) $(-> $ret:ty)?;)*) => {
+        #[allow(non_snake_case)]
+        struct Runtime { _library: Library, _folder: Folder, $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?),* }
+        impl Runtime {
+            fn load(library: Library, folder: Folder) -> Runtime {
+                // SAFETY: these are the functions of volley_rt.c, with the types that they have there.
+                unsafe { Runtime { $($name: std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(library.find(stringify!($name)))),*, _library: library, _folder: folder } }
+            }
+        }
+    };
+}
+type Raw = *mut c_void;
+runtime! {
+    vr_new(c_int, c_int, c_int) -> Raw;
+    vr_free(Raw);
+    vr_adopt(Raw, *const c_void, *mut RawRefusal) -> c_int;
+    vr_spawn(Raw, *const c_char, *const c_char, u64) -> Link;
+    vr_despawn(Raw, Link) -> c_int;
+    vr_tick(Raw, *const Input, usize) -> c_int;
+    vr_moves(Raw, *mut usize) -> *const Move;
+    vr_message(Raw, c_int, *mut RawMessage) -> c_int;
+    vr_live_tasks(Raw) -> c_int;
+    vr_exists(Raw, Link) -> c_int;
+    vr_now(Raw) -> i64;
+    vr_field(Raw, Link, *const c_char, *mut c_int) -> *mut c_void;
+    vr_get_tuning(Raw, Link, *const c_char, *mut f32, *mut c_int) -> c_int;
+    vr_set_tuning(Raw, Link, *const c_char, *const f32) -> c_int;
+    vr_hash(Raw) -> u64;
+}
+// SAFETY: the functions keep nothing of their own. Everything is in the world that they are given.
+unsafe impl Send for Runtime {}
+unsafe impl Sync for Runtime {}
+
+/// The runtime is compiled once, and shared by every world of this process while there is one.
+fn runtime() -> Result<Arc<Runtime>, String> {
+    static NOW: Mutex<std::sync::Weak<Runtime>> = Mutex::new(std::sync::Weak::new());
+    let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(r) = now.upgrade() {
+        return Ok(r);
+    }
+    let folder = Folder::new()?;
+    let library = Library::open(&compile(&folder.0, "volley_rt", c::RUNTIME, Speed::Play)?)?;
+    let r = Arc::new(Runtime::load(library, folder));
+    *now = Arc::downgrade(&r);
+    Ok(r)
+}
+/// A version of the game that is compiled and loaded.
+struct Code {
+    game: *const c_void,
+    _library: Library,
+    _folder: Folder,
+}
+fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
+    let p = check::check(src).map_err(|e| Refusal {
+        code: true,
+        line: e.at.line,
+        col: e.at.col,
+        message: e.message,
+        ..Default::default()
+    })?;
+    let make = || {
+        let folder = Folder::new()?;
+        let library = Library::open(&compile(&folder.0, "game", &c::write(&p, file), speed)?)?;
+        // SAFETY: every game has this function, and it hands over a table that lives as long as the library.
+        let game = unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("volley_game")) }();
+        Ok(Code { game, _library: library, _folder: folder })
+    };
+    make().map_err(|message| Refusal { code: true, message, ..Default::default() })
+}
+fn text(raw: &[c_char]) -> String {
+    // SAFETY: the runtime ends every text with a zero byte, inside of the array.
+    unsafe { CStr::from_ptr(raw.as_ptr()) }.to_string_lossy().into_owned()
+}
+fn c_text(s: &str) -> CString {
+    CString::new(s.split('\0').next().unwrap_or_default()).expect("no zero byte")
+}
+
+pub struct Options {
+    pub hz: u32,
+    pub max_tasks: u32,
+    pub speed: Speed,
+    /// What the source is called in a debugger.
+    pub file: String,
+    /// Whether a step that fails puts back what it changed. The reference runtime does not, so that comparisons with
+    /// it have to turn this off. Games have no reason to.
+    pub undo: bool,
+}
+impl Default for Options {
+    fn default() -> Options {
+        Options { hz: 60, max_tasks: 1024, speed: Speed::Edit, file: "game.volley".into(), undo: true }
+    }
+}
+pub struct World {
+    raw: Raw,
+    /// Every version: tasks that began in an older one finish in it.
+    code: Vec<Code>,
+    rt: Arc<Runtime>,
+    how: Options,
+}
+// Every call passes a world that `vr_new` made and that only `drop` frees, so the calls below are sound as long as the
+// texts end in a zero byte, which `c_text` sees to.
+impl World {
+    pub fn new(src: &str, how: Options) -> Result<World, Refusal> {
+        let wrong = |message: &str| Refusal { code: true, message: message.into(), ..Default::default() };
+        if !(1..=1000).contains(&how.hz) || !(1..=1_000_000).contains(&how.max_tasks) {
+            return Err(wrong("a game has 1 to 1000 ticks in a second, and 1 to 1000000 tasks"));
+        }
+        let code = build(src, &how.file, how.speed)?;
+        let rt = runtime().map_err(|e| wrong(&e))?;
+        // SAFETY: see above.
+        let raw = unsafe { (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.undo as c_int) };
+        let mut w = World { raw, code: vec![], rt, how };
+        w.adopt(code)?;
+        Ok(w)
+    }
+    fn adopt(&mut self, code: Code) -> Result<(), Refusal> {
+        // SAFETY: a struct of numbers, for which zero is fine.
+        let mut why: RawRefusal = unsafe { std::mem::zeroed() };
+        // SAFETY: the table lives as long as the library, and that is kept from here on.
+        if unsafe { (self.rt.vr_adopt)(self.raw, code.game, &mut why) } == 0 {
+            return Err(Refusal {
+                code: false,
+                line: why.line as u32,
+                col: 0,
+                message: text(&why.message),
+                field: text(&why.field),
+                task: text(&why.task),
+                owner: text(&why.owner),
+            });
+        }
+        self.code.push(code);
+        Ok(())
+    }
+    /// Replaces the code between two ticks. Code, state and tuning change together, or not at all.
+    pub fn reload(&mut self, src: &str) -> Result<(), Refusal> {
+        self.adopt(build(src, &self.how.file, self.how.speed)?)
+    }
+    pub fn spawn(&mut self, kind: &str, name: &str, host_id: u64) -> Option<Link> {
+        let l = unsafe { (self.rt.vr_spawn)(self.raw, c_text(kind).as_ptr(), c_text(name).as_ptr(), host_id) };
+        (l.0 != 0).then_some(l)
+    }
+    pub fn despawn(&mut self, who: Link) -> bool {
+        unsafe { (self.rt.vr_despawn)(self.raw, who) != 0 }
+    }
+    /// One fixed step. False, with nothing changed, if one of the inputs is for someone who is gone.
+    pub fn tick(&mut self, inputs: &[Input]) -> bool {
+        unsafe { (self.rt.vr_tick)(self.raw, inputs.as_ptr(), inputs.len()) != 0 }
+    }
+    pub fn moves(&self) -> &[Move] {
+        let mut n = 0;
+        let at = unsafe { (self.rt.vr_moves)(self.raw, &mut n) };
+        // SAFETY: the list stays until the next tick, and that needs `&mut self`.
+        if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(at, n) } }
+    }
+    fn next(&mut self, endings: bool) -> Option<Message> {
+        // SAFETY: a struct of numbers, for which zero is fine.
+        let mut m: RawMessage = unsafe { std::mem::zeroed() };
+        let found = unsafe { (self.rt.vr_message)(self.raw, endings as c_int, &mut m) } != 0;
+        found.then(|| Message { fault: m.is_fault != 0, tick: m.tick, text: text(&m.text) })
+    }
+    /// Errors, and what the game says.
+    pub fn next_message(&mut self) -> Option<Message> {
+        self.next(false)
+    }
+    /// Why tasks ended early, unless their own code ended them.
+    pub fn next_ending(&mut self) -> Option<Message> {
+        self.next(true)
+    }
+    pub fn live_tasks(&self) -> usize {
+        unsafe { (self.rt.vr_live_tasks)(self.raw) as usize }
+    }
+    pub fn exists(&self, who: Link) -> bool {
+        unsafe { (self.rt.vr_exists)(self.raw, who) != 0 }
+    }
+    pub fn now(&self) -> u64 {
+        unsafe { (self.rt.vr_now)(self.raw) as u64 }
+    }
+    pub fn get(&self, who: Link, field: &str) -> Option<Value> {
+        let mut store = 0;
+        let at = unsafe { (self.rt.vr_field)(self.raw, who, c_text(field).as_ptr(), &mut store) };
+        // SAFETY: the runtime says what is kept there.
+        (!at.is_null()).then(|| unsafe {
+            match store {
+                0 => Value::Num(*at.cast()),
+                1 => Value::Bool(*at.cast()),
+                _ => Value::Link(*at.cast()),
+            }
+        })
+    }
+    /// Changes a field between two ticks. False if there is no such field, or if it holds something else.
+    pub fn set(&mut self, who: Link, field: &str, v: Value) -> bool {
+        let mut store = 0;
+        let at = unsafe { (self.rt.vr_field)(self.raw, who, c_text(field).as_ptr(), &mut store) };
+        // SAFETY: as in `get`, and nobody else can look while we have `&mut self`.
+        unsafe {
+            match (v, store) {
+                _ if at.is_null() => return false,
+                (Value::Num(v), 0) => *at.cast() = v,
+                (Value::Bool(v), 1) => *at.cast() = v,
+                (Value::Link(v), 2) => *at.cast() = v,
+                _ => return false,
+            }
+        }
+        true
+    }
+    /// The value, and whether this object has one of its own.
+    pub fn tuning(&self, who: Link, name: &str) -> Option<(f32, bool)> {
+        let (mut v, mut own) = (0.0, 0);
+        let found = unsafe { (self.rt.vr_get_tuning)(self.raw, who, c_text(name).as_ptr(), &mut v, &mut own) } != 0;
+        found.then_some((v, own != 0))
+    }
+    /// Gives one object a value of its own, or takes it away again.
+    pub fn tune(&mut self, who: Link, name: &str, v: Option<f32>) -> bool {
+        let at = v.as_ref().map_or(std::ptr::null(), |v| v as *const f32);
+        unsafe { (self.rt.vr_set_tuning)(self.raw, who, c_text(name).as_ptr(), at) != 0 }
+    }
+    /// The same inputs give the same hash after every tick.
+    pub fn hash(&self) -> u64 {
+        unsafe { (self.rt.vr_hash)(self.raw) }
+    }
+}
+impl Drop for World {
+    fn drop(&mut self) {
+        unsafe { (self.rt.vr_free)(self.raw) }
+        // the code goes after the world that points to it
+        self.code.clear()
+    }
+}

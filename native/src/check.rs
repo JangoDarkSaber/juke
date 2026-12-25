@@ -1,0 +1,1376 @@
+//! The syntax tree to the intermediate form: names, types, units, what may be gone, and what each function changes.
+use crate::ir::{self, Act, First, Op, Place, Role, Store, Who};
+use crate::syntax::{At, Ex, Expr, Fun, FunKind, Name, Res, St, Stmt, Thing, Type, fail, parse};
+use std::collections::{BTreeMap, BTreeSet};
+
+/// A type as the language knows it. Numbers carry their unit as powers of metres and seconds.
+#[derive(Clone, PartialEq, Debug)]
+enum Ty {
+    Num(i8, i8),
+    Vec(i8, i8),
+    Bool,
+    Text,
+    /// To an object or a part, by name.
+    Link(Name),
+    /// The same, but it can be empty.
+    Maybe(Name),
+    Nobody,
+    /// A part of its own, or something from the library.
+    Part(Name),
+    Lib(&'static str),
+}
+const LIB: [&str; 6] = ["Body", "Input", "Stopwatch", "Countdown", "Boost", "Flag"];
+const NAMED: [(&str, Ty); 9] = [
+    ("number", Ty::Num(0, 0)),
+    ("time", Ty::Num(0, 1)),
+    ("distance", Ty::Num(1, 0)),
+    ("speed", Ty::Num(1, -1)),
+    ("acceleration", Ty::Num(1, -2)),
+    ("bool", Ty::Bool),
+    ("Place", Ty::Vec(1, 0)),
+    ("Direction", Ty::Vec(0, 0)),
+    ("Velocity", Ty::Vec(1, -1)),
+];
+impl Ty {
+    fn show(&self) -> String {
+        let unit = |m: &i8, s: &i8| {
+            let one = |u: &str, p: i8| match p {
+                0 => String::new(),
+                1 => u.into(),
+                p => format!("{u}^{p}"),
+            };
+            [one("m", *m), one("s", *s)].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" ")
+        };
+        match self {
+            Ty::Bool => "yes or no".into(),
+            Ty::Text => "text".into(),
+            Ty::Num(0, 0) => "a plain number".into(),
+            Ty::Vec(0, 0) => "a direction".into(),
+            t if NAMED.iter().any(|n| n.1 == *t) => {
+                format!("a {}", NAMED.iter().find(|n| n.1 == *t).expect("name").0.to_lowercase()).replace("a acc", "an acc")
+            }
+            Ty::Num(m, s) => format!("a number in {}", unit(m, s)),
+            Ty::Vec(m, s) => format!("a vector in {}", unit(m, s)),
+            Ty::Link(n) => format!("a {n}"),
+            Ty::Maybe(n) => format!("a {n} that may be missing"),
+            Ty::Nobody => "none".into(),
+            Ty::Part(n) => format!("a {n}"),
+            Ty::Lib(n) => format!("a {n}"),
+        }
+    }
+    fn ir(&self) -> ir::Ty {
+        match self {
+            Ty::Num(..) => ir::Ty::Num,
+            Ty::Vec(..) => ir::Ty::Vec,
+            Ty::Bool => ir::Ty::Bool,
+            Ty::Text => ir::Ty::Text,
+            _ => ir::Ty::Link,
+        }
+    }
+    fn who(&self) -> Option<&Name> {
+        if let Ty::Link(n) | Ty::Maybe(n) | Ty::Part(n) = self { Some(n) } else { None }
+    }
+}
+
+/// Where the code is: an object, or a part that some object has.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
+struct Seat {
+    kind: usize,
+    thing: Name,
+    /// `health.` for the part of that name, and empty for the object itself.
+    prefix: String,
+}
+#[derive(Clone)]
+struct Known {
+    ty: Ty,
+    /// The first column of it.
+    at: usize,
+    tuning: bool,
+}
+struct Checker<'a> {
+    things: BTreeMap<Name, &'a Thing>,
+    kinds: Vec<Name>,
+    fields: BTreeMap<(usize, String), Known>,
+    /// Which objects have a part, and under which name.
+    has: BTreeMap<Name, Vec<(usize, String)>>,
+    out: ir::Program,
+    done: BTreeMap<(Seat, Name), (usize, Option<Ty>)>,
+    busy: Vec<(Seat, Name)>,
+}
+/// A function that is being checked.
+struct Body<'a> {
+    seat: Seat,
+    fun: &'a Fun,
+    vars: Vec<(Name, Ty, usize)>,
+    locals: Vec<(Name, ir::Ty)>,
+    /// Links that are certain to lead to someone, and those that a `needs` keeps that way.
+    here: BTreeSet<String>,
+    needed: BTreeSet<String>,
+    /// What it gives back, once a `return` has said so.
+    gives: Option<Option<Ty>>,
+    returned: bool,
+    facts: ir::Facts,
+}
+/// A checked expression.
+#[derive(Clone)]
+struct Got {
+    ty: Ty,
+    x: ir::Expr,
+    /// Where it is kept, if it is kept somewhere.
+    place: Option<Place>,
+    /// How the code names it, as in `self.target`.
+    path: Option<String>,
+    /// The fields that it can be, by kind of object.
+    names: Vec<(usize, String)>,
+    tuning: bool,
+}
+impl Got {
+    fn new(ty: Ty, x: ir::Expr) -> Got {
+        Got { ty, x, place: None, path: None, names: vec![], tuning: false }
+    }
+}
+type Pre = Vec<ir::Stmt>;
+
+pub fn check(src: &str) -> Res<ir::Program> {
+    let tree = parse(src)?;
+    let mut c = Checker {
+        things: BTreeMap::new(),
+        kinds: vec![],
+        fields: BTreeMap::new(),
+        has: BTreeMap::new(),
+        out: ir::Program::default(),
+        done: BTreeMap::new(),
+        busy: vec![],
+    };
+    for t in &tree {
+        if named(&t.name).is_some() || LIB.contains(&&*t.name) || c.things.insert(t.name.clone(), t).is_some() {
+            return fail(format!("there is already something called {}", t.name), t.at);
+        }
+        let mut seen: BTreeSet<&Name> = BTreeSet::new();
+        let fields = t.tuning.iter().chain(&t.fields).map(|f| (&f.name, f.at, false));
+        for (n, at, is_fun) in fields.chain(t.funs.iter().map(|f| (&f.name, f.at, true))) {
+            if FIXED.contains(&&**n) || is_fun && BUILT.contains(&&**n) || !seen.insert(n) {
+                return fail(format!("{n} already means something in {}", t.name), at);
+            }
+        }
+    }
+    for t in tree.iter().filter(|t| !t.is_part) {
+        let k = c.kinds.len();
+        c.kinds.push(t.name.clone());
+        c.out.kinds.push(ir::Kind { name: t.name.clone(), columns: vec![], update: None, tasks: vec![] });
+        c.lay_out(k, t, "", &[], 0)?;
+        for f in t.funs.iter().filter(|f| f.kind == FunKind::Task) {
+            c.out.kinds[k].tasks.push(ir::Task { name: f.name.clone(), fun: usize::MAX })
+        }
+    }
+    // Tasks of parts belong to the object that has the part
+    for (part, all) in c.has.clone() {
+        for (k, prefix) in all {
+            for f in c.things[&part].funs.iter().filter(|f| f.kind == FunKind::Task) {
+                c.out.kinds[k].tasks.push(ir::Task { name: format!("{prefix}{}", f.name).into(), fun: usize::MAX })
+            }
+        }
+    }
+    for t in &tree {
+        let seats: Vec<Seat> = if t.is_part {
+            let all = c.has.get(&t.name).cloned().unwrap_or_default();
+            all.into_iter().map(|(kind, prefix)| Seat { kind, thing: t.name.clone(), prefix }).collect()
+        } else {
+            let kind = c.kinds.iter().position(|k| *k == t.name).expect("kind");
+            vec![Seat { kind, thing: t.name.clone(), prefix: String::new() }]
+        };
+        if t.is_part && seats.is_empty() && !t.funs.is_empty() {
+            return fail(format!("no object has a {}, so nothing can use it yet", t.name), t.at);
+        }
+        for seat in seats {
+            for f in &t.funs {
+                let (id, _) = c.function(&seat, f, f.at)?;
+                match f.kind {
+                    FunKind::On if t.is_part => return fail("a part has no events of its own yet", f.at),
+                    FunKind::On if &*f.name != "update" => {
+                        return fail(format!("there is no event called {}. Volley knows update", f.name), f.at);
+                    }
+                    FunKind::On => c.out.kinds[seat.kind].update = Some(id),
+                    FunKind::Task => {
+                        let name = format!("{}{}", seat.prefix, f.name);
+                        let tasks = &mut c.out.kinds[seat.kind].tasks;
+                        tasks.iter_mut().find(|t| *t.name == *name).expect("task").fun = id
+                    }
+                    FunKind::Function => {}
+                }
+            }
+        }
+    }
+    let mut out = c.out;
+    work_out(&mut out);
+    Ok(out)
+}
+/// Names that always mean the same. The functions are only taken as functions: a field can be called `max`.
+const FIXED: [&str; 6] = ["self", "owner", "true", "false", "none", "dt"];
+const BUILT: [&str; 5] = ["min", "max", "lerp", "vec", "say"];
+fn named(n: &str) -> Option<Ty> {
+    NAMED.iter().find(|x| x.0 == n).map(|x| x.1.clone())
+}
+
+/// What each function changes, whether it can fail, and who gets to it. Goes round until nothing new turns up.
+fn work_out(p: &mut ir::Program) {
+    let calls: Vec<Vec<usize>> = p.funs.iter().map(|f| called(&f.body)).collect();
+    loop {
+        let mut again = false;
+        for (f, all) in calls.iter().enumerate() {
+            for g in all {
+                let from = p.funs[*g].facts.clone();
+                let to = &mut p.funs[f].facts;
+                let before = (to.uses.len(), to.changes.len(), to.can_fail, to.alone, to.ends);
+                to.uses.extend(from.uses);
+                to.changes.extend(from.changes);
+                to.can_fail |= from.can_fail;
+                to.alone &= from.alone;
+                to.ends |= from.ends;
+                again |= before != (to.uses.len(), to.changes.len(), to.can_fail, to.alone, to.ends)
+            }
+        }
+        if !again {
+            break;
+        }
+    }
+    let starts: Vec<Vec<usize>> = (0..p.funs.len()).map(|f| [&calls[f][..], &started(p, &p.funs[f].body)].concat()).collect();
+    for f in 0..p.funs.len() {
+        let (mut todo, mut seen) = (vec![f], BTreeSet::from([f]));
+        while let Some(g) = todo.pop() {
+            let uses = p.funs[g].facts.uses.clone();
+            p.funs[f].facts.reaches.extend(uses);
+            todo.extend(starts[g].iter().filter(|g| seen.insert(**g)))
+        }
+    }
+    let steps: Vec<usize> = p.kinds.iter().flat_map(|k| k.update.into_iter().chain(k.tasks.iter().map(|t| t.fun))).collect();
+    for s in steps.into_iter().filter(|s| p.funs[*s].facts.can_fail).collect::<Vec<_>>() {
+        let mut todo = vec![s];
+        while let Some(f) = todo.pop() {
+            if !std::mem::replace(&mut p.funs[f].facts.undo, true) {
+                todo.extend(&calls[f])
+            }
+        }
+    }
+}
+fn started(p: &ir::Program, b: &[ir::Stmt]) -> Vec<usize> {
+    b.iter()
+        .flat_map(|s| match &s.kind {
+            ir::St::Do(Act::Start(_, to, _)) => to.iter().map(|(k, i)| p.kinds[*k].tasks[*i].fun).collect(),
+            ir::St::If(_, a, b) => [started(p, a), started(p, b)].concat(),
+            _ => vec![],
+        })
+        .collect()
+}
+fn called(b: &[ir::Stmt]) -> Vec<usize> {
+    b.iter()
+        .flat_map(|s| match &s.kind {
+            ir::St::Call(_, c) => c.funs.iter().map(|f| f.1).collect(),
+            ir::St::If(_, a, b) => [called(a), called(b)].concat(),
+            _ => vec![],
+        })
+        .collect()
+}
+
+impl<'a> Checker<'a> {
+    fn ty(&self, t: &Type) -> Res<Ty> {
+        let ty = named(&t.name)
+            .or_else(|| LIB.iter().find(|l| **l == &*t.name).map(|l| Ty::Lib(l)))
+            .or_else(|| self.things.contains_key(&t.name).then(|| Ty::Link(t.name.clone())));
+        match ty {
+            None => fail(format!("there is no type called {}", t.name), t.at),
+            Some(Ty::Link(n)) if t.maybe => Ok(Ty::Maybe(n)),
+            Some(_) if t.maybe => fail("only a link to an object or a part can be missing", t.at),
+            Some(t) => Ok(t),
+        }
+    }
+    /// Gives every field of an object and its parts a column.
+    fn lay_out(&mut self, k: usize, t: &'a Thing, prefix: &str, given: &[(Name, Ty, ir::Expr, At)], depth: u32) -> Res<()> {
+        if depth > 8 {
+            return fail(format!("{} contains itself", t.name), t.at);
+        }
+        let mut tuning: Vec<(Name, Ty, ir::Expr)> = vec![];
+        for (n, _, _, at) in given {
+            if !t.tuning.iter().any(|f| f.name == *n) {
+                return fail(format!("{} has no tuning called {n}", t.name), *at);
+            }
+        }
+        for f in &t.tuning {
+            let (ty, mut v) = constant(f.value.as_ref().expect("value"), &tuning)?;
+            if let Some((_, got, x, at)) = given.iter().find(|g| g.0 == f.name) {
+                if *got != ty {
+                    return fail(format!("{} is {}, but this is {}", f.name, ty.show(), got.show()), *at);
+                }
+                v = x.clone()
+            }
+            let ir::Expr::Num(first) = v else { return fail("tuning values are numbers", f.at) };
+            self.column(k, format!("{prefix}{}", f.name), ty.clone(), First::Num(first), true, f.at)?;
+            tuning.push((f.name.clone(), ty, v))
+        }
+        for f in &t.fields {
+            let full = format!("{prefix}{}", f.name);
+            let ty = match &f.ty {
+                Some(ty) => self.ty(ty)?,
+                None => constant(f.value.as_ref().expect("value"), &tuning)?.0,
+            };
+            let part = f.ty.as_ref().filter(|t| !t.maybe).and_then(|t| self.things.get(&t.name)).copied();
+            if !f.given.is_empty() && !part.is_some_and(|p| p.is_part) {
+                return fail("only a part takes values here", f.at);
+            }
+            if let Some(p) = part {
+                if !p.is_part {
+                    return fail(format!("{} is an object, so this can only be a link to one: {}?", p.name, p.name), f.at);
+                }
+                if let Some(v) = &f.value {
+                    return fail(format!("write {}(...) to give a part its values", p.name), v.at);
+                }
+                self.fields.insert((k, full.clone()), Known { ty: Ty::Part(p.name.clone()), at: 0, tuning: false });
+                self.has.entry(p.name.clone()).or_default().push((k, format!("{full}.")));
+                let given = f.given.iter().map(|(n, x)| constant(x, &tuning).map(|(t, v)| (n.clone(), t, v, x.at)));
+                self.lay_out(k, p, &format!("{full}."), &given.collect::<Res<Vec<_>>>()?, depth + 1)?;
+                continue;
+            }
+            if let Ty::Lib(l) = ty {
+                if let Some(v) = &f.value {
+                    return fail(format!("a {l} starts by itself, so it needs no value"), v.at);
+                }
+                if matches!(l, "Body" | "Input") && self.fields.iter().any(|(k2, f)| k2.0 == k && f.ty == ty) {
+                    return fail(format!("{} already has a {l}", self.kinds[k]), f.at);
+                }
+                self.library(k, &full, l, f.at)?;
+                continue;
+            }
+            let first = match &f.value {
+                None => match ty {
+                    Ty::Bool => First::Bool(false),
+                    Ty::Num(..) | Ty::Vec(..) => First::Num(0.0),
+                    _ => First::Empty,
+                },
+                Some(v) => {
+                    let (got, x) = constant(v, &tuning)?;
+                    match (got == ty, x) {
+                        (true, ir::Expr::Num(n)) => First::Num(n),
+                        (true, ir::Expr::Bool(b)) => First::Bool(b),
+                        (true, _) => return fail("a field starts with a number, or with yes or no", v.at),
+                        _ => return fail(format!("{} is {}, but this is {}", f.name, ty.show(), got.show()), v.at),
+                    }
+                }
+            };
+            self.column(k, full, ty, first, false, f.at)?
+        }
+        Ok(())
+    }
+    fn column(&mut self, k: usize, name: String, ty: Ty, first: First, tuning: bool, from: At) -> Res<()> {
+        if name.len() > 80 {
+            return fail("this name has become too long", from);
+        }
+        let all = &mut self.out.kinds[k].columns;
+        let at = all.len();
+        let (store, shown, first) = match ty {
+            Ty::Bool => (Store::Bool, ty.show(), first),
+            Ty::Link(_) | Ty::Maybe(_) => (Store::Link, ty.show(), First::Empty),
+            _ => (Store::Num, ty.show(), first),
+        };
+        let axes: &[&str] = if matches!(ty, Ty::Vec(..)) { &[".x", ".y", ".z"] } else { &[""] };
+        for a in axes {
+            all.push(ir::Column { name: format!("{name}{a}"), store, first, tuning, shown: shown.clone(), role: Role::Own, line: from.line })
+        }
+        self.fields.insert((k, name), Known { ty, at, tuning });
+        Ok(())
+    }
+    fn library(&mut self, k: usize, name: &str, l: &'static str, from_at: At) -> Res<()> {
+        let zero = First::Num(0.0);
+        let no = First::Bool(false);
+        let all: &[(&str, Ty, First, Role)] = match l {
+            "Body" => &[
+                (".velocity", Ty::Vec(1, -1), zero, Role::Velocity),
+                (".gravity", Ty::Num(1, -2), zero, Role::Gravity),
+                (".on_ground", Ty::Bool, First::Bool(true), Role::Ground),
+                (".push", Ty::Vec(1, 0), zero, Role::Push),
+                (".moves", Ty::Bool, no, Role::Moves),
+            ],
+            "Input" => &[
+                (".direction", Ty::Vec(0, 0), zero, Role::Direction),
+                (".jump", Ty::Lib("Button"), no, Role::Jump),
+                (".dash", Ty::Lib("Button"), no, Role::Dash),
+            ],
+            _ => &[("", Ty::Lib("clock"), zero, Role::Own)],
+        };
+        let at = self.out.kinds[k].columns.len();
+        for (n, ty, first, role) in all.iter().cloned() {
+            if n.is_empty() {
+                let (store, first) = match l {
+                    "Stopwatch" => (Store::Tick, First::Never),
+                    "Countdown" => (Store::Tick, First::Num(0.0)),
+                    _ => (Store::List, First::Empty),
+                };
+                self.out.kinds[k].columns.push(ir::Column { name: name.into(), store, first, tuning: false, shown: format!("a {l}"), role, line: from_at.line });
+                continue;
+            }
+            let from = self.out.kinds[k].columns.len();
+            let store = if matches!(ty, Ty::Lib(_)) { Ty::Bool } else { ty.clone() };
+            self.column(k, format!("{name}{n}"), store, first, false, from_at)?;
+            for c in &mut self.out.kinds[k].columns[from..] {
+                c.role = role
+            }
+            self.fields.get_mut(&(k, format!("{name}{n}"))).expect("field").ty = ty
+        }
+        self.fields.insert((k, name.into()), Known { ty: Ty::Lib(l), at, tuning: false });
+        Ok(())
+    }
+
+    /// Checks a function for one object, the first time that something asks for it.
+    fn function(&mut self, seat: &Seat, f: &'a Fun, at: At) -> Res<(usize, Option<Ty>)> {
+        let key = (seat.clone(), f.name.clone());
+        if let Some((id, gives)) = self.done.get(&key) {
+            return Ok((*id, gives.clone()));
+        }
+        let id = self.out.funs.len();
+        let name = format!("{}.{}{}", self.kinds[seat.kind], seat.prefix, f.name);
+        let is_task = f.kind == FunKind::Task;
+        self.out.funs.push(ir::Fun {
+            kind: Some(seat.kind),
+            name,
+            shown: format!("{}{}", seat.prefix, f.name).into(),
+            line: f.at.line,
+            is_task,
+            params: f.params.len(),
+            gives: None,
+            locals: vec![],
+            body: vec![],
+            facts: ir::Facts::default(),
+        });
+        self.done.insert(key.clone(), (id, None));
+        self.busy.push(key.clone());
+        let mut b = Body {
+            seat: seat.clone(),
+            fun: f,
+            vars: vec![],
+            locals: vec![],
+            here: BTreeSet::new(),
+            needed: BTreeSet::new(),
+            gives: None,
+            returned: false,
+            facts: ir::Facts { alone: true, ..Default::default() },
+        };
+        if f.kind == FunKind::On && !f.params.is_empty() {
+            return fail(format!("{} hands over nothing", f.name), f.at);
+        }
+        for (n, t) in &f.params {
+            let ty = self.ty(t)?;
+            if matches!(ty, Ty::Lib(_)) {
+                return fail(format!("a {} cannot be handed over", t.name), t.at);
+            }
+            self.asks(&ty, t.at)?;
+            b.declare(self, n, ty.clone(), t.at)?;
+            // A function runs at once. A task has its first turn later, and by then anyone can be gone
+            if !is_task && matches!(ty, Ty::Link(_)) {
+                b.here.insert(n.to_string());
+            }
+        }
+        let body = self.block(&mut b, &f.body)?;
+        let gives = b.gives.flatten();
+        if gives.is_some() && !b.returned {
+            return fail(format!("{} gives something back in one place, so it has to in every other", f.name), at);
+        }
+        self.busy.pop();
+        let fun = &mut self.out.funs[id];
+        fun.gives = gives.as_ref().map(Ty::ir);
+        fun.locals = b.locals;
+        fun.body = body;
+        let itself = fun.facts.calls_itself;
+        fun.facts = b.facts;
+        fun.facts.calls_itself = itself;
+        fun.facts.can_fail |= itself;
+        self.done.insert(key, (id, gives.clone()));
+        Ok((id, gives))
+    }
+    /// Someone asks for anything with this part. Every object has to have one clear answer.
+    fn asks(&self, t: &Ty, at: At) -> Res<()> {
+        let Some(n) = t.who().filter(|n| self.things[*n].is_part) else { return Ok(()) };
+        let all = self.has.get(n).map(|v| &v[..]).unwrap_or_default();
+        if all.is_empty() {
+            return fail(format!("no object has a {n}, so this can never happen"), at);
+        }
+        for (k, prefix) in all {
+            if all.iter().any(|o| o.0 == *k && o.1 != *prefix) {
+                return fail(format!("{} has more than one {n}, so it is not clear which one is meant", self.kinds[*k]), at);
+            }
+        }
+        Ok(())
+    }
+    /// Every object that this name can stand for, with the way to the part.
+    fn seats(&self, n: &Name) -> Vec<Seat> {
+        if self.things[n].is_part {
+            let all = self.has.get(n).map(|v| &v[..]).unwrap_or_default();
+            all.iter().map(|(kind, prefix)| Seat { kind: *kind, thing: n.clone(), prefix: prefix.clone() }).collect()
+        } else {
+            let kind = self.kinds.iter().position(|k| k == n).expect("kind");
+            vec![Seat { kind, thing: n.clone(), prefix: String::new() }]
+        }
+    }
+
+    fn block(&mut self, b: &mut Body<'a>, all: &[Stmt]) -> Res<Vec<ir::Stmt>> {
+        let vars = b.vars.len();
+        let mut out = vec![];
+        b.returned = false;
+        for s in all {
+            if b.returned {
+                return fail("this line can never run", s.at);
+            }
+            self.stmt(b, s, &mut out)?
+        }
+        b.vars.truncate(vars);
+        Ok(out)
+    }
+    fn stmt(&mut self, b: &mut Body<'a>, s: &Stmt, out: &mut Pre) -> Res<()> {
+        let line = s.at.line;
+        let put = |out: &mut Pre, kind| out.push(ir::Stmt { line, kind });
+        match &s.kind {
+            St::Let(n, x) => {
+                let g = self.value(b, x, out)?;
+                let is_here = matches!(g.ty, Ty::Link(_));
+                let i = b.declare(self, n, g.ty, s.at)?;
+                if is_here {
+                    b.here.insert(n.to_string());
+                }
+                put(out, ir::St::Let(i, g.x))
+            }
+            St::Set(to, op, x) => {
+                let t = self.expr(b, to, out)?;
+                let name = text(to);
+                if t.tuning {
+                    return fail(format!("{name} is a tuning value. Code can read it, but not change it"), s.at);
+                }
+                if matches!(t.ty, Ty::Part(_) | Ty::Lib(_)) {
+                    return fail(format!("{name} belongs to its object, so it cannot be replaced"), s.at);
+                }
+                let local = if let ir::Expr::Local(i) = t.x { Some(i) } else { None };
+                let axis = if let ir::Expr::Axis(v, i) = &t.x { Some((v.clone(), *i)) } else { None };
+                if t.place.is_none() && local.is_none() && !matches!(&axis, Some((v, _)) if matches!(**v, ir::Expr::Local(_))) {
+                    return fail("this cannot be changed", s.at);
+                }
+                let mut t = t;
+                let n = out.len();
+                let mut v = self.value(b, x, out)?;
+                if out.len() > n {
+                    // the right side calls something. What stands on the left was meant before that
+                    if let Some(Place { who: Who::Link(l), .. }) = &mut t.place
+                        && !matches!(**l, ir::Expr::Local(_))
+                    {
+                        let i = b.local("who", ir::Ty::Link);
+                        let link = std::mem::replace(&mut **l, ir::Expr::Local(i));
+                        out.insert(n, ir::Stmt { line, kind: ir::St::Let(i, link) })
+                    }
+                    if *op != "=" && t.place.is_some() {
+                        b.keep_order(&mut t, out, n, line)
+                    }
+                }
+                let op = match *op {
+                    "+=" => Some(Op::Add),
+                    "-=" => Some(Op::Sub),
+                    "*=" => Some(Op::Mul),
+                    "/=" => Some(Op::Div),
+                    _ => None,
+                };
+                if let Some(op) = op {
+                    v = self.arithmetic(op, t.clone(), v, s.at)?;
+                }
+                self.fits(&t.ty, &v.ty, x.at, &name)?;
+                if let Some(p) = &t.path {
+                    b.here.retain(|h| h != p && !h.starts_with(&format!("{p}.")));
+                    if matches!(v.ty, Ty::Link(_)) {
+                        b.here.insert(p.clone());
+                    }
+                }
+                if let Some(i) = local {
+                    return Ok(put(out, ir::St::Let(i, v.x)));
+                }
+                if let Some((l, i)) = axis.filter(|_| t.place.is_none()) {
+                    let ir::Expr::Local(l) = *l else { unreachable!() };
+                    let new = std::array::from_fn(|j| {
+                        if i == j { v.x.clone() } else { ir::Expr::Axis(Box::new(ir::Expr::Local(l)), j) }
+                    });
+                    return Ok(put(out, ir::St::Let(l, ir::Expr::Vec(Box::new(new)))));
+                }
+                let place = t.place.expect("place");
+                b.touch(&place, matches!(t.ty, Ty::Vec(..)), true);
+                self.moves(b, &place, out, line);
+                put(out, if matches!(t.ty, Ty::Vec(..)) { ir::St::SetVec(place, v.x) } else { ir::St::Set(place, v.x) })
+            }
+            St::If(c, yes, no) => {
+                let (x, (is, is_not)) = self.condition(b, c, out)?;
+                let before = b.here.clone();
+                b.here.extend(is);
+                let yes = self.block(b, yes)?;
+                let (yes_here, yes_left) = (std::mem::replace(&mut b.here, before), b.returned);
+                b.here.extend(is_not);
+                let no = self.block(b, no)?;
+                let no_left = b.returned;
+                b.here = match (yes_left, no_left) {
+                    (true, false) => std::mem::take(&mut b.here),
+                    (false, true) => yes_here,
+                    _ => b.here.intersection(&yes_here).cloned().collect(),
+                };
+                b.returned = yes_left && no_left;
+                put(out, ir::St::If(x, yes, no))
+            }
+            St::Return(x) => {
+                let v = x.as_ref().map(|x| self.value(b, x, out)).transpose()?;
+                if v.is_some() && b.fun.kind != FunKind::Function {
+                    return fail("only a function can give something back", s.at);
+                }
+                // a link that it gives back may be gone when someone looks at it again, and that is asked there
+                let ty = v.as_ref().map(|v| v.ty.clone());
+                let show = |t: &Option<Ty>| t.as_ref().map_or("nothing".into(), Ty::show);
+                match &b.gives {
+                    Some(g) if *g != ty => {
+                        return fail(format!("this gives back {}, and another line gives back {}", show(&ty), show(g)), s.at);
+                    }
+                    _ => {
+                        // the function may call itself further down
+                        self.done.get_mut(&(b.seat.clone(), b.fun.name.clone())).expect("started").1 = ty.clone();
+                        b.gives = Some(ty)
+                    }
+                }
+                b.returned = true;
+                put(out, ir::St::Return(v.map(|v| v.x)))
+            }
+            St::Wait(x) => {
+                if b.fun.kind != FunKind::Task {
+                    return fail("only a task can wait", s.at);
+                }
+                if let Ex::Call(f, args) = &x.kind
+                    && let Ex::Dot(on, name) = &f.kind
+                    && &**name == "slide"
+                {
+                    let body = self.expr(b, on, out)?;
+                    let (Ty::Lib("Body"), Some(place)) = (&body.ty, &body.place) else {
+                        return fail("only a Body can slide", x.at);
+                    };
+                    if !matches!(place.who, Who::Me) {
+                        return fail("a task can only slide the body of its own object", x.at);
+                    }
+                    let first = place.at[0].1;
+                    let args = self.args(b, name, args, &[Ty::Vec(1, 0), Ty::Num(0, 1)], x.at, out)?;
+                    let [distance, time]: [ir::Expr; 2] = args.try_into().expect("two");
+                    let state = [ir::Ty::Count, ir::Ty::Count, ir::Ty::Vec, ir::Ty::Num, ir::Ty::Num].map(|t| b.local("slide", t));
+                    b.facts.can_fail = true;
+                    let k = b.seat.kind;
+                    for c in 0..self.out.kinds[k].columns.len() {
+                        if matches!(self.out.kinds[k].columns[c].role, Role::Push | Role::Moves) {
+                            b.facts.uses.insert((k, c));
+                            b.facts.changes.insert((k, c));
+                        }
+                    }
+                    put(out, ir::St::Slide { distance, time, body: first, state })
+                } else {
+                    let v = self.value(b, x, out)?;
+                    self.fits(&Ty::Num(0, 1), &v.ty, x.at, "wait")?;
+                    b.may_fail(&v.x);
+                    put(out, ir::St::Wait(v.x))
+                }
+                let needed = b.needed.clone();
+                b.here.retain(|h| needed.contains(h));
+            }
+            St::Needs(x) => {
+                if b.fun.kind != FunKind::Task {
+                    return fail("only a task can need someone", s.at);
+                }
+                let g = self.expr(b, x, out)?;
+                let (Ty::Link(_) | Ty::Maybe(_), Some(path)) = (&g.ty, &g.path) else {
+                    return fail(format!("needs takes someone, but this is {}", g.ty.show()), x.at);
+                };
+                if b.needed.len() >= 4 && !b.needed.contains(path) {
+                    return fail("a task can need four others at most", s.at);
+                }
+                b.here.insert(path.clone());
+                // a field can change its mind, a local cannot
+                if let ir::Expr::Local(_) = g.x {
+                    b.needed.insert(path.clone());
+                }
+                b.facts.can_fail = true;
+                put(out, ir::St::Needs(g.x))
+            }
+            St::Start(x) | St::Stop(x) => {
+                let is_start = matches!(s.kind, St::Start(_));
+                let word = if is_start { "start" } else { "stop" };
+                let (f, args) = match &x.kind {
+                    Ex::Call(f, args) if is_start => (&**f, &args[..]),
+                    Ex::Name(_) | Ex::Dot(..) if !is_start => (x, &[][..]),
+                    _ if is_start => return fail("start takes a task, as in start attack(player)", x.at),
+                    _ => return fail("stop takes the name of a task, as in stop attack", x.at),
+                };
+                let (who, seats, name) = self.target(b, f, None, out)?;
+                let mut to = vec![];
+                let mut params: Vec<Ty> = vec![];
+                for seat in &seats {
+                    let Some(g) = self.things[&seat.thing].funs.iter().find(|g| g.name == name) else {
+                        return fail(format!("{} has no task called {name}", seat.thing), f.at);
+                    };
+                    if g.kind != FunKind::Task {
+                        return fail(format!("{name} is not a task, so {word} does not work with it"), f.at);
+                    }
+                    let full = format!("{}{name}", seat.prefix);
+                    let i = self.out.kinds[seat.kind].tasks.iter().position(|t| *t.name == *full).expect("task");
+                    to.push((seat.kind, i));
+                    params = g.params.iter().map(|p| self.ty(&p.1)).collect::<Res<_>>()?
+                }
+                let args = if is_start { self.args(b, &name, args, &params, x.at, out)? } else { vec![] };
+                b.facts.can_fail = true;
+                b.facts.alone = false;
+                b.facts.ends = true;
+                put(out, ir::St::Do(if is_start { Act::Start(who, to, args) } else { Act::Stop(who, to) }))
+            }
+            St::Do(x) => {
+                let Ex::Call(..) = &x.kind else { return fail("this does nothing", s.at) };
+                self.call(b, x, out, false)?;
+            }
+        }
+        Ok(())
+    }
+    /// A body that gameplay code moves has to be moved from then on.
+    fn moves(&self, b: &mut Body, p: &Place, out: &mut Pre, line: u32) {
+        let role = |a: &(usize, usize)| self.out.kinds[a.0].columns[a.1].role;
+        if p.at.iter().any(|a| matches!(role(a), Role::Velocity | Role::Gravity)) {
+            let at = |k: usize| self.out.kinds[k].columns.iter().position(|c| c.role == Role::Moves).expect("body");
+            let to = Place { who: p.who.clone(), at: p.at.iter().map(|a| (a.0, at(a.0))).collect() };
+            b.touch(&to, false, true);
+            out.push(ir::Stmt { line, kind: ir::St::Set(to, ir::Expr::Bool(true)) })
+        }
+    }
+    fn fits(&self, want: &Ty, got: &Ty, at: At, what: &str) -> Res<()> {
+        let ok = want == got
+            || match (want, got) {
+                (Ty::Maybe(_), Ty::Nobody) => true,
+                (Ty::Maybe(a), Ty::Link(b)) => a == b,
+                _ => false,
+            };
+        if ok {
+            return Ok(());
+        }
+        if let (Some(w), Some(g)) = (want.who(), got.who())
+            && self.things[w].is_part
+            && !self.things[g].is_part
+        {
+            let k = self.kinds.iter().position(|k| k == g).expect("kind");
+            return match self.has.get(w).into_iter().flatten().find(|h| h.0 == k) {
+                Some((_, p)) => fail(format!("{what} needs a {w}, but this is a {g}. Hand over its {}", p.trim_end_matches('.')), at),
+                None => fail(format!("{what} needs a {w}, but this is a {g}, and that has none"), at),
+            };
+        }
+        fail(format!("{what} needs {}, but this is {}", want.show(), got.show()), at)
+    }
+    /// An expression whose value is wanted, and not only the place. Parts become links to them.
+    fn value(&mut self, b: &mut Body<'a>, x: &Expr, out: &mut Pre) -> Res<Got> {
+        let mut g = self.expr(b, x, out)?;
+        match g.ty.clone() {
+            Ty::Part(n) => {
+                self.asks(&g.ty, x.at)?;
+                g.x = match g.place.expect("part").who {
+                    Who::Me => ir::Expr::Me,
+                    Who::Link(l) => *l,
+                };
+                (g.ty, g.place) = (Ty::Link(n), None)
+            }
+            Ty::Maybe(n) if g.path.as_ref().is_some_and(|p| b.here.contains(p)) => g.ty = Ty::Link(n),
+            Ty::Link(n) if g.path.as_ref().is_some_and(|p| !b.here.contains(p)) => g.ty = Ty::Maybe(n),
+            Ty::Lib(l) => {
+                let how = match l {
+                    "Flag" => "hold() and is_on()",
+                    "Boost" => "add(...), hold(...) and amount()",
+                    "Stopwatch" => "restart(), clear() and within(...)",
+                    "Countdown" => "start(...) and finished()",
+                    "Button" => "pressed",
+                    "Input" => "direction, jump and dash",
+                    _ => "run(...), slide(...), velocity, gravity and on_ground",
+                };
+                return fail(format!("{} is a {l}. Use it with {how}", text(x)), x.at);
+            }
+            _ => {}
+        }
+        Ok(g)
+    }
+    fn expr(&mut self, b: &mut Body<'a>, x: &Expr, out: &mut Pre) -> Res<Got> {
+        use ir::Expr as I;
+        Ok(match &x.kind {
+            Ex::Num(v, u) => {
+                let (m, s, by) = unit(u);
+                Got::new(Ty::Num(m, s), I::Num((v * by) as f32))
+            }
+            Ex::Text(t) => Got::new(Ty::Text, I::Text(self.text(t))),
+            Ex::Name(n) => self.name(b, n, x.at)?,
+            Ex::Dot(on, f) => {
+                let g = self.expr(b, on, out)?;
+                self.member(b, on, g, f, x.at)?
+            }
+            Ex::Call(..) => match self.call(b, x, out, true)? {
+                Some(g) => g,
+                None => return fail(format!("{} gives nothing back", text(x)), x.at),
+            },
+            Ex::Neg(y) => {
+                let g = self.value(b, y, out)?;
+                match g.ty {
+                    Ty::Num(..) => Got::new(g.ty, I::Neg(Box::new(g.x))),
+                    Ty::Vec(..) => Got::new(g.ty, I::NegVec(Box::new(g.x))),
+                    t => return fail(format!("- needs a number, but this is {}", t.show()), y.at),
+                }
+            }
+            Ex::Not(_) | Ex::Bin("and" | "or", ..) => Got::new(Ty::Bool, self.condition(b, x, out)?.0),
+            Ex::Bin(op, l, r) => {
+                let mut a = self.value(b, l, out)?;
+                let n = out.len();
+                let c = self.value(b, r, out)?;
+                b.keep_order(&mut a, out, n, l.at.line);
+                let op = match *op {
+                    "+" => Op::Add,
+                    "-" => Op::Sub,
+                    "*" => Op::Mul,
+                    "/" => Op::Div,
+                    "==" => Op::Eq,
+                    "!=" => Op::Ne,
+                    "<" => Op::Lt,
+                    ">" => Op::Gt,
+                    "<=" => Op::Le,
+                    _ => Op::Ge,
+                };
+                self.arithmetic(op, a, c, x.at)?
+            }
+        })
+    }
+    fn arithmetic(&self, op: Op, a: Got, c: Got, at: At) -> Res<Got> {
+        use ir::Expr as I;
+        let (x, y) = (Box::new(a.x), Box::new(c.x));
+        let word = match op {
+            Op::Add => "add",
+            Op::Sub => "subtract",
+            Op::Mul => "multiply",
+            Op::Div => "divide",
+            _ => "compare",
+        };
+        let g = |ty, x| Ok(Got::new(ty, x));
+        if matches!(op, Op::Mul | Op::Div)
+            && [&a.ty, &c.ty].iter().any(|t| matches!(t, Ty::Num(m, s) | Ty::Vec(m, s) if m.abs().max(s.abs()) > 20))
+        {
+            return fail("the unit of this has got out of hand", at);
+        }
+        match (op, &a.ty, &c.ty) {
+            (Op::Mul, Ty::Num(m, s), Ty::Num(n, t)) => g(Ty::Num(m + n, s + t), I::Bin(op, x, y)),
+            (Op::Div, Ty::Num(m, s), Ty::Num(n, t)) => g(Ty::Num(m - n, s - t), I::Bin(op, x, y)),
+            (Op::Mul, Ty::Vec(m, s), Ty::Num(n, t)) => g(Ty::Vec(m + n, s + t), I::Scale(op, x, y)),
+            (Op::Div, Ty::Vec(m, s), Ty::Num(n, t)) => g(Ty::Vec(m - n, s - t), I::Scale(op, x, y)),
+            (Op::Mul, Ty::Num(m, s), Ty::Vec(n, t)) => g(Ty::Vec(m + n, s + t), I::Scale(op, y, x)),
+            (Op::Add | Op::Sub, Ty::Num(..), t) if *t == a.ty => g(a.ty, I::Bin(op, x, y)),
+            (Op::Add | Op::Sub, Ty::Vec(..), t) if *t == a.ty => g(a.ty, I::VecBin(op, x, y)),
+            (Op::Lt | Op::Gt | Op::Le | Op::Ge, Ty::Num(..), t) if *t == a.ty => g(Ty::Bool, I::Bin(op, x, y)),
+            (Op::Eq | Op::Ne, l, r) => {
+                let same = l == r
+                    || matches!((l, r), (Ty::Link(a) | Ty::Maybe(a), Ty::Link(b) | Ty::Maybe(b)) if a == b)
+                    || matches!((l, r), (Ty::Maybe(_), Ty::Nobody) | (Ty::Nobody, Ty::Maybe(_)));
+                if !same {
+                    return fail(format!("{} can never equal {}", l.show(), r.show()), at);
+                }
+                let same = I::Same(l.ir(), x, y);
+                g(Ty::Bool, if op == Op::Eq { same } else { I::Not(Box::new(same)) })
+            }
+            _ => fail(format!("cannot {word} {} and {}", a.ty.show(), c.ty.show()), at),
+        }
+    }
+    /// A condition, and who is certain to be there if it holds, or if it does not.
+    #[allow(clippy::type_complexity)]
+    fn condition(&mut self, b: &mut Body<'a>, x: &Expr, out: &mut Pre) -> Res<(ir::Expr, (Vec<String>, Vec<String>))> {
+        use ir::Expr as I;
+        match &x.kind {
+            Ex::Not(y) => {
+                let (c, (is, is_not)) = self.condition(b, y, out)?;
+                Ok((I::Not(Box::new(c)), (is_not, is)))
+            }
+            Ex::Bin(op @ ("and" | "or"), l, r) => {
+                let and = *op == "and";
+                let (mut a, (is, is_not)) = self.condition(b, l, out)?;
+                let before = b.here.clone();
+                b.here.extend(if and { is.clone() } else { is_not.clone() });
+                let mut inner = vec![];
+                let (c, (is2, is_not2)) = self.condition(b, r, &mut inner)?;
+                b.here = before;
+                let both = |a: Vec<String>, b: Vec<String>| [a, b].concat();
+                let facts = if and { (both(is, is2), vec![]) } else { (vec![], both(is_not, is_not2)) };
+                if !inner.is_empty() {
+                    // the right side calls something, and may only do so if the left side leaves it open
+                    let i = b.local("both", ir::Ty::Bool);
+                    let line = x.at.line;
+                    out.push(ir::Stmt { line, kind: ir::St::Let(i, a) });
+                    inner.push(ir::Stmt { line, kind: ir::St::Let(i, c) });
+                    let ask = if and { I::Local(i) } else { I::Not(Box::new(I::Local(i))) };
+                    out.push(ir::Stmt { line, kind: ir::St::If(ask, inner, vec![]) });
+                    a = I::Local(i);
+                    return Ok((a, facts));
+                }
+                Ok((if and { I::And(Box::new(a), Box::new(c)) } else { I::Or(Box::new(a), Box::new(c)) }, facts))
+            }
+            _ => {
+                let g = self.expr(b, x, out)?;
+                match g.ty {
+                    Ty::Bool => Ok((g.x, (vec![], vec![]))),
+                    Ty::Link(_) | Ty::Maybe(_) => {
+                        b.facts.alone = false;
+                        Ok((I::Exists(Box::new(g.x)), (g.path.into_iter().collect(), vec![])))
+                    }
+                    _ => {
+                        let g = self.value(b, x, out)?;
+                        fail(format!("a yes or no is needed here, but this is {}", g.ty.show()), x.at)
+                    }
+                }
+            }
+        }
+    }
+    fn text(&mut self, t: &Name) -> usize {
+        self.out.texts.iter().position(|x| x == t).unwrap_or_else(|| {
+            self.out.texts.push(t.clone());
+            self.out.texts.len() - 1
+        })
+    }
+    fn name(&mut self, b: &mut Body<'a>, n: &Name, at: At) -> Res<Got> {
+        use ir::Expr as I;
+        if let Some((_, ty, i)) = b.vars.iter().rev().find(|v| v.0 == *n) {
+            let mut g = Got::new(ty.clone(), I::Local(*i));
+            g.path = Some(n.to_string());
+            return Ok(g);
+        }
+        Ok(match &**n {
+            "true" | "false" => Got::new(Ty::Bool, I::Bool(&**n == "true")),
+            "none" => Got::new(Ty::Nobody, I::Nobody),
+            "dt" => Got::new(Ty::Num(0, 1), I::Dt),
+            "self" => {
+                let seat = b.seat.clone();
+                let mut g = Got::new(Ty::Part(seat.thing), I::Me);
+                g.place = Some(Place { who: Who::Me, at: vec![] });
+                g
+            }
+            _ => {
+                let key = (b.seat.kind, format!("{}{n}", b.seat.prefix));
+                if !self.fields.contains_key(&key) {
+                    let is_fun = self.things[&b.seat.thing].funs.iter().any(|f| f.name == *n);
+                    return fail(if is_fun { format!("{n} has to be called, as in {n}()") } else { format!("{n} is not defined") }, at);
+                }
+                let path = format!("self.{}{n}", b.seat.prefix);
+                self.field(b, Who::Me, &[key], path)
+            }
+        })
+    }
+    /// A field of one object, or of each kind of object that it can be.
+    fn field(&self, b: &mut Body, who: Who, keys: &[(usize, String)], path: String) -> Got {
+        use ir::Expr as I;
+        let k = self.fields[&keys[0]].clone();
+        let place = Place { who, at: keys.iter().map(|k| (k.0, self.fields[k].at)).collect() };
+        let vec = matches!(k.ty, Ty::Vec(..));
+        if !matches!(k.ty, Ty::Part(_)) {
+            b.touch(&place, vec, false)
+        }
+        let x = if vec { I::GetVec(place.clone()) } else { I::Get(place.clone()) };
+        Got { ty: k.ty, x, place: Some(place), path: Some(path), names: keys.to_vec(), tuning: k.tuning }
+    }
+    fn member(&mut self, b: &mut Body<'a>, on: &Expr, g: Got, f: &Name, at: At) -> Res<Got> {
+        use ir::Expr as I;
+        let path = g.path.clone().map(|p| format!("{p}.{f}")).unwrap_or_default();
+        match &g.ty {
+            Ty::Vec(m, s) => {
+                let Some(i) = ["x", "y", "z"].iter().position(|a| *a == &**f) else {
+                    return fail(format!("{} has no {f}", g.ty.show()), at);
+                };
+                let ty = Ty::Num(*m, *s);
+                if let Some(p) = &g.place {
+                    let place = Place { who: p.who.clone(), at: p.at.iter().map(|a| (a.0, a.1 + i)).collect() };
+                    return Ok(Got { ty, x: I::Get(place.clone()), place: Some(place), path: None, names: vec![], tuning: g.tuning });
+                }
+                Ok(Got::new(ty, I::Axis(Box::new(g.x), i)))
+            }
+            Ty::Lib("Button") if &**f == "pressed" => Ok(Got::new(Ty::Bool, g.x)),
+            Ty::Lib(_) | Ty::Part(_) => {
+                // a part of someone: the place knows whose it is, and the path which one
+                let (who, seats) = self.whose(b, on, &g, at)?;
+                let keys: Vec<_> = seats.iter().map(|s| (s.kind, format!("{}{f}", s.prefix))).collect();
+                if !keys.iter().all(|k| self.fields.contains_key(k)) || matches!(&**f, "push" | "moves") {
+                    return fail(format!("{} has no {f}", g.ty.show()), at);
+                }
+                Ok(self.field(b, who, &keys, path))
+            }
+            Ty::Link(n) | Ty::Maybe(n) => {
+                self.must_be_here(b, on, &g, at)?;
+                let keys: Vec<_> = self.seats(n).iter().map(|s| (s.kind, format!("{}{f}", s.prefix))).collect();
+                if &**f == "owner" && self.things[n].is_part {
+                    return fail("owner is not part of this first version", at);
+                }
+                if !keys.iter().all(|k| self.fields.contains_key(k)) {
+                    return fail(format!("a {n} has no {f}"), at);
+                }
+                b.facts.can_fail = true;
+                b.facts.alone = false;
+                let who = Who::Link(Box::new(g.x.clone()));
+                Ok(self.field(b, who, &keys, path))
+            }
+            t => fail(format!("{} has no {f}", t.show()), at),
+        }
+    }
+    /// For something that has fields of its own: whose they are, and the way to them.
+    fn whose(&self, b: &Body, on: &Expr, g: &Got, at: At) -> Res<(Who, Vec<Seat>)> {
+        if let Ex::Name(n) = &on.kind
+            && &**n == "self"
+        {
+            return Ok((Who::Me, vec![b.seat.clone()]));
+        }
+        let Some(place) = &g.place else { return fail("this has no fields", at) };
+        let thing: Name = g.ty.who().cloned().unwrap_or_else(|| "".into());
+        let seats = g.names.iter().map(|(k, n)| Seat { kind: *k, thing: thing.clone(), prefix: format!("{n}.") }).collect();
+        Ok((place.who.clone(), seats))
+    }
+    fn must_be_here(&self, b: &Body, on: &Expr, g: &Got, at: At) -> Res<()> {
+        let name = text(on);
+        if matches!(g.ty, Ty::Link(_)) && g.path.is_none() || g.path.as_ref().is_some_and(|p| b.here.contains(p)) {
+            return Ok(());
+        }
+        let is_local = b.vars.iter().any(|v| *v.0 == *name);
+        fail(
+            if is_local && matches!(g.ty, Ty::Link(_)) && b.fun.kind == FunKind::Task {
+                format!(
+                    "{name} may be gone by now, because time has passed. Write \"needs {name}\" to end with it, or check \"if {name}\""
+                )
+            } else {
+                format!("{name} may be missing. Check it first with \"if {name}\"")
+            },
+            at,
+        )
+    }
+    /// For `attack` or `other.attack`: whose it is, where it is written, and its name.
+    fn target(&mut self, b: &mut Body<'a>, f: &Expr, on_got: Option<Got>, out: &mut Pre) -> Res<(Who, Vec<Seat>, Name)> {
+        match &f.kind {
+            Ex::Name(n) => Ok((Who::Me, vec![b.seat.clone()], n.clone())),
+            Ex::Dot(on, n) => {
+                let mut g = if let Some(g) = on_got { g } else { self.expr(b, on, out)? };
+                match g.ty.clone() {
+                    Ty::Link(t) | Ty::Maybe(t) => {
+                        self.must_be_here(b, on, &g, f.at)?;
+                        // it is asked for once, whatever the arguments do
+                        if !matches!(g.x, ir::Expr::Local(_)) {
+                            let i = b.local("who", ir::Ty::Link);
+                            out.push(ir::Stmt { line: f.at.line, kind: ir::St::Let(i, g.x) });
+                            g.x = ir::Expr::Local(i)
+                        }
+                        b.facts.can_fail = true;
+                        b.facts.alone = false;
+                        Ok((Who::Link(Box::new(g.x)), self.seats(&t), n.clone()))
+                    }
+                    Ty::Part(_) => {
+                        let (who, seats) = self.whose(b, on, &g, f.at)?;
+                        Ok((who, seats, n.clone()))
+                    }
+                    t => fail(format!("{} has nothing called {n}", t.show()), f.at),
+                }
+            }
+            _ => fail("this cannot be called", f.at),
+        }
+    }
+    fn args(&mut self, b: &mut Body<'a>, name: &str, all: &[Expr], want: &[Ty], at: At, out: &mut Pre) -> Res<Vec<ir::Expr>> {
+        if all.len() != want.len() {
+            let s = if want.len() == 1 { "" } else { "s" };
+            return fail(format!("{name} takes {} value{s}, not {}", want.len(), all.len()), at);
+        }
+        let mut got: Vec<Got> = vec![];
+        for (x, w) in all.iter().zip(want) {
+            let n = out.len();
+            let g = self.value(b, x, out)?;
+            if let (Ty::Link(_), Ty::Maybe(_)) = (w, &g.ty) {
+                self.must_be_here(b, x, &g, x.at)?
+            }
+            self.fits(w, &g.ty, x.at, name)?;
+            if out.len() > n {
+                for (i, old) in got.iter_mut().enumerate() {
+                    b.keep_order(old, out, n, all[i].at.line)
+                }
+            }
+            got.push(g)
+        }
+        Ok(got.into_iter().map(|g| g.x).collect())
+    }
+    fn call(&mut self, b: &mut Body<'a>, x: &Expr, out: &mut Pre, wanted: bool) -> Res<Option<Got>> {
+        use ir::Expr as I;
+        let Ex::Call(f, args) = &x.kind else { unreachable!() };
+        let (line, at) = (x.at.line, x.at);
+        let act = |out: &mut Pre, a| out.push(ir::Stmt { line, kind: ir::St::Do(a) });
+        const PLAIN: Ty = Ty::Num(0, 0);
+        const TIME: Ty = Ty::Num(0, 1);
+        if let Ex::Name(n) = &f.kind
+            && BUILT.contains(&&**n)
+        {
+            let one = |c: &mut Self, b: &mut Body<'a>, out: &mut Pre| -> Res<Vec<Got>> {
+                let mut got: Vec<Got> = vec![];
+                for x in args {
+                    let n = out.len();
+                    let g = c.value(b, x, out)?;
+                    got.iter_mut().for_each(|o| b.keep_order(o, out, n, line));
+                    got.push(g)
+                }
+                Ok(got)
+            };
+            let got = one(self, b, out)?;
+            let same = |i: usize, j: usize| got[i].ty == got[j].ty;
+            let bx = |i: usize| Box::new(got[i].x.clone());
+            let num = |t: &Ty| matches!(t, Ty::Num(..));
+            let all: Vec<I> = got.iter().map(|g| g.x.clone()).collect();
+            return Ok(Some(match (&**n, got.len()) {
+                ("min", 2) if num(&got[0].ty) && same(0, 1) => Got::new(got[0].ty.clone(), I::Min(bx(0), bx(1))),
+                ("max", 2) if num(&got[0].ty) && same(0, 1) => Got::new(got[0].ty.clone(), I::Max(bx(0), bx(1))),
+                ("lerp", 3) if same(0, 1) && got[2].ty == PLAIN && num(&got[0].ty) => {
+                    Got::new(got[0].ty.clone(), I::Lerp(Box::new(all.try_into().expect("three"))))
+                }
+                ("lerp", 3) if same(0, 1) && got[2].ty == PLAIN && matches!(got[0].ty, Ty::Vec(..)) => {
+                    Got::new(got[0].ty.clone(), I::LerpVec(Box::new(all.try_into().expect("three"))))
+                }
+                ("vec", 3) if same(0, 1) && same(1, 2) && num(&got[0].ty) => {
+                    let Ty::Num(m, s) = got[0].ty else { unreachable!() };
+                    Got::new(Ty::Vec(m, s), I::Vec(Box::new(all.try_into().expect("three"))))
+                }
+                ("say", 1) if got[0].ty == Ty::Text => {
+                    b.facts.alone = false;
+                    act(out, Act::Say(all[0].clone()));
+                    return Ok(None);
+                }
+                _ => {
+                    let how = match &**n {
+                        "min" | "max" => "two numbers of the same kind",
+                        "lerp" => "two values of the same kind and a plain number",
+                        "vec" => "three numbers of the same kind",
+                        "say" => "a text",
+                        _ => return fail(format!("{n} cannot be called"), at),
+                    };
+                    return fail(format!("{n} takes {how}"), at);
+                }
+            }));
+        }
+        let mut on_got = None;
+        if let Ex::Dot(on, n) = &f.kind {
+            // what the library can do
+            let g = self.expr(b, on, out)?;
+            if let Ty::Vec(..) = g.ty {
+                self.args(b, n, args, &[], at, out)?;
+                return Ok(Some(match &**n {
+                    "is_zero" => Got::new(Ty::Bool, I::IsZero(Box::new(g.x))),
+                    "normalized" => Got::new(Ty::Vec(0, 0), I::Normalized(Box::new(g.x))),
+                    _ => return fail(format!("{} has no function called {n}", g.ty.show()), at),
+                }));
+            }
+            if let Ty::Lib(l) = g.ty {
+                let place = g.place.expect("place");
+                let want: &[Ty] = match (l, &**n) {
+                    ("Stopwatch", "restart" | "clear") | ("Countdown", "finished") | ("Flag", "hold" | "is_on") => &[],
+                    ("Boost", "amount") => &[],
+                    ("Stopwatch", "within") | ("Countdown", "start") => &[TIME],
+                    ("Boost", "add") => &[Ty::Text, PLAIN, TIME],
+                    ("Boost", "hold") => &[Ty::Text, PLAIN],
+                    ("Body", "run") => &[Ty::Vec(1, -1)],
+                    ("Body", "slide") => return fail("slide takes time. Write \"wait\" in front of it", at),
+                    _ => return fail(format!("a {l} has no function called {n}"), at),
+                };
+                let args = self.args(b, n, args, want, at, out)?;
+                if &**n == "hold" && b.fun.kind != FunKind::Task {
+                    return fail("hold lasts until the task ends, so it only works in a task", at);
+                }
+                let mut a = args.into_iter();
+                let mut arg = || a.next().expect("argument");
+                let read = |x| Ok(Some(Got::new(if &**n == "amount" { PLAIN } else { Ty::Bool }, x)));
+                b.touch(&place, false, !matches!(&**n, "within" | "finished" | "is_on" | "amount"));
+                if matches!(l, "Boost" | "Flag") {
+                    b.facts.alone = false
+                }
+                let name = |x: I| match x {
+                    I::Text(t) => Ok(t),
+                    _ => fail("the name of an effect has to be written here", at),
+                };
+                let a = match &**n {
+                    "within" => return read(I::Within(place, Box::new(arg()))),
+                    "finished" => return read(I::Finished(place)),
+                    "is_on" => return read(I::IsOn(place)),
+                    "amount" => return read(I::Amount(place)),
+                    "restart" => Act::Restart(place),
+                    "clear" => Act::Clear(place),
+                    "start" => {
+                        let d = arg();
+                        b.may_fail(&d);
+                        Act::Countdown(place, d)
+                    }
+                    "add" => {
+                        let (t, by, d) = (name(arg())?, arg(), arg());
+                        b.may_fail(&d);
+                        Act::AddBoost(place, t, by, d)
+                    }
+                    "hold" if l == "Boost" => Act::HoldBoost(place, name(arg())?, arg()),
+                    "hold" => Act::Hold(place),
+                    _ => {
+                        for i in 0..3 {
+                            b.touch(&Place { who: place.who.clone(), at: place.at.iter().map(|p| (p.0, p.1 + i)).collect() }, false, true)
+                        }
+                        self.moves(b, &place, out, line);
+                        Act::Run(place, arg())
+                    }
+                };
+                if wanted {
+                    return fail(format!("{n} gives nothing back"), at);
+                }
+                act(out, a);
+                return Ok(None);
+            }
+            on_got = Some(g)
+        }
+        let (who, seats, n) = self.target(b, f, on_got, out)?;
+        let (mut funs, mut params, mut gives) = (vec![], vec![], None);
+        for (i, seat) in seats.iter().enumerate() {
+            let Some(g) = self.things[&seat.thing].funs.iter().find(|g| g.name == n) else {
+                return fail(format!("there is no function called {n}"), f.at);
+            };
+            match g.kind {
+                FunKind::Task => {
+                    return fail(format!("{n} takes time. Write \"start {n}(...)\" to begin it and go on"), f.at);
+                }
+                FunKind::On => return fail(format!("{n} is an event, so it cannot be called"), f.at),
+                FunKind::Function => {}
+            }
+            if i == 0 {
+                params = g.params.iter().map(|p| self.ty(&p.1)).collect::<Res<_>>()?
+            }
+            if self.busy.iter().any(|x| x.0 == *seat && x.1 == n) {
+                if wanted && self.done[&(seat.clone(), n.clone())].1.is_none() {
+                    return fail(format!("{n} calls itself before a line has said what it gives back. Put the return that ends it first"), at);
+                }
+                for (s, m) in self.busy.clone().iter().rev() {
+                    let id = self.done[&(s.clone(), m.clone())].0;
+                    self.out.funs[id].facts.calls_itself = true;
+                    if s == seat && *m == n {
+                        break;
+                    }
+                }
+            }
+            let (id, ty) = self.function(seat, g, f.at)?;
+            funs.push((Some(seat.kind), id));
+            gives = ty
+        }
+        let args = self.args(b, &n, args, &params, at, out)?;
+        // whatever it changes, a link in one of our own fields may lead to someone else now
+        b.here.retain(|h| !h.contains('.'));
+        let into = gives.as_ref().filter(|_| wanted).map(|t| b.local("got", t.ir()));
+        out.push(ir::Stmt { line, kind: ir::St::Call(into, ir::Call { who, funs, args }) });
+        Ok(into.map(|i| Got::new(gives.expect("type"), I::Local(i))))
+    }
+}
+impl<'a> Body<'a> {
+    fn local(&mut self, name: &str, ty: ir::Ty) -> usize {
+        self.locals.push((name.into(), ty));
+        self.locals.len() - 1
+    }
+    fn declare(&mut self, c: &Checker, n: &Name, ty: Ty, at: At) -> Res<usize> {
+        let thing = c.things[&self.seat.thing];
+        let taken = FIXED.contains(&&**n)
+            || self.vars.iter().any(|v| v.0 == *n)
+            || thing.tuning.iter().chain(&thing.fields).any(|f| f.name == *n)
+            || thing.funs.iter().any(|f| f.name == *n);
+        if taken {
+            return fail(format!("{n} already means something here"), at);
+        }
+        if ty == Ty::Nobody {
+            return fail("none is not enough to know what this is", at);
+        }
+        let i = self.local(n, ty.ir());
+        self.vars.push((n.clone(), ty, i));
+        Ok(i)
+    }
+    fn touch(&mut self, p: &Place, vec: bool, change: bool) {
+        for (k, c) in &p.at {
+            for i in 0..if vec { 3 } else { 1 } {
+                self.facts.uses.insert((*k, c + i));
+                if change {
+                    self.facts.changes.insert((*k, c + i));
+                }
+            }
+        }
+        if matches!(p.who, Who::Link(_)) {
+            self.facts.alone = false;
+            self.facts.can_fail = true
+        }
+    }
+    /// A duration can be too long, unless it is written right here.
+    fn may_fail(&mut self, d: &ir::Expr) {
+        if !matches!(d, ir::Expr::Num(v) if *v < 1e6) {
+            self.facts.can_fail = true
+        }
+    }
+    /// Something that was worked out first keeps the value that it had, even if what comes later changes it.
+    fn keep_order(&mut self, g: &mut Got, out: &mut Pre, from: usize, line: u32) {
+        if out.len() > from && !g.x.is_fixed() {
+            let i = self.local("first", g.ty.ir());
+            let x = std::mem::replace(&mut g.x, ir::Expr::Local(i));
+            out.insert(from, ir::Stmt { line, kind: ir::St::Let(i, x) })
+        }
+    }
+}
+fn unit(u: &str) -> (i8, i8, f64) {
+    match u {
+        "s" => (0, 1, 1.0),
+        "ms" => (0, 1, 0.001),
+        "m" => (1, 0, 1.0),
+        "m/s" => (1, -1, 1.0),
+        "m/s^2" => (1, -2, 1.0),
+        _ => (0, 0, 1.0),
+    }
+}
+fn text(x: &Expr) -> String {
+    match &x.kind {
+        Ex::Name(n) => n.to_string(),
+        Ex::Dot(on, n) => format!("{}.{n}", text(on)),
+        Ex::Call(f, _) => text(f),
+        _ => "this".into(),
+    }
+}
+/// A value that is known while compiling. Tuning values further up may be used.
+fn constant(x: &Expr, tuning: &[(Name, Ty, ir::Expr)]) -> Res<(Ty, ir::Expr)> {
+    use ir::Expr as I;
+    let num = |x: &Expr| match constant(x, tuning)? {
+        (Ty::Num(m, s), I::Num(v)) => Ok((m, s, v)),
+        (t, _) => fail(format!("a number is needed here, but this is {}", t.show()), x.at),
+    };
+    let r = match &x.kind {
+        Ex::Num(v, u) => {
+            let (m, s, by) = unit(u);
+            (Ty::Num(m, s), I::Num((v * by) as f32))
+        }
+        Ex::Name(n) if matches!(&**n, "true" | "false") => (Ty::Bool, I::Bool(&**n == "true")),
+        Ex::Name(n) => match tuning.iter().find(|t| t.0 == *n) {
+            Some(t) => (t.1.clone(), t.2.clone()),
+            None => return fail(format!("{n} is not known here. A first value can only use tuning from above"), x.at),
+        },
+        Ex::Neg(y) => {
+            let (m, s, v) = num(y)?;
+            (Ty::Num(m, s), I::Num(-v))
+        }
+        Ex::Bin(op @ ("+" | "-" | "*" | "/"), a, b) => {
+            let ((m, s, a), (n, t, c)) = (num(a)?, num(b)?);
+            if [m, s, n, t].iter().any(|p| p.abs() > 20) {
+                return fail("the unit of this has got out of hand", x.at);
+            }
+            match *op {
+                "*" => (Ty::Num(m + n, s + t), I::Num(a * c)),
+                "/" => (Ty::Num(m - n, s - t), I::Num(a / c)),
+                _ if (m, s) != (n, t) => {
+                    return fail(format!("cannot add {} and {}", Ty::Num(m, s).show(), Ty::Num(n, t).show()), x.at);
+                }
+                "+" => (Ty::Num(m, s), I::Num(a + c)),
+                _ => (Ty::Num(m, s), I::Num(a - c)),
+            }
+        }
+        _ => return fail("a first value has to be known before the game runs", x.at),
+    };
+    if let I::Num(v) = r.1
+        && !v.is_finite()
+    {
+        return fail("this is not a number", x.at);
+    }
+    Ok(r)
+}

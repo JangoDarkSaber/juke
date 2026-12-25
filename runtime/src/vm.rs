@@ -10,6 +10,8 @@ use std::{
 };
 
 #[cfg(test)]
+mod native;
+#[cfg(test)]
 mod tests;
 
 #[derive(Clone, Copy, PartialEq, Debug)]

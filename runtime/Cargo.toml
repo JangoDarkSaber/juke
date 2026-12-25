@@ -6,3 +6,7 @@ description = "The Volley play runtime. Its only public interface is the C one i
 
 [lib]
 crate-type = ["cdylib", "staticlib", "rlib"]
+
+# Only for the comparison in src/vm/native.rs. The runtime itself uses nothing.
+[dev-dependencies]
+volley_native = { path = "../native" }

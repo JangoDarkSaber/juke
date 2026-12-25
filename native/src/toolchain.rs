@@ -1,0 +1,129 @@
+//! Finds a C compiler, runs it, and loads what comes out. The C is an intermediate step: nobody has to read it.
+use crate::c;
+use std::ffi::{CString, c_char, c_void};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::OnceLock;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+/// Quick to compile for editing while the game runs, or quick to run for playing.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Speed {
+    Edit,
+    Play,
+}
+/// How every C file is compiled. The compiler may not reorder or merge calculations with numbers: that could change
+/// the last bit of a result, and with it the game.
+const ALWAYS: [&str; 7] =
+    ["-std=gnu11", "-ffp-contract=off", "-fno-fast-math", "-g", "-Wall", "-Wno-unused-function", "-Wno-unknown-warning-option"];
+
+pub struct Library(*mut c_void);
+#[cfg(unix)]
+mod sys {
+    use super::*;
+    unsafe extern "C" {
+        pub fn dlopen(file: *const c_char, how: i32) -> *mut c_void;
+        pub fn dlsym(from: *mut c_void, name: *const c_char) -> *mut c_void;
+        pub fn dlclose(it: *mut c_void) -> i32;
+        pub fn dlerror() -> *const c_char;
+    }
+}
+#[cfg(windows)]
+mod sys {
+    use super::*;
+    unsafe extern "system" {
+        pub fn LoadLibraryA(file: *const c_char) -> *mut c_void;
+        pub fn GetProcAddress(from: *mut c_void, name: *const c_char) -> *mut c_void;
+        pub fn FreeLibrary(it: *mut c_void) -> i32;
+    }
+}
+impl Library {
+    pub fn open(p: &Path) -> Result<Library, String> {
+        let file = CString::new(p.to_string_lossy().as_bytes()).map_err(|e| e.to_string())?;
+        // SAFETY: the name ends in a zero byte. What is loaded is what we have just compiled.
+        #[cfg(unix)]
+        let at = unsafe { sys::dlopen(file.as_ptr(), 2) };
+        #[cfg(windows)]
+        let at = unsafe { sys::LoadLibraryA(file.as_ptr()) };
+        if at.is_null() {
+            #[cfg(unix)]
+            // SAFETY: after a failed dlopen there is a message.
+            let why = unsafe { std::ffi::CStr::from_ptr(sys::dlerror()) }.to_string_lossy().into_owned();
+            #[cfg(windows)]
+            let why = std::io::Error::last_os_error().to_string();
+            return Err(format!("cannot load {}: {why}", p.display()));
+        }
+        Ok(Library(at))
+    }
+    pub fn find(&self, name: &str) -> *mut c_void {
+        let name = CString::new(name).expect("name");
+        // SAFETY: the library is open for as long as this value exists.
+        #[cfg(unix)]
+        let at = unsafe { sys::dlsym(self.0, name.as_ptr()) };
+        #[cfg(windows)]
+        let at = unsafe { sys::GetProcAddress(self.0, name.as_ptr()) };
+        assert!(!at.is_null(), "{name:?} is missing");
+        at
+    }
+}
+impl Drop for Library {
+    fn drop(&mut self) {
+        // SAFETY: opened once, closed once. Whoever uses its code keeps the library.
+        #[cfg(unix)]
+        unsafe {
+            sys::dlclose(self.0)
+        };
+        #[cfg(windows)]
+        unsafe {
+            sys::FreeLibrary(self.0)
+        };
+    }
+}
+
+/// The C compiler: what VOLLEY_CC says, or clang, or else whatever is called cc or gcc.
+pub fn compiler() -> Result<&'static str, String> {
+    static FOUND: OnceLock<Option<String>> = OnceLock::new();
+    let works = |c: &String| Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success());
+    let find = || std::env::var("VOLLEY_CC").ok().into_iter().chain(["clang", "cc", "gcc"].map(String::from)).find(works);
+    FOUND.get_or_init(find).as_deref().ok_or_else(|| {
+        "no C compiler was found. Install clang, or say where one is in the variable VOLLEY_CC".into()
+    })
+}
+
+/// A folder of our own that goes away with the last thing that is loaded from it.
+pub struct Folder(pub PathBuf);
+impl Folder {
+    pub fn new() -> Result<Folder, String> {
+        static NEXT: AtomicU32 = AtomicU32::new(0);
+        let name = format!("volley-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let p = std::env::temp_dir().join(name);
+        std::fs::create_dir(&p).map_err(|e| format!("cannot make {}: {e}", p.display()))?;
+        Ok(Folder(p))
+    }
+}
+impl Drop for Folder {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+/// Compiles one C file into a library that can be loaded.
+pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathBuf, String> {
+    let (from, to) = (folder.join(format!("{name}.c")), folder.join(format!("{name}{}", std::env::consts::DLL_SUFFIX)));
+    let write = |p: &Path, s: &str| std::fs::write(p, s).map_err(|e| format!("cannot write {}: {e}", p.display()));
+    write(&folder.join("volley_rt.h"), c::HEADER)?;
+    write(&from, c)?;
+    let mut run = Command::new(compiler()?);
+    run.args(ALWAYS).arg(if speed == Speed::Play { "-O2" } else { "-O1" }).arg("-shared");
+    if cfg!(unix) {
+        run.args(["-fPIC", "-fvisibility=hidden"]);
+    }
+    run.arg("-I").arg(folder).arg(&from).arg("-o").arg(&to);
+    if cfg!(target_os = "linux") {
+        run.arg("-lm");
+    }
+    let out = run.output().map_err(|e| format!("cannot run {}: {e}", compiler().unwrap_or("clang")))?;
+    if !out.status.success() {
+        return Err(format!("the C compiler refused what Volley made. That is a mistake in Volley:\n{}", String::from_utf8_lossy(&out.stderr)));
+    }
+    Ok(to)
+}
