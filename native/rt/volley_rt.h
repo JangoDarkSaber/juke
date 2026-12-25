@@ -5,7 +5,6 @@
 #ifndef VOLLEY_RT_H
 #define VOLLEY_RT_H
 #include <math.h>
-#include <setjmp.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -139,8 +138,11 @@ static inline void v_keep(VWorld *w, void *at, size_t size) {
     memcpy(p + need - 8, &n, 8);
     w->log_used += need;
 }
-#define V_SET(place, value) do { __typeof__(place) *p_ = &(place), v_ = (value); v_keep(w, p_, sizeof *p_); *p_ = v_; } while (0)
-#define V_PUT(place, value) ((place) = (value))
+/* Changes a value in a step that can fail. */
+static inline void v_set_num(VWorld *w, float *at, float v) { v_keep(w, at, sizeof v); *at = v; }
+static inline void v_set_bool(VWorld *w, _Bool *at, _Bool v) { v_keep(w, at, sizeof v); *at = v; }
+static inline void v_set_link(VWorld *w, VLink *at, VLink v) { v_keep(w, at, sizeof v); *at = v; }
+static inline void v_set_tick(VWorld *w, int64_t *at, int64_t v) { v_keep(w, at, sizeof v); *at = v; }
 /* Whether the task that is running has just ended itself. */
 static inline int v_over(const VWorld *w) {
     return w->running && (w->tasks[w->running & 0xffffff].id != w->running || w->tasks[w->running & 0xffffff].phase != 1);

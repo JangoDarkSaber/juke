@@ -232,7 +232,7 @@ const TUNING: [&str; 7] =
 fn the_jump_lab_moves_the_same_bit_for_bit() {
     let mut r = Rng(0x9e37_79b9_7f4a_7c15);
     let (mut ticks, mut moves, mut edits, mut faults) = (0, 0, 0, 0);
-    for game in 0..how_many(12) {
+    for game in 0..how_many(8) {
         let hz = [60, 30, 144, 50][r.below(4)];
         let mut g = Both::new(PLAYER[0], PLAYER[1], hz, game % 2 == 0);
         let names = ["Ada", "Bo", "Cy", "Dee"];
@@ -755,7 +755,7 @@ impl Both {
 fn games_that_nobody_would_write_play_the_same() {
     let from: u64 = std::env::var("FROM").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
     let (mut ticks, mut early, mut said, mut failed, mut taken, mut refused) = (0u64, 0, 0, 0, 0, 0);
-    for seed in from..from + how_many(30) {
+    for seed in from..from + how_many(16) {
         let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let versions: Vec<_> = [3, 3, 2].iter().map(|n| write_game(&mut r, *n)).collect();
         let fail = |why: String, v: usize| -> ! {

@@ -84,8 +84,8 @@ fn luau(what: &str, src: &str, values: &[f32], ticks: usize, want: impl Fn(usize
         assert!(count == 600 && off <= 20, "{what}: {off} of {count} values are different")
     }
 }
-fn native_world(src: &str, undo: bool) -> native::World {
-    let how = native::Options { hz: HZ, max_tasks: 1_000_000, speed: Speed::Play, undo, ..Default::default() };
+fn native_world(src: &str, undo: bool, speed: Speed) -> native::World {
+    let how = native::Options { hz: HZ, max_tasks: 1_000_000, speed, undo, ..Default::default() };
     native::World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
 }
 fn old_world(src: &str) -> World {
@@ -117,7 +117,7 @@ fn sparks(n: usize, ticks: usize) {
     const FIELDS: [&str; 6] = ["place.x", "place.y", "place.z", "velocity.x", "velocity.y", "velocity.z"];
     let (mut old, mut new) = (
         old_world(include_str!("../../../native/bench/sparks.vol")),
-        native_world(include_str!("../../../native/bench/sparks.volley"), true),
+        native_world(include_str!("../../../native/bench/sparks.volley"), true, Speed::Play),
     );
     let (_folder, c) = by_hand("sparks", include_str!("../../../native/bench/sparks.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, f32) -> *mut c_void);
@@ -178,7 +178,8 @@ fn guards(n: usize, ticks: usize) {
         old_world(include_str!("../../../native/bench/guards.vol")),
         include_str!("../../../native/bench/guards.volley"),
     );
-    let mut new = [true, false].map(|undo| native_world(src, undo));
+    let mut new = [(true, Speed::Play), (false, Speed::Play), (true, Speed::Edit)]
+        .map(|(undo, speed)| native_world(src, undo, speed));
     let (_folder, c) = by_hand("guards", include_str!("../../../native/bench/guards.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, f32) -> *mut c_void);
     let set = c_fn!(c, "set", extern "C" fn(*mut c_void, i32, i32, f32));
@@ -203,7 +204,7 @@ fn guards(n: usize, ticks: usize) {
         set(hand, i as i32, target as i32, delay);
         values.extend([target as f32, delay])
     }
-    let [undo, plain] = &mut new;
+    let [undo, plain, edit] = &mut new;
     race(
         "Guards and mages, everyday gameplay",
         2 * n,
@@ -212,6 +213,7 @@ fn guards(n: usize, ticks: usize) {
             lane("reference runtime", |_| assert!(old.tick(std::iter::empty()))),
             lane("native", |_| assert!(undo.tick(&[]))),
             lane("native, if errors undid nothing", |_| assert!(plain.tick(&[]))),
+            lane("native, compiled for editing", |_| assert!(edit.tick(&[]))),
             lane("C by hand", |_| tick(hand)),
         ],
     );
@@ -229,11 +231,9 @@ fn guards(n: usize, ticks: usize) {
         {
             let want = old_num(&old, *h, f);
             let hand = get(hand, i as i32, what as i32);
-            assert_eq!(
-                [num(new[0].get(h2[0], f2)), num(new[1].get(h2[1], f2)), hand.to_bits()],
-                [want; 3],
-                "{f} of {i}"
-            );
+            for (w, h) in new.iter().zip(h2) {
+                assert_eq!([num(w.get(*h, f2)), hand.to_bits()], [want; 2], "{f} of {i}")
+            }
             if what == 2 {
                 hits += hand
             }
@@ -249,7 +249,7 @@ fn guards(n: usize, ticks: usize) {
 fn players(n: usize, ticks: usize) {
     let (mut old, mut new) = (
         old_world(include_str!("../../../game/player.vol")),
-        native_world(include_str!("../../../game/player.volley"), true),
+        native_world(include_str!("../../../game/player.volley"), true, Speed::Play),
     );
     let (_folder, c) = by_hand("player", include_str!("../../../native/bench/player.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, i32) -> *mut c_void);
@@ -302,6 +302,38 @@ fn players(n: usize, ticks: usize) {
     println!("  every move is the same in all of them");
 }
 
+/// From a changed text to the new code running.
+fn edits() {
+    let small = include_str!("../../../game/player.volley").to_string();
+    let guards = include_str!("../../../native/bench/guards.volley");
+    let many: Vec<_> = (0..40)
+        .map(|i| ["Health", "Mage", "Guard"].iter().fold(guards.to_string(), |s, n| s.replace(n, &format!("{n}{i}"))))
+        .collect();
+    let large = many.join("\n");
+    println!("\nA live edit, milliseconds from the text to the new code");
+    for (name, src) in [("the jump lab", &small), ("40 times the guards", &large)] {
+        for speed in [Speed::Edit, Speed::Play] {
+            let how = native::Options { speed, ..Default::default() };
+            let mut w = native::World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+            let mut ms: Vec<f64> = (0..15)
+                .map(|_| {
+                    let from = Instant::now();
+                    w.reload(src).unwrap_or_else(|e| panic!("{}", e.message));
+                    from.elapsed().as_secs_f64() * 1e3
+                })
+                .collect();
+            ms.sort_by(f64::total_cmp);
+            println!(
+                "  {name}, {} lines, to {speed:?}: {:.0} ({:.0} to {:.0})",
+                src.lines().count(),
+                ms[7],
+                ms[0],
+                ms[14]
+            );
+        }
+    }
+}
+
 #[test]
 #[ignore = "takes a minute, and only means something with --release"]
 fn speed() {
@@ -315,4 +347,5 @@ fn speed() {
     guards(1_000, 300);
     guards(10_000, 60);
     players(1_000, 300);
+    edits();
 }

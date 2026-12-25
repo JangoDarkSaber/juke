@@ -141,7 +141,7 @@ impl C<'_> {
         &self.p.funs[self.f]
     }
     fn name(&self, i: usize) -> String {
-        format!("f{i}_{}", self.p.funs[i].name.replace('.', "_"))
+        format!("{}_{i}", self.p.funs[i].name.replace('.', "_"))
     }
     fn head(&self, i: usize, inner: &str) -> String {
         let f = &self.p.funs[i];
@@ -292,12 +292,22 @@ impl C<'_> {
         };
         self.put(&format!("if (v_over(w)) return {give};"))
     }
-    fn set(&self) -> &'static str {
-        if self.fun().facts.undo { "V_SET" } else { "V_PUT" }
+    /// Changes a value, and writes down what it was if this can be part of a step that fails.
+    fn set(&self, store: Store, to: &str, v: &str) -> String {
+        if !self.fun().facts.undo {
+            return format!("{to} = {v};");
+        }
+        let kind = match store {
+            Store::Num => "num",
+            Store::Bool => "bool",
+            Store::Link => "link",
+            Store::Tick => "tick",
+            Store::List => unreachable!("the runtime changes lists"),
+        };
+        format!("v_set_{kind}(w, &{to}, {v});")
     }
     fn stmt(&mut self, s: &Stmt) {
         let line = s.line;
-        let set = self.set();
         match &s.kind {
             St::Let(i, x) => {
                 let x = self.expr(x, line);
@@ -306,18 +316,15 @@ impl C<'_> {
             St::Set(p, x) => {
                 let x = self.expr(x, line);
                 let to = self.place(p, 0, line);
-                self.line(line, &format!("{set}({to}, {x});"))
+                let store = self.p.kinds[p.at[0].0].columns[p.at[0].1].store;
+                self.line(line, &self.set(store, &to, &x))
             }
             St::SetVec(p, x) => {
                 let x = self.expr(x, line);
                 let all: Vec<_> = (0..3).map(|i| self.place(p, i, line)).collect();
-                self.line(
-                    line,
-                    &format!(
-                        "{{ VVec n_ = {x}; {set}({}, n_.x); {set}({}, n_.y); {set}({}, n_.z); }}",
-                        all[0], all[1], all[2]
-                    ),
-                )
+                let sets: String =
+                    (0..3).map(|i| self.set(Store::Num, &all[i], ["n_.x", "n_.y", "n_.z"][i]) + " ").collect();
+                self.line(line, &format!("{{ VVec n_ = {x}; {sets}}}"))
             }
             St::If(c, yes, no) => {
                 let c = self.expr(c, line);
@@ -380,12 +387,13 @@ impl C<'_> {
                 let column = |role| self.p.kinds[kind].columns.iter().position(|c| c.role == role).expect("body");
                 debug_assert_eq!(*body, column(Role::Velocity));
                 let (push, moves) = (column(Role::Push), column(Role::Moves));
+                let move_it = self.set(Store::Bool, &format!("V_AT(_Bool, {kind}, {moves})[row_]"), "1");
                 let steps: String = ["x", "y", "z"]
                     .iter()
                     .enumerate()
                     .map(|(i, a)| {
                         let to = format!("V_AT(float, {kind}, {})[row_]", push + i);
-                        format!("{set}({to}, {to} + ({by}.{a} * new_ - {by}.{a} * old_));\n")
+                        self.set(Store::Num, &to, &format!("{to} + ({by}.{a} * new_ - {by}.{a} * old_)")) + "\n"
                     })
                     .collect();
                 self.line(
@@ -397,7 +405,7 @@ impl C<'_> {
                          t->stepped = w->tick; {k}++;\n\
                          {{ float to_ = {k} == {count} ? 1.0f : (float)((double){k} * (double)w->dt) / {long};\n\
                          float new_ = v_eased(to_), old_ = v_eased({was});\n\
-                         {set}(V_AT(_Bool, {kind}, {moves})[row_], 1);\n{steps}{was} = to_; }}\n}}"
+                         {move_it}\n{steps}{was} = to_; }}\n}}"
                     ),
                 )
             }
@@ -409,13 +417,19 @@ impl C<'_> {
         }
     }
     fn act(&mut self, a: &Act, line: u32) {
-        let set = self.set();
         let s = match a {
-            Act::Restart(p) => format!("{set}({}, w->tick);", self.place(p, 0, line)),
-            Act::Clear(p) => format!("{set}({}, -1);", self.place(p, 0, line)),
+            Act::Restart(p) => {
+                let p = self.place(p, 0, line);
+                self.set(Store::Tick, &p, "w->tick")
+            }
+            Act::Clear(p) => {
+                let p = self.place(p, 0, line);
+                self.set(Store::Tick, &p, "-1")
+            }
             Act::Countdown(p, d) => {
                 let d = self.expr(d, line);
-                format!("{set}({}, w->tick + v_ticks(w, {d}, {line}));", self.place(p, 0, line))
+                let p = self.place(p, 0, line);
+                self.set(Store::Tick, &p, &format!("w->tick + v_ticks(w, {d}, {line})"))
             }
             Act::AddBoost(p, name, by, d) => {
                 let (by, d) = (self.expr(by, line), self.expr(d, line));
@@ -438,10 +452,11 @@ impl C<'_> {
             }
             Act::Run(p, v) => {
                 let v = self.expr(v, line);
+                let (x, z) = (self.place(p, 0, line), self.place(p, 2, line));
                 format!(
-                    "{{ VVec n_ = {v}; {set}({}, n_.x); {set}({}, n_.z); }}",
-                    self.place(p, 0, line),
-                    self.place(p, 2, line)
+                    "{{ VVec n_ = {v}; {} {} }}",
+                    self.set(Store::Num, &x, "n_.x"),
+                    self.set(Store::Num, &z, "n_.z")
                 )
             }
             Act::Say(t) => format!("w->rt->say(w, {});", self.expr(t, line)),

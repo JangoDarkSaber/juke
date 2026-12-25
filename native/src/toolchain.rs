@@ -6,7 +6,8 @@ use std::process::Command;
 use std::sync::OnceLock;
 use std::sync::atomic::{AtomicU32, Ordering};
 
-/// Quick to compile for editing while the game runs, or quick to run for playing.
+/// Quick to compile and easy to look at in a debugger while the game is being made, or quick to run for playing.
+/// Both give the same results, to the last bit.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Speed {
     Edit,
@@ -122,7 +123,7 @@ pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathB
     write(&folder.join("volley_rt.h"), c::HEADER)?;
     write(&from, c)?;
     let mut run = Command::new(compiler()?);
-    run.args(ALWAYS).arg(if speed == Speed::Play { "-O2" } else { "-O1" }).arg("-shared");
+    run.args(ALWAYS).arg(if speed == Speed::Play { "-O2" } else { "-O0" }).arg("-shared");
     if cfg!(unix) {
         run.args(["-fPIC", "-fvisibility=hidden"]);
     }

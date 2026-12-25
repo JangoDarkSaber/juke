@@ -3,8 +3,14 @@
  * runtime/ is the reference for all of it. The one intended difference is what an error leaves behind: here a step
  * that fails has changed nothing. */
 #include "volley_rt.h"
+#include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+#ifdef __APPLE__ /* without a call into the system for every task */
+#define setjmp _setjmp
+#define longjmp _longjmp
+#endif
 
 enum { LAST_MESSAGES = 200, SLOT_BITS = 24, SLOTS = (1 << SLOT_BITS) - 1 };
 
