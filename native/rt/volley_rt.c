@@ -33,7 +33,9 @@ typedef struct Fault { char text[256]; int64_t tick; } Fault;
 typedef struct World {
     VWorld v;
     Kind *kinds;
-    int place_room;
+    int place_room, first_free; /* no place before this one is free */
+    Col **gone; /* columns that no code uses any more, but older code still points to */
+    int gone_count;
     Version *versions; /* the newest first */
     int max_tasks, alive;
     int32_t *free_slots;
@@ -136,7 +138,8 @@ static void keep_more(VWorld *v) {
 }
 #define KEEP(w, place) v_keep(&(w)->v, &(place), sizeof(place))
 static void later(World *w, void *if_kept, void *if_undone) {
-    if (!w->v.careful) { free(if_kept); return; }
+    /* a task that ends itself still looks at its locals until its turn is over */
+    if (!w->v.careful && !w->v.running) { free(if_kept); return; }
     if (w->later_count == w->later_room) {
         w->later_room = w->later_room ? w->later_room * 2 : 64;
         w->later = more(w->later, (size_t)w->later_room * sizeof(Later));
@@ -155,6 +158,7 @@ static void finish_step(VWorld *v) {
 }
 static void undo_step(World *w) {
     VWorld *v = &w->v;
+    if (!v->careful) { finish_step(v); return; }
     while (v->log_used) {
         void *at;
         uint64_t size;
@@ -344,7 +348,7 @@ V_EXPORT VLink vr_spawn(World *w, const char *kind, const char *name, uint64_t h
     int k = find_kind(w, kind);
     if (k < 0 || !w->kinds[k].live) return 0;
     VWorld *v = &w->v;
-    int p = 0;
+    int p = w->first_free;
     while (p < v->place_count && v->places[p].kind >= 0) p++;
     if (p == v->place_count) {
         if (p == w->place_room) {
@@ -354,6 +358,7 @@ V_EXPORT VLink vr_spawn(World *w, const char *kind, const char *name, uint64_t h
         memset(&v->places[p], 0, sizeof(VPlace));
         v->place_count++;
     }
+    w->first_free = p + 1;
     VKind *seen = &v->kinds[k];
     int row = seen->rows;
     while (row > 0 && seen->place[row - 1] > p) row--;
@@ -392,6 +397,7 @@ V_EXPORT int vr_despawn(World *w, VLink who) {
     shift(k, seen, row, -1);
     for (int i = row; i < seen->rows; i++) v->places[seen->place[i]].row = i;
     free(p->name);
+    if (w->first_free > (int)(who >> 32)) w->first_free = (int)(who >> 32);
     p->kind = -1;
     p->name = NULL;
     return 1;
@@ -663,6 +669,9 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
             Col *c = old->cols[i];
             drop_col(c, v->kinds[k].rows);
             c->c.data = NULL;
+            c->own = NULL;
+            w->gone = more(w->gone, (size_t)(w->gone_count + 1) * sizeof(Col *));
+            w->gone[w->gone_count++] = c;
         }
         for (int r = 0; r < V_ROLES; r++) old->role[r] = -1;
         for (int i = 0; i < n; i++) {
@@ -722,6 +731,7 @@ V_EXPORT void vr_free(World *w) {
         free(w->kinds[k].cols);
         free(v->kinds[k].place);
     }
+    for (int i = 0; i < w->gone_count; i++) free(w->gone[i]);
     for (int i = 0; i <= w->max_tasks; i++) free(v->tasks[i].locals);
     for (int i = 0; i < v->place_count; i++) free(v->places[i].name);
     for (int i = 0; i < w->text_count; i++) free(w->texts[i]);
@@ -731,7 +741,7 @@ V_EXPORT void vr_free(World *w) {
         free((void *)o->b.at), free((void *)o->b.kind_of), free((void *)o->b.rows), free((void *)o->b.texts), free(o);
     }
     free(w->kinds), free(v->kinds), free(v->tasks), free(v->places), free(v->log), free(w->free_slots), free(w->order), free(w->texts);
-    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w);
+    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->gone), free(w);
 }
 V_EXPORT const VMove *vr_moves(const World *w, size_t *count) { *count = (size_t)w->move_count; return w->moves; }
 V_EXPORT int vr_message(World *w, int endings, VMessage *out) { return take_message(endings ? &w->endings : &w->messages, out); }

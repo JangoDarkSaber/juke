@@ -27,19 +27,129 @@ fn same(a: f32, b: f32) -> bool {
     a.to_bits() == b.to_bits() || a.is_nan() && b.is_nan()
 }
 
+/// Everything that a step can change, except what the game has already said.
+struct Before {
+    places: Vec<Place>,
+    tasks: Vec<Task>,
+    replaced: BTreeSet<u64>,
+    endings: usize,
+}
+impl World {
+    fn before(&self) -> Before {
+        let obj = |o: &Obj| Obj {
+            ty: o.ty.clone(),
+            name: o.name.clone(),
+            fields: o.fields.clone(),
+            started: o.started.clone(),
+            ..*o
+        };
+        let frame = |f: &Frame| Frame {
+            code: f.code.clone(),
+            prog: f.prog.clone(),
+            stack: f.stack.clone(),
+            slots: f.slots.clone(),
+            ..*f
+        };
+        let task = |t: &Task| Task {
+            key: t.key.clone(),
+            fun: t.fun.clone(),
+            frame: t.frame.as_ref().map(frame),
+            needs: t.needs.clone(),
+            ..*t
+        };
+        Before {
+            places: self.places.iter().map(|p| Place { generation: p.generation, obj: p.obj.as_ref().map(obj) }).collect(),
+            tasks: self.tasks.iter().map(task).collect(),
+            replaced: self.replaced.clone(),
+            endings: self.endings.len(),
+        }
+    }
+    fn put_back(&mut self, b: Before) {
+        (self.places, self.tasks, self.replaced) = (b.places, b.tasks, b.replaced);
+        self.endings.truncate(b.endings)
+    }
+    /// `tick`, with the one difference that the native compiler is meant to have: a step that fails has changed
+    /// nothing. Here that is done in the simplest way there is, by copying the whole world before every step.
+    fn tick_that_undoes(&mut self, inputs: impl Iterator<Item = (Handle, Input, bool)>) {
+        let mut by_slot = BTreeMap::new();
+        for (h, i, ground) in inputs {
+            let b = self.object(h).and_then(|o| self.body_of(o)).expect("body");
+            by_slot.insert(h.slot, (b, i, ground));
+        }
+        self.moves.clear();
+        self.tick_no += 1;
+        for (b, _, g) in by_slot.values() {
+            self.object_mut(*b).expect("body").on_ground = *g
+        }
+        let prog = self.prog.clone();
+        for h in &prog.handlers {
+            for slot in 0..self.places.len() {
+                let p = &self.places[slot];
+                if p.obj.as_ref().is_none_or(|o| o.ty != h.ty) {
+                    continue;
+                }
+                let input = by_slot.get(&(slot as u32)).map(|x| x.1).unwrap_or_default();
+                let me = Handle { slot: slot as u32, generation: p.generation };
+                let args = vec![Val::Handle(me), Val::Input(input), Val::Num(self.dt)];
+                let before = self.before();
+                let mut f = frame(&prog.fns[&h.fun], prog.clone(), args);
+                if let Err(e) = exec(&mut f, Some(self), &mut None, &mut { BUDGET }, 0) {
+                    self.put_back(before);
+                    self.fault(&h.fun, e)
+                }
+            }
+        }
+        self.in_tasks = true;
+        for id in self.tasks.iter().map(|t| t.id).collect::<Vec<_>>() {
+            let now = self.tick_no;
+            let Some(t) = self.task_index(id).map(|i| &mut self.tasks[i]).filter(|t| !t.dead && t.wake <= now) else {
+                continue;
+            };
+            if let Some(before) = t.stands_in_for.take() {
+                self.replaced.remove(&before);
+            }
+            let mut f = t.frame.take().expect("frame");
+            let mut state = Some((t.stepped, t.wake));
+            let (name, owner) = (t.fun.name.clone(), t.owner);
+            let before = self.before();
+            self.running = Some(id);
+            let out = exec(&mut f, Some(self), &mut state, &mut { BUDGET }, 0);
+            self.running = None;
+            let again = matches!(out, Ok(Out::Suspend));
+            if let Err(e) = out {
+                self.put_back(before);
+                self.explain(owner, &name, true, &format!("an error at line {}: {}", e.at.line, e.message));
+                self.fault(&name, e)
+            }
+            if let Some(t) = self.task_index(id).map(|i| &mut self.tasks[i]) {
+                (t.stepped, t.wake) = state.unwrap();
+                t.dead = !again;
+                t.frame = again.then_some(f)
+            }
+        }
+        self.in_tasks = false;
+        for t in self.tasks.extract_if(.., |t| t.dead).collect::<Vec<_>>() {
+            self.forget(&t, None)
+        }
+        self.move_bodies()
+    }
+}
+
 /// The same game twice.
 struct Both {
+    /// Whether an error undoes its step, as native code does. Otherwise it leaves half of it, as the reference does.
+    undo: bool,
     old: World,
     new: native::World,
     /// Everyone in the level, as each of the two knows them.
     all: Vec<(Handle, native::Link)>,
 }
 impl Both {
-    fn new(old: &str, new: &str, hz: u32) -> Both {
+    fn new(old: &str, new: &str, hz: u32, undo: bool) -> Both {
         let old = World::new(old, hz, 4096).unwrap_or_else(|e| panic!("{old}\nline {}: {}", e.at.line, e.message));
-        let how = native::Options { hz, max_tasks: 4096, undo: false, ..Default::default() };
+        let how = native::Options { hz, max_tasks: 4096, undo, ..Default::default() };
         let new = native::World::new(new, how).unwrap_or_else(|e| panic!("{new}\nline {}: {}", e.line, e.message));
-        Both { old, new, all: vec![] }
+        Both { undo, old, new, all: vec![] }
     }
     fn spawn(&mut self, kind: &str, name: &str, id: u64) -> (Handle, native::Link) {
         let (a, b) = (self.old.spawn(kind, name, id).expect("kind"), self.new.spawn(kind, name, id).expect("kind"));
@@ -57,7 +167,8 @@ impl Both {
             .iter()
             .map(|(i, x, g)| native::Input::new(self.all[*i].1, x.x, x.y, *g, x.jump, x.dash))
             .collect();
-        assert!(self.old.tick(inputs.iter().map(|(i, x, g)| (self.all[*i].0, *x, *g))));
+        let old = inputs.iter().map(|(i, x, g)| (self.all[*i].0, *x, *g));
+        if self.undo { self.old.tick_that_undoes(old) } else { assert!(self.old.tick(old)) }
         assert!(self.new.tick(&new));
     }
     fn compare(&mut self, what: &str) -> Result<(), String> {
@@ -76,7 +187,8 @@ impl Both {
             ("endings", self.old.endings.drain(..).collect(), std::iter::from_fn(|| self.new.next_ending()).collect()),
         ] {
             // the dash is on another line in player.volley
-            let a: Vec<_> = a.into_iter().map(|m| (m.fault, m.tick, m.text.replace("line 48:", "line 38:"))).collect();
+            let same_line = |s: String| if s.starts_with("dash ") { s.replace("line 48:", "line 38:") } else { s };
+            let a: Vec<_> = a.into_iter().map(|m| (m.fault, m.tick, same_line(m.text))).collect();
             let b: Vec<_> = b.into_iter().map(|m| (m.fault, m.tick, tidy(m.text))).collect();
             if a != b {
                 return Err(format!("{what}: {name}\n{a:#?}\n{b:#?}"));
@@ -109,7 +221,7 @@ fn the_jump_lab_moves_the_same_bit_for_bit() {
     let (mut ticks, mut moves, mut edits, mut faults) = (0, 0, 0, 0);
     for game in 0..how_many(12) {
         let hz = [60, 30, 144, 50][r.below(4)];
-        let mut g = Both::new(PLAYER[0], PLAYER[1], hz);
+        let mut g = Both::new(PLAYER[0], PLAYER[1], hz, game % 2 == 0);
         let names = ["Ada", "Bo", "Cy", "Dee"];
         for i in 0..1 + r.below(4) {
             g.spawn("Player", names[i], i as u64);
@@ -307,6 +419,9 @@ impl Author<'_> {
         if self.r.one_in(4) {
             let n = self.number(1, false);
             return both!(n; "({} * 1s)", "({} * 1s)");
+        }
+        if self.r.one_in(12) {
+            return twice("5000000.0s"); // too long, so it ends the step
         }
         twice(format!("{:?}s", self.r.below(40) as f32 / 100.0))
     }
@@ -600,7 +715,7 @@ impl Both {
 #[test]
 fn games_that_nobody_would_write_play_the_same() {
     let from: u64 = std::env::var("FROM").ok().and_then(|n| n.parse().ok()).unwrap_or(0);
-    let (mut ticks, mut early, mut said, mut taken, mut refused) = (0u64, 0, 0, 0, 0);
+    let (mut ticks, mut early, mut said, mut failed, mut taken, mut refused) = (0u64, 0, 0, 0, 0, 0);
     for seed in from..from + how_many(30) {
         let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let versions: Vec<_> = [3, 3, 2].iter().map(|n| write_game(&mut r, *n)).collect();
@@ -610,7 +725,7 @@ fn games_that_nobody_would_write_play_the_same() {
             let _ = std::fs::write(dir.join("volley-new.volley"), &versions[v].1);
             panic!("game {seed}, version {v}, written to {}: {why}", dir.display())
         };
-        let mut g = Both::new(&versions[0].0, &versions[0].1, [60, 30][r.below(2)]);
+        let mut g = Both::new(&versions[0].0, &versions[0].1, [60, 30][r.below(2)], seed % 2 == 0);
         let mut now = 0;
         for i in 0..5 {
             g.spawn(KIND[i % 2], ["P", "Q", "R", "S", "T"][i], i as u64);
@@ -663,10 +778,12 @@ fn games_that_nobody_would_write_play_the_same() {
                 .collect();
             g.tick(&inputs);
             ticks += 1;
-            (early, said) = (early + g.old.endings.len(), said + g.old.messages.len());
+            early += g.old.endings.len();
+            said += g.old.messages.len();
+            failed += g.old.messages.iter().chain(&g.old.endings).filter(|m| m.fault).count();
             let result = g.compare(&format!("tick {t}")).and_then(|_| g.compare_state().map_err(|e| format!("tick {t}: {e}")));
             result.unwrap_or_else(|e| fail(e, now))
         }
     }
-    println!("{ticks} ticks, {early} early endings, {said} messages, {taken} edits taken and {refused} refused, all the same in both");
+    println!("{ticks} ticks, {said} messages, {early} early endings, {failed} errors, {taken} edits taken and {refused} refused, all the same in both");
 }
