@@ -5,7 +5,7 @@ The jump lab exists three times: with its gameplay in Volley, in plain Rust and 
 **The short version**
 
 - **Lua matches Volley on live editing.** Both took in all six trial solutions while the game ran, and 10,000 generated edits each without a silent fault. Rust with hot patching took in two of the six.
-- **Lua needs about a quarter of the code underneath:** 817 lines of library and connecting code, against 3,427 for Volley. Lua itself comes on top, but other people maintain it.
+- **Lua needs less than a quarter of the code underneath:** 817 lines of library and connecting code, against 3,641 for Volley. Lua itself comes on top, but other people maintain it.
 - **Volley notices mistakes earlier.** Of ten easy mistakes it refused nine when saving. Lua refused one, found five only when that code ran, and never noticed four. A free type checker brings that to four in the editor, two when run and four never.
 - With the same kind of library, Volley's gameplay is about as short as Lua's: 42 lines and 33. Without one it was 62.
 - Volley is now about twice as fast as Lua with many characters. Both are far slower than Rust.
@@ -31,16 +31,16 @@ Lines of code, without blank lines, comments or tests.
 | | Volley | Rust | Lua |
 | --- | --- | --- | --- |
 | Gameplay and its numbers | 42 | 193 | 33 |
-| Gameplay library | In the runtime, 287 | 0 | 544 |
-| Connecting it to Bevy | 371 | 23 | 273 |
-| Compiler and runtime we maintain | 3,056, with the library | 0 | 0 |
+| Gameplay library | In the runtime, about 410 | 0 | 544 |
+| Connecting it to Bevy | 384 | 23 | 273 |
+| Compiler and runtime we maintain | 3,257, with the library | 0 | 0 |
 | Maintained by others | Nothing | Bevy only | Lua (29,000 lines of C) and mlua (31,000 of Rust) |
 
 **Most of the difference in length came from the library, not the language.** Clocks, boosts, falling and sliding took Volley from 62 lines to 42 without any new syntax. The nine lines that are left between Volley and Lua are mostly types, checks that a player is still there, and the check that a dash could start.
 
 The solutions to the six trial tasks are now nearly the same size in Volley and Lua, from 1 to 9 new lines each. In Rust they take 1 to 27.
 
-Volley's library is smaller because reloading, tasks and removing objects were in its runtime already. Part of its 287 lines is the checking that Lua does not do.
+Volley's library is smaller because reloading, tasks and removing objects were in its runtime already. Part of its 410 lines is the checking that Lua does not do. It was 287 lines before effects could be held and `needs` was added, on 25 December. The Lua library has not had the corrections that came with them. See [the principles](principles.md).
 
 Of the 544 lines in the Lua library, 192 take in edited files, 114 are what the host calls, 80 run functions that take time, 55 define kinds of object, and the rest are clocks, vectors and movement. The editor also gets 108 lines that describe the library to it. Those never run.
 
@@ -107,7 +107,7 @@ The type checker is `emmylua_check` 0.25.1, reading `game/types/gameplay.lua`. R
 | --- | --- | --- | --- |
 | An error while playing | Line and message | Line and message, but the whole game stops | Line, message and the calls that led there |
 | Pausing on a line and stepping | No | Yes, with a normal debugger | Debuggers exist for Lua 5.4. None has been tried here, and our guard against endless loops uses the same hook they need |
-| What the library did by itself, such as stopping an attack | Not recorded | Not applicable | The last 50 are recorded, with the reason |
+| What the library did by itself, such as stopping an attack | The last 200 are kept with the reason, and the terminal shows them | Not applicable | The last 50 are recorded, with the reason |
 
 ## Speed
 

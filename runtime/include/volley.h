@@ -82,8 +82,12 @@ volley_status volley_get_tuning(const volley_world *world, volley_handle object,
 volley_status volley_set_override(volley_world *world, volley_handle object, const char *name, size_t length, float value);
 volley_status volley_clear_override(volley_world *world, volley_handle object, const char *name, size_t length);
 
-/* Returns 1 and fills in out while messages remain, else 0. */
+/* Returns 1 and fills in out while messages remain, else 0. A fault that keeps happening is one message,
+ * until it has stayed away for a second or new code goes in. The last 200 are kept. */
 uint32_t volley_next_message(volley_world *world, volley_message *out);
+/* The same for tasks that something ended early, and why, as in "attack on Guard stopped: Ada is gone".
+ * For the person writing the gameplay code: nothing in the game depends on it. */
+uint32_t volley_next_ending(volley_world *world, volley_message *out);
 uint32_t volley_live_tasks(const volley_world *world);
 /* The same inputs must give the same hash after every tick. */
 uint64_t volley_state_hash(const volley_world *world);

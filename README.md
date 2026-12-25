@@ -44,7 +44,7 @@ The `-` and `+` buttons edit the same file. Add `-- --log` to record every save 
 | `trial/` | Seven development tasks for testing the versions with real people |
 | `c_host/` | Two plain C programs. `replay.c` replays a recorded game, and `misuse.c` makes wrong calls on purpose |
 | `browser/` | The browser version of the runtime, used to check the Rust one. It has no library, so it plays `browser/player.vol`, the longer player from before there was one. `python3 browser/build.py` builds the playable page |
-| `docs/` | The language spec (Draft 2.1, from before the library) and the plan for testing with designers |
+| `docs/` | [What Volley promises about time](docs/principles.md), the language spec (Draft 2.1, from before the library) and the plan for testing with designers |
 
 ## Test it
 
@@ -57,7 +57,7 @@ cargo test --workspace
 
 ## Known limits
 
-- Volley's library covers what this game and its trial tasks need: `Stopwatch`, `Countdown`, `Boost`, and running, falling and sliding. [trial/volley-guide.md](trial/volley-guide.md) describes it.
+- Volley's library covers what this game and its trial tasks need: `Stopwatch`, `Countdown`, `Boost`, `Flag`, and running, falling and sliding. [trial/volley-guide.md](trial/volley-guide.md) describes it.
 - Only the parts of Volley this player needs are built: no contracts, engine modules, jobs, arenas or field migrations.
 - The C interface offers one fixed set of host types (a body, directional input, Update and Move). Hosts cannot register their own yet.
 - The Lua library covers what this game and the reading test need, and no more. Nobody but its author has used it.

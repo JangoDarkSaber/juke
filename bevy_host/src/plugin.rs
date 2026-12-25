@@ -76,6 +76,7 @@ fn step(
     limit: Res<Limit>,
     mut bodies: Query<(&VolleyObject, &mut Body)>,
     mut notes: MessageWriter<Note>,
+    mut told: Local<Vec<String>>,
 ) {
     let press = if controls.jump { ffi::JUMP } else { 0 } | if controls.dash { ffi::DASH } else { 0 };
     let d = controls.direction;
@@ -100,6 +101,13 @@ fn step(
     for (fault, text) in volley.messages() {
         notes.write(Note { fault, text });
     }
+    // Volley ends tasks without being asked, so the terminal says which and why. A fault is on the screen already,
+    // and what happens in every tick is said once.
+    let endings: Vec<_> = volley.endings().into_iter().filter(|e| !e.0).map(|e| e.1).collect();
+    for text in endings.iter().filter(|e| !told.contains(e)) {
+        info!("{text}")
+    }
+    *told = endings
 }
 
 fn watch(

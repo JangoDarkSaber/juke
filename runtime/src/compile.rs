@@ -31,12 +31,14 @@ pub enum Lib {
     Stopwatch,
     Countdown,
     Boost,
+    Flag,
 }
 impl Lib {
-    const ALL: [(&'static str, Lib, &'static str); 3] = [
+    const ALL: [(&'static str, Lib, &'static str); 4] = [
         ("Stopwatch", Lib::Stopwatch, "restart(), clear() and within(...)"),
         ("Countdown", Lib::Countdown, "start(...) and finished()"),
-        ("Boost", Lib::Boost, "add(...) and amount()"),
+        ("Boost", Lib::Boost, "add(...), hold(...) and amount()"),
+        ("Flag", Lib::Flag, "hold() and is_on()"),
     ];
     fn about(self) -> (&'static str, &'static str) {
         Lib::ALL.iter().find(|l| l.1 == self).map(|l| (l.0, l.2)).unwrap()
@@ -45,6 +47,7 @@ impl Lib {
     fn method(self, n: &str) -> Option<(&'static [Ty], Ty, HostFn, bool)> {
         const TIME: &[Ty] = &[SECONDS];
         const BOOST: &[Ty] = &[Ty::Text, F32, SECONDS];
+        const HELD: &[Ty] = &[Ty::Text, F32];
         Some(match (self, n) {
             (Lib::Stopwatch, "restart") => (&[], Ty::Nothing, HostFn::Restart, true),
             (Lib::Stopwatch, "clear") => (&[], Ty::Nothing, HostFn::Clear, true),
@@ -52,7 +55,10 @@ impl Lib {
             (Lib::Countdown, "start") => (TIME, Ty::Nothing, HostFn::Begin, true),
             (Lib::Countdown, "finished") => (&[], Ty::Bool, HostFn::Finished, false),
             (Lib::Boost, "add") => (BOOST, Ty::Nothing, HostFn::AddBoost, true),
+            (Lib::Boost, "hold") => (HELD, Ty::Nothing, HostFn::AddBoost, true),
             (Lib::Boost, "amount") => (&[], F32, HostFn::Amount, false),
+            (Lib::Flag, "hold") => (&[], Ty::Nothing, HostFn::Hold, true),
+            (Lib::Flag, "is_on") => (&[], Ty::Bool, HostFn::IsOn, false),
             _ => return None,
         })
     }
@@ -214,6 +220,9 @@ pub enum HostFn {
     Finished,
     AddBoost,
     Amount,
+    Hold,
+    IsOn,
+    Needs,
 }
 
 #[derive(Default)]
@@ -675,6 +684,9 @@ impl<'a, 'b> Unit<'a, 'b> {
             self.host(h, c, at);
             return Ok(a);
         }
+        if n == "needs" {
+            return self.needs(args, at);
+        }
         let (want, ret, h): (&[Ty], Ty, HostFn) = match n {
             "ease_out_quad" => (&[F32], F32, HostFn::EaseOut),
             "ease_in_quad" => (&[F32], F32, HostFn::EaseIn),
@@ -689,6 +701,19 @@ impl<'a, 'b> Unit<'a, 'b> {
         self.call(args, want, at, n)?;
         self.host(h, args.len(), at);
         Ok(ret)
+    }
+    /// Ends the async fn as soon as somebody else is gone. Only the owner does that without being asked.
+    fn needs(&mut self, args: &'a [Expr], at: At) -> Res<Ty> {
+        if !self.is_async() {
+            return fail("needs only works inside an async fn", at);
+        }
+        let [who] = args else { return fail(format!("needs takes 1 value, not {}", args.len()), at) };
+        let t = self.expr(who)?;
+        if !matches!(t, Ty::Handle(_)) {
+            return fail(format!("needs takes a handle, but this is {}", t.show()), who.at);
+        }
+        self.host(HostFn::Needs, 1, at);
+        Ok(Ty::Nothing)
     }
     fn call_method(&mut self, on: &'a Expr, n: &str, dot: At, args: &'a [Expr], at: At) -> Res<Ty> {
         if matches!(&on.k, Ex::Name(l) if l == "log") && self.find("log").is_none() {
@@ -748,6 +773,9 @@ impl<'a, 'b> Unit<'a, 'b> {
         };
         if changes && !self.mutable(on) {
             return fail(format!("{n} changes this object, so declare it with \"var\""), dot);
+        }
+        if n == "hold" && !self.is_async() {
+            return fail("hold lasts until the function ends, so it only works inside an async fn", dot);
         }
         self.uses.insert(path.into());
         let field = path.rsplit('.').next().unwrap();
