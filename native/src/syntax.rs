@@ -29,8 +29,8 @@ pub enum Tok {
 }
 const UNITS: [&str; 5] = ["m/s^2", "m/s", "ms", "s", "m"];
 const OPS: [&str; 24] = [
-    "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "<", ">", "=", ".", ",", ":", "?", "(", ")", "{", "}",
-    "^",
+    "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "<", ">", "=", ".", ",", ":", "?", "(", ")",
+    "{", "}", "^",
 ];
 fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
     let mut out = vec![];
@@ -45,14 +45,24 @@ fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
                 break;
             } else if c.is_ascii_digit() {
                 let whole = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
-                let more = rest[whole..].strip_prefix('.').map_or(0, |f| f.find(|c: char| !c.is_ascii_digit()).unwrap_or(f.len()));
+                let more = rest[whole..]
+                    .strip_prefix('.')
+                    .map_or(0, |f| f.find(|c: char| !c.is_ascii_digit()).unwrap_or(f.len()));
                 let len = if more > 0 { whole + 1 + more } else { whole };
                 let after = &rest[len..];
                 let unit = UNITS.into_iter().find(|u| {
-                    after.strip_prefix(u).is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+                    after
+                        .strip_prefix(u)
+                        .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
                 });
                 if unit.is_none() && word(after) > 0 {
-                    return fail(format!("there is no unit called {}. Volley knows m, s, ms, m/s and m/s^2", &after[..word(after)]), at);
+                    return fail(
+                        format!(
+                            "there is no unit called {}. Volley knows m, s, ms, m/s and m/s^2",
+                            &after[..word(after)]
+                        ),
+                        at,
+                    );
                 }
                 out.push((Tok::Num(rest[..len].parse().expect("digits"), unit.unwrap_or("")), at));
                 i += len + unit.map_or(0, str::len)
@@ -391,8 +401,7 @@ impl Parser {
         self.binary(0)
     }
     fn binary(&mut self, level: usize) -> Res<Expr> {
-        const LEVELS: [&[&str]; 5] =
-            [&["or"], &["and"], &["==", "!=", "<", ">", "<=", ">="], &["+", "-"], &["*", "/"]];
+        const LEVELS: [&[&str]; 5] = [&["or"], &["and"], &["==", "!=", "<", ">", "<=", ">="], &["+", "-"], &["*", "/"]];
         if level == 2 && self.is("not") {
             let at = self.at();
             self.i += 1;
@@ -461,6 +470,6 @@ impl Parser {
     }
 }
 const WORDS: [&str; 19] = [
-    "part", "object", "tuning", "task", "function", "let", "if", "else", "return", "wait", "start", "stop", "needs", "and",
-    "or", "not", "while", "for", "in",
+    "part", "object", "tuning", "task", "function", "let", "if", "else", "return", "wait", "start", "stop", "needs",
+    "and", "or", "not", "while", "for", "in",
 ];

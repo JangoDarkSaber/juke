@@ -58,7 +58,11 @@ impl World {
             ..*t
         };
         Before {
-            places: self.places.iter().map(|p| Place { generation: p.generation, obj: p.obj.as_ref().map(obj) }).collect(),
+            places: self
+                .places
+                .iter()
+                .map(|p| Place { generation: p.generation, obj: p.obj.as_ref().map(obj) })
+                .collect(),
             tasks: self.tasks.iter().map(task).collect(),
             replaced: self.replaced.clone(),
             endings: self.endings.len(),
@@ -163,27 +167,36 @@ impl Both {
         assert!(self.old.despawn(a) && self.new.despawn(b));
     }
     fn tick(&mut self, inputs: &[(usize, Input, bool)]) {
-        let new: Vec<_> = inputs
-            .iter()
-            .map(|(i, x, g)| native::Input::new(self.all[*i].1, x.x, x.y, *g, x.jump, x.dash))
-            .collect();
+        let new: Vec<_> =
+            inputs.iter().map(|(i, x, g)| native::Input::new(self.all[*i].1, x.x, x.y, *g, x.jump, x.dash)).collect();
         let old = inputs.iter().map(|(i, x, g)| (self.all[*i].0, *x, *g));
-        if self.undo { self.old.tick_that_undoes(old) } else { assert!(self.old.tick(old)) }
+        if self.undo {
+            self.old.tick_that_undoes(old)
+        } else {
+            assert!(self.old.tick(old))
+        }
         assert!(self.new.tick(&new));
     }
     fn compare(&mut self, what: &str) -> Result<(), String> {
         let (a, b) = (&self.old.moves, self.new.moves());
         let same_move = |x: &Move, y: &native::Move| {
-            (x.object.slot / 2, x.object.generation, x.host_id) == ((y.object.0 >> 32) as u32, y.object.0 as u32, y.host_id)
+            (x.object.slot / 2, x.object.generation, x.host_id)
+                == ((y.object.0 >> 32) as u32, y.object.0 as u32, y.host_id)
                 && x.d.iter().zip(y.d).all(|(x, y)| same(*x, y))
         };
         if a.len() != b.len() || !a.iter().zip(b).all(|(x, y)| same_move(x, y)) {
             let show: Vec<_> = a.iter().map(|m| (m.object.slot / 2, m.d)).collect();
             return Err(format!("{what}: moves\n{show:?}\n{b:?}"));
         }
-        let tidy = |s: String| s.replace("Player.update", "update").replace("A.update", "a_update").replace("B.update", "b_update");
+        let tidy = |s: String| {
+            s.replace("Player.update", "update").replace("A.update", "a_update").replace("B.update", "b_update")
+        };
         for (name, a, b) in [
-            ("messages", self.old.messages.drain(..).collect::<Vec<_>>(), std::iter::from_fn(|| self.new.next_message()).collect::<Vec<_>>()),
+            (
+                "messages",
+                self.old.messages.drain(..).collect::<Vec<_>>(),
+                std::iter::from_fn(|| self.new.next_message()).collect::<Vec<_>>(),
+            ),
             ("endings", self.old.endings.drain(..).collect(), std::iter::from_fn(|| self.new.next_ending()).collect()),
         ] {
             // the dash is on another line in player.volley
@@ -557,7 +570,10 @@ impl Author<'_> {
             18 if task => self.line(pair("§held.hold()", "held.hold()")),
             19 => {
                 let (t, x) = (self.r.below(2), self.number(1, true));
-                let old = format!("if me.replace(\"{k}_t{t}\", {k}_t{t}(me, §other, {})).is_err() {{ log.warn(\"full\") }}", x.0);
+                let old = format!(
+                    "if me.replace(\"{k}_t{t}\", {k}_t{t}(me, §other, {})).is_err() {{ log.warn(\"full\") }}",
+                    x.0
+                );
                 self.line((old, format!("start {k}_t{t}(other, {})", x.1)));
             }
             20 if self.r.one_in(2) => {
@@ -635,10 +651,23 @@ fn write_game(r: &mut Rng, numbers: usize) -> Pair {
         }
         lines.push((format!("other: Handle<{other}>"), format!("other: {other}?")));
         lines.push(pair("}", "input: Input"));
-        let mut a = Author { r, kind, place: Where::Function, numbers, locals: vec![], next: 0, lines: vec![], functions: 0, left: 0 };
+        let mut a = Author {
+            r,
+            kind,
+            place: Where::Function,
+            numbers,
+            locals: vec![],
+            next: 0,
+            lines: vec![],
+            functions: 0,
+            left: 0,
+        };
         for f in 0..2 {
             (a.place, a.functions, a.left, a.locals) = (Where::Function, f, 5, vec!["x".into()]);
-            let head = (format!("fn {k}_f{f}(me: Handle<{}>, x: f32) -> f32 {{", KIND[kind]), format!("function {k}_f{f}(x: number) {{"));
+            let head = (
+                format!("fn {k}_f{f}(me: Handle<{}>, x: f32) -> f32 {{", KIND[kind]),
+                format!("function {k}_f{f}(x: number) {{"),
+            );
             a.lines.push(head);
             a.block(1);
             let x = a.number(2, true);
@@ -665,14 +694,20 @@ fn write_game(r: &mut Rng, numbers: usize) -> Pair {
             a.lines.push(twice("}"))
         }
         (a.place, a.functions, a.left, a.locals) = (Where::Update, 2, 14, vec![]);
-        a.lines.push((format!("@on(Update) fn {k}_update(me: Handle<{}>, input: Input, dt: Seconds) {{", KIND[kind]), "on update {".into()));
+        a.lines.push((
+            format!("@on(Update) fn {k}_update(me: Handle<{}>, input: Input, dt: Seconds) {{", KIND[kind]),
+            "on update {".into(),
+        ));
         a.block(2);
         a.block(2);
         a.lines.push(twice("}"));
         lines.append(&mut a.lines);
         lines.push(pair("", "}"));
         for n in 0..2 {
-            late.push(format!("fn {k}_poke{n}(me: Handle<{}>, x: f32) {{ var m = me.get() else {{ return }}  m.n{n} += x }}", KIND[kind]))
+            late.push(format!(
+                "fn {k}_poke{n}(me: Handle<{}>, x: f32) {{ var m = me.get() else {{ return }}  m.n{n} += x }}",
+                KIND[kind]
+            ))
         }
         late.push(format!(
             "fn {k}_begin(me: Handle<{}>, who: Handle<{other}>, x: f32) {{ let m = me.get() else {{ return }}  \
@@ -697,12 +732,16 @@ impl Both {
                     Slot::Val(Val::Bool(x)) => get(name) == Some(native::Value::Bool(*x)),
                     Slot::Val(Val::Handle(h)) if &**name == "body" => {
                         let m = self.old.object(*h).expect("body").motion.unwrap_or_default();
-                        (0..3).all(|i| num(format!("body.velocity.{}", ["x", "y", "z"][i]), m.velocity[i])) && num("body.gravity".into(), m.gravity)
+                        (0..3).all(|i| num(format!("body.velocity.{}", ["x", "y", "z"][i]), m.velocity[i]))
+                            && num("body.gravity".into(), m.gravity)
                     }
                     _ => true,
                 };
                 if !fine {
-                    let axes: Vec<_> = ["", ".x", ".y", ".z", ".gravity", ".velocity.y"].iter().filter_map(|a| get(&format!("{name}{a}"))).collect();
+                    let axes: Vec<_> = ["", ".x", ".y", ".z", ".gravity", ".velocity.y"]
+                        .iter()
+                        .filter_map(|a| get(&format!("{name}{a}")))
+                        .collect();
                     return Err(format!("{name} of {}: {slot:?}, and {axes:?}", o.name));
                 }
             }
@@ -772,7 +811,12 @@ fn games_that_nobody_would_write_play_the_same() {
             }
             let inputs: Vec<_> = (0..g.all.len())
                 .filter_map(|i| {
-                    let input = Input { x: r.below(3) as f32 - 1.0, y: r.below(3) as f32 - 1.0, jump: r.one_in(3), dash: false };
+                    let input = Input {
+                        x: r.below(3) as f32 - 1.0,
+                        y: r.below(3) as f32 - 1.0,
+                        jump: r.one_in(3),
+                        dash: false,
+                    };
                     (!r.one_in(4)).then(|| (i, input, r.one_in(2)))
                 })
                 .collect();
@@ -781,9 +825,12 @@ fn games_that_nobody_would_write_play_the_same() {
             early += g.old.endings.len();
             said += g.old.messages.len();
             failed += g.old.messages.iter().chain(&g.old.endings).filter(|m| m.fault).count();
-            let result = g.compare(&format!("tick {t}")).and_then(|_| g.compare_state().map_err(|e| format!("tick {t}: {e}")));
+            let result =
+                g.compare(&format!("tick {t}")).and_then(|_| g.compare_state().map_err(|e| format!("tick {t}: {e}")));
             result.unwrap_or_else(|e| fail(e, now))
         }
     }
-    println!("{ticks} ticks, {said} messages, {early} early endings, {failed} errors, {taken} edits taken and {refused} refused, all the same in both");
+    println!(
+        "{ticks} ticks, {said} messages, {early} early endings, {failed} errors, {taken} edits taken and {refused} refused, all the same in both"
+    );
 }

@@ -130,7 +130,12 @@ pub enum St {
     Wait(Expr),
     /// Moves the body along, a little in every tick, until the time is over. The locals are its counter, its length
     /// in ticks, the distance, the time, and how far it was.
-    Slide { distance: Expr, time: Expr, body: usize, state: [usize; 5] },
+    Slide {
+        distance: Expr,
+        time: Expr,
+        body: usize,
+        state: [usize; 5],
+    },
     Needs(Expr),
 }
 #[derive(Debug)]

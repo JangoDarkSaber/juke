@@ -31,7 +31,17 @@ pub fn write(p: &Program, file: &str) -> String {
         n += k.tasks.len()
     }
     let file = format!("{}", Quoted(file));
-    let mut c = C { p, file, tasks, reach: BTreeMap::new(), helpers: String::new(), out: String::new(), f: 0, states: 0, many: false };
+    let mut c = C {
+        p,
+        file,
+        tasks,
+        reach: BTreeMap::new(),
+        helpers: String::new(),
+        out: String::new(),
+        f: 0,
+        states: 0,
+        many: false,
+    };
     for f in 0..p.funs.len() {
         c.f = f;
         if !is_simple(p, f) {
@@ -67,7 +77,9 @@ impl std::fmt::Display for Quoted<'_> {
         f.write_str("\"")?;
         for b in self.0.bytes() {
             match b {
-                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b' ' | b'_' | b'-' | b'.' | b',' | b'/' | b'(' | b')' => write!(f, "{}", b as char)?,
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b' ' | b'_' | b'-' | b'.' | b',' | b'/' | b'(' | b')' => {
+                    write!(f, "{}", b as char)?
+                }
                 b => write!(f, "\\{b:03o}")?,
             }
         }
@@ -100,7 +112,15 @@ fn local(f: &Fun, i: usize) -> String {
     format!("{}_{i}", f.locals[i].0)
 }
 fn number(v: f32) -> String {
-    if v.is_finite() { format!("{v:?}f") } else if v.is_nan() { "NAN".into() } else if v > 0.0 { "INFINITY".into() } else { "(-INFINITY)".into() }
+    if v.is_finite() {
+        format!("{v:?}f")
+    } else if v.is_nan() {
+        "NAN".into()
+    } else if v > 0.0 {
+        "INFINITY".into()
+    } else {
+        "(-INFINITY)".into()
+    }
 }
 /// An update that works on nothing but the object whose turn it is, without anything that could stop halfway. Many
 /// objects can take such a turn at once, and nobody could tell.
@@ -128,7 +148,11 @@ impl C<'_> {
         if f.is_task {
             return format!("static int {}(VWorld *w, const VBound *b, VTask *t)", self.name(i));
         }
-        let mut s = format!("static inline {} {}{inner}(VWorld *w, const VBound *b, int row_", f.gives.map_or("void", c_type), self.name(i));
+        let mut s = format!(
+            "static inline {} {}{inner}(VWorld *w, const VBound *b, int row_",
+            f.gives.map_or("void", c_type),
+            self.name(i)
+        );
         for l in 0..f.params {
             let _ = write!(s, ", {} {}", c_type(f.locals[l].1), local(f, l));
         }
@@ -287,7 +311,13 @@ impl C<'_> {
             St::SetVec(p, x) => {
                 let x = self.expr(x, line);
                 let all: Vec<_> = (0..3).map(|i| self.place(p, i, line)).collect();
-                self.line(line, &format!("{{ VVec n_ = {x}; {set}({}, n_.x); {set}({}, n_.y); {set}({}, n_.z); }}", all[0], all[1], all[2]))
+                self.line(
+                    line,
+                    &format!(
+                        "{{ VVec n_ = {x}; {set}({}, n_.x); {set}({}, n_.y); {set}({}, n_.z); }}",
+                        all[0], all[1], all[2]
+                    ),
+                )
             }
             St::If(c, yes, no) => {
                 let c = self.expr(c, line);
@@ -315,7 +345,11 @@ impl C<'_> {
                             .funs
                             .iter()
                             .map(|(k, f)| {
-                                format!("case {}: {into}{}(w, b, v_row(w, {l}){args}); break; ", k.expect("kind"), self.name(*f))
+                                format!(
+                                    "case {}: {into}{}(w, b, v_row(w, {l}){args}); break; ",
+                                    k.expect("kind"),
+                                    self.name(*f)
+                                )
                             })
                             .collect();
                         self.line(line, &format!("switch (v_kind(w, b, {l})) {{ {all}default: {} }}", gone(line)))
@@ -332,7 +366,9 @@ impl C<'_> {
                 let n = self.states;
                 self.line(
                     line,
-                    &format!("t->wake = w->tick + v_ticks(w, {d}, {line}); t->state = {n}; return V_LATER;\ncase {n}:;"),
+                    &format!(
+                        "t->wake = w->tick + v_ticks(w, {d}, {line}); t->state = {n}; return V_LATER;\ncase {n}:;"
+                    ),
                 )
             }
             St::Slide { distance, time, body, state } => {
@@ -390,14 +426,23 @@ impl C<'_> {
             }
             Act::HoldBoost(p, name, by) => {
                 let (by, p) = (self.expr(by, line), self.place(p, 0, line));
-                format!("{{ VEffect e_ = {{ b->texts[{name}], w->running, {by}, 1 }}; w->rt->add_effect(w, &{p}, e_); }}")
+                format!(
+                    "{{ VEffect e_ = {{ b->texts[{name}], w->running, {by}, 1 }}; w->rt->add_effect(w, &{p}, e_); }}"
+                )
             }
             Act::Hold(p) => {
-                format!("{{ VEffect e_ = {{ -1, w->running, 1.0f, 1 }}; w->rt->add_effect(w, &{}, e_); }}", self.place(p, 0, line))
+                format!(
+                    "{{ VEffect e_ = {{ -1, w->running, 1.0f, 1 }}; w->rt->add_effect(w, &{}, e_); }}",
+                    self.place(p, 0, line)
+                )
             }
             Act::Run(p, v) => {
                 let v = self.expr(v, line);
-                format!("{{ VVec n_ = {v}; {set}({}, n_.x); {set}({}, n_.z); }}", self.place(p, 0, line), self.place(p, 2, line))
+                format!(
+                    "{{ VVec n_ = {v}; {set}({}, n_.x); {set}({}, n_.z); }}",
+                    self.place(p, 0, line),
+                    self.place(p, 2, line)
+                )
             }
             Act::Say(t) => format!("w->rt->say(w, {});", self.expr(t, line)),
             Act::Start(who, to, args) => {
@@ -416,7 +461,9 @@ impl C<'_> {
                 self.each_who(who, to, line, one)
             }
             Act::Stop(who, to) => {
-                let one = |c: &Self, k: usize, i: usize, owner: &str| format!("w->rt->stop(w, b, {}, {owner});", c.tasks[k] + i);
+                let one = |c: &Self, k: usize, i: usize, owner: &str| {
+                    format!("w->rt->stop(w, b, {}, {owner});", c.tasks[k] + i)
+                };
                 self.each_who(who, to, line, one)
             }
         };
@@ -425,12 +472,19 @@ impl C<'_> {
             self.over()
         }
     }
-    fn each_who(&mut self, who: &Who, to: &[(usize, usize)], line: u32, one: impl Fn(&Self, usize, usize, &str) -> String) -> String {
+    fn each_who(
+        &mut self,
+        who: &Who,
+        to: &[(usize, usize)],
+        line: u32,
+        one: impl Fn(&Self, usize, usize, &str) -> String,
+    ) -> String {
         match who {
             Who::Me => one(self, to[0].0, to[0].1, &format!("v_me(w, b, {}, row_)", to[0].0)),
             Who::Link(l) => {
                 let l = self.expr(l, line);
-                let all: String = to.iter().map(|(k, i)| format!("case {k}: {} break; ", one(self, *k, *i, &l))).collect();
+                let all: String =
+                    to.iter().map(|(k, i)| format!("case {k}: {} break; ", one(self, *k, *i, &l))).collect();
                 format!("switch (v_kind(w, b, {l})) {{ {all}default: {} }}", gone(line))
             }
         }
@@ -462,7 +516,12 @@ impl C<'_> {
                 .iter()
                 .map(|(k, c)| match vec {
                     false => format!("    case {k}: return &{};\n", get(*k, *c)),
-                    true => format!("    case {k}: return v_vec({}, {}, {});\n", get(*k, *c), get(*k, c + 1), get(*k, c + 2)),
+                    true => format!(
+                        "    case {k}: return v_vec({}, {}, {});\n",
+                        get(*k, *c),
+                        get(*k, c + 1),
+                        get(*k, c + 2)
+                    ),
                 })
                 .collect();
             let gives = if vec { "VVec ".to_string() } else { format!("{store} *") };
@@ -491,7 +550,9 @@ impl C<'_> {
             Expr::Local(i) => self.local(*i),
             Expr::Get(p) => self.place(p, 0, line),
             Expr::GetVec(p) => match &p.who {
-                Who::Me => format!("v_vec({}, {}, {})", self.place(p, 0, line), self.place(p, 1, line), self.place(p, 2, line)),
+                Who::Me => {
+                    format!("v_vec({}, {}, {})", self.place(p, 0, line), self.place(p, 1, line), self.place(p, 2, line))
+                }
                 Who::Link(l) => {
                     let l = e!(l);
                     format!("{}(w, b, {l}, {line})", self.reach(p.at.clone(), true))
@@ -514,8 +575,12 @@ impl C<'_> {
                 };
                 format!("({} {op} {})", e!(a), e!(b))
             }
-            Expr::VecBin(op, a, b) => format!("{}({}, {})", if *op == Op::Add { "v_add" } else { "v_sub" }, e!(a), e!(b)),
-            Expr::Scale(op, a, b) => format!("{}({}, {})", if *op == Op::Mul { "v_mul" } else { "v_div" }, e!(a), e!(b)),
+            Expr::VecBin(op, a, b) => {
+                format!("{}({}, {})", if *op == Op::Add { "v_add" } else { "v_sub" }, e!(a), e!(b))
+            }
+            Expr::Scale(op, a, b) => {
+                format!("{}({}, {})", if *op == Op::Mul { "v_mul" } else { "v_div" }, e!(a), e!(b))
+            }
             Expr::Same(t, a, b) => match t {
                 Ty::Vec => format!("v_vec_same({}, {})", e!(a), e!(b)),
                 Ty::Text => format!("(strcmp({}, {}) == 0)", e!(a), e!(b)),
@@ -567,7 +632,8 @@ impl C<'_> {
         for (k, kind) in p.kinds.iter().enumerate() {
             let fails = kind.update.is_some_and(|u| p.funs[u].facts.can_fail) as u8;
             let update = if kind.update.is_some() { format!("update{k}") } else { "0".into() };
-            let _ = writeln!(o, "    {{ {}, columns{k}, {}, {fails}, {update} }},", Quoted(&kind.name), kind.columns.len());
+            let _ =
+                writeln!(o, "    {{ {}, columns{k}, {}, {fails}, {update} }},", Quoted(&kind.name), kind.columns.len());
         }
         o += "    { 0 }\n};\n";
         for t in p.kinds.iter().flat_map(|k| &k.tasks) {
@@ -580,7 +646,8 @@ impl C<'_> {
             for t in &kind.tasks {
                 let f = &p.funs[t.fun];
                 let (i, n) = (t.fun, f.facts.reaches.len());
-                let _ = writeln!(o, "    {{ {}, {k}, sizeof(L{i}), {n}, {}, uses{i} }},", Quoted(&f.shown), self.name(i));
+                let _ =
+                    writeln!(o, "    {{ {}, {k}, sizeof(L{i}), {n}, {}, uses{i} }},", Quoted(&f.shown), self.name(i));
             }
         }
         o += "    { 0 }\n};\nstatic const char *const texts[] = { ";

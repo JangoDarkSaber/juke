@@ -5,7 +5,8 @@ fn world(src: &str) -> World {
     sized(src, 64)
 }
 fn sized(src: &str, max_tasks: u32) -> World {
-    World::new(src, Options { max_tasks, ..Default::default() }).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
+    World::new(src, Options { max_tasks, ..Default::default() })
+        .unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
 }
 fn run(w: &mut World, ticks: u32) {
     for _ in 0..ticks {
@@ -100,7 +101,9 @@ fn one_part_works_the_same_in_every_object() {
         run(&mut w, 1);
         assert!(is_on(&w, who, "health.is_stunned") && num(&w, who, "health.pace") == 0.5 && is_on(&w, guard, "glows"));
         run(&mut w, 31);
-        assert!(!is_on(&w, who, "health.is_stunned") && num(&w, who, "health.pace") == 1.0 && !is_on(&w, guard, "glows"));
+        assert!(
+            !is_on(&w, who, "health.is_stunned") && num(&w, who, "health.pace") == 1.0 && !is_on(&w, guard, "glows")
+        );
         assert_eq!(num(&w, who, "health.amount"), before - 10.0);
     }
     assert_eq!(num(&w, guard, "hits"), 2.0);
@@ -340,7 +343,11 @@ fn mistakes_are_found_before_the_game_runs() {
             .to_string()
     };
     let in_task = |line: &str| {
-        message(&GUARDS.replace("        hits += 1", &format!("        {line}"))).split_once(": ").expect("line").1.to_string()
+        message(&GUARDS.replace("        hits += 1", &format!("        {line}")))
+            .split_once(": ")
+            .expect("line")
+            .1
+            .to_string()
     };
     for (got, want) in [
         (in_update("target.hurt(5)"), "target may be missing. Check it first with \"if target\""),
@@ -364,7 +371,10 @@ fn mistakes_are_found_before_the_game_runs() {
             "41: enemy may be gone by now, because time has passed. Write \"needs enemy\" to end with it, or check \"if enemy\"",
         ),
         (message("object A {\n    x = 1\n    x = 2\n}"), "3: x already means something in A"),
-        (message("object A {\n    b: B\n}\nobject B {\n    n = 1\n}"), "2: B is an object, so this can only be a link to one: B?"),
+        (
+            message("object A {\n    b: B\n}\nobject B {\n    n = 1\n}"),
+            "2: B is an object, so this can only be a link to one: B?",
+        ),
         (message("part P {\n    p: P\n}\nobject A {\n    p: P\n}"), "1: P contains itself"),
         (message("object A {\n    on update {\n        let x = 1 m\n    }\n}"), "3: "),
         (message("object A {\n    function f() {\n        if true { return 1 }\n    }\n}"), "2: "),
@@ -384,7 +394,10 @@ fn broken_code_never_breaks_the_compiler() {
         (seed >> 11) as usize % n
     };
     let player = include_str!("../../game/player.volley");
-    let words: Vec<&str> = GUARDS.split_inclusive([' ', '\n', '(', ')', '.']).chain(player.split_inclusive([' ', '\n', '(', ')', '.'])).collect();
+    let words: Vec<&str> = GUARDS
+        .split_inclusive([' ', '\n', '(', ')', '.'])
+        .chain(player.split_inclusive([' ', '\n', '(', ')', '.']))
+        .collect();
     let (mut fine, mut wrong) = (0, 0);
     for i in 0..20_000 {
         let src = [GUARDS, player][i % 2];
@@ -429,7 +442,9 @@ fn live_edits_keep_the_game_and_refuse_what_does_not_fit() {
         GUARDS.replace(a, b)
     };
     // a new number, a new field and a new kind arrive at once, and the task that is running finishes as it began
-    let next = edit("wind_up = 0.5s", "wind_up = 0.1s").replace("damage = 10", "damage = 20").replace("    hits = 0", "    hits = 0\n    luck = 7")
+    let next = edit("wind_up = 0.5s", "wind_up = 0.1s")
+        .replace("damage = 10", "damage = 20")
+        .replace("    hits = 0", "    hits = 0\n    luck = 7")
         + "\nobject Bear {\n    health: Health\n}";
     w.reload(&next).unwrap_or_else(|e| panic!("{}", e.message));
     assert_eq!((w.tuning(guard, "wind_up"), w.tuning(guard, "damage")), (Some((0.1, false)), Some((3.0, true))));
@@ -448,20 +463,29 @@ fn live_edits_keep_the_game_and_refuse_what_does_not_fit() {
     let refused = |w: &mut World, src: &str| w.reload(src).expect_err("refused");
     attack(&mut w, guard, mage);
     let e = refused(&mut w, &next.replace("    hits = 0\n", "").replace("        hits += 1\n", ""));
-    assert_eq!(e.message, "Guard.hits is still used by \"attack\", which is running on Guard. Save again when it finishes");
+    assert_eq!(
+        e.message,
+        "Guard.hits is still used by \"attack\", which is running on Guard. Save again when it finishes"
+    );
     assert_eq!((e.task.as_str(), e.owner.as_str(), e.field.as_str()), ("attack", "Guard", "Guard.hits"));
     let e = refused(&mut w, &next.replace("    luck = 7", "    luck = 7m"));
-    assert_eq!((e.message.as_str(), e.line), ("Guard.luck changed from a plain number to a distance, which needs a migration", 34));
+    assert_eq!(
+        (e.message.as_str(), e.line),
+        ("Guard.luck changed from a plain number to a distance, which needs a migration", 34)
+    );
     let e = refused(&mut w, &next.replace("object Bear", "object Lion"));
     assert_eq!(e.message, "Bear is still used by objects in the level");
-    let Refusal { code: true, line: 47, message, .. } = refused(&mut w, &next.replace("(damage)", "(damge)")) else { panic!() };
+    let Refusal { code: true, line: 47, message, .. } = refused(&mut w, &next.replace("(damage)", "(damge)")) else {
+        panic!()
+    };
     assert_eq!(message, "damge is not defined");
     let hash = w.hash();
     w.reload(&next).unwrap();
     assert_eq!(hash, w.hash(), "saving the same code again changes nothing");
     run(&mut w, 10);
     assert_eq!(num(&w, guard, "hits"), 3.0);
-    w.reload(&next.replace("    hits = 0\n", "").replace("        hits += 1\n", "")).unwrap_or_else(|e| panic!("{}", e.message));
+    w.reload(&next.replace("    hits = 0\n", "").replace("        hits += 1\n", ""))
+        .unwrap_or_else(|e| panic!("{}", e.message));
     assert!(w.get(guard, "hits").is_none());
     run(&mut w, 10);
     assert!(said(&mut w).is_empty());

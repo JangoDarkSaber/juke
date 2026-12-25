@@ -24,7 +24,8 @@ fn code(update: &str, more: &str) -> String {
     BASE.replace("// UPDATE", update).replace("// MORE", more)
 }
 fn world(src: &str, hz: u32) -> World {
-    World::new(src, Options { hz, max_tasks: 8, ..Default::default() }).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
+    World::new(src, Options { hz, max_tasks: 8, ..Default::default() })
+        .unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
 }
 const JUMP: u32 = 1;
 const DASH: u32 = 2;
@@ -256,14 +257,23 @@ fn clocks_and_boosts_survive_an_edit_and_new_ones_arrive() {
     p.w.reload(&edited).unwrap_or_else(|e| panic!("{}", e.message));
     assert_eq!((0..60).take_while(|_| p.shown(0) == 6.0).count(), 30);
     // turning a clock into something else is refused, and changes nothing
-    let e = p.w.reload(&edited.replace("pause: Countdown", "pause: Stopwatch").replace("pause.start(1s)", "pause.restart()").replace("pause.finished()", "pause.within(1s)"));
+    let e = p.w.reload(
+        &edited
+            .replace("pause: Countdown", "pause: Stopwatch")
+            .replace("pause.start(1s)", "pause.restart()")
+            .replace("pause.finished()", "pause.within(1s)"),
+    );
     assert_eq!(e.unwrap_err().message, "Player.pause changed from a Countdown to a Stopwatch, which needs a migration");
 }
 
 #[test]
 fn mistakes_with_the_library_are_refused_and_explained() {
     for (update, more, why) in [
-        ("clock.start(1s)", "", "a Stopwatch has no function called start. Use it with restart(), clear() and within(...)"),
+        (
+            "clock.start(1s)",
+            "",
+            "a Stopwatch has no function called start. Use it with restart(), clear() and within(...)",
+        ),
         ("pause = 1s", "", "pause is a Countdown. Use it with start(...) and finished()"),
         ("let x = boost", "", "boost is a Boost. Use it with add(...), hold(...) and amount()"),
         ("if pause { return }", "", "pause is a Countdown. Use it with start(...) and finished()"),
@@ -277,8 +287,16 @@ fn mistakes_with_the_library_are_refused_and_explained() {
         ("", "task f() {\nneeds shown\n}", "needs takes someone, but this is a plain number"),
         ("body.run(input.direction * size)", "", "run needs a velocity, but this is a place"),
         ("body.gravity = 20m/s", "", "body.gravity needs an acceleration, but this is a speed"),
-        ("body.on_ground = true", "", "body.on_ground comes from the world outside. Code can read it, but not change it"),
-        ("input.direction.x = 1", "", "input.direction.x comes from the world outside. Code can read it, but not change it"),
+        (
+            "body.on_ground = true",
+            "",
+            "body.on_ground comes from the world outside. Code can read it, but not change it",
+        ),
+        (
+            "input.direction.x = 1",
+            "",
+            "input.direction.x comes from the world outside. Code can read it, but not change it",
+        ),
         ("body.slide(vec(1m, 0m, 0m), 1s)", "", "slide takes time. Write \"wait\" in front of it"),
         ("let s = body.slide(vec(1m, 0m, 0m), 1s)", "", "slide takes time. Write \"wait\" in front of it"),
         ("wait body.slide(vec(1m, 0m, 0m), 1s)", "", "only a task can wait"),
@@ -420,8 +438,17 @@ object Guard {
         if player_link { player_link.speed.add(\"slow\", 0.5, 1s) }
     }
 }";
-const TASKS: [&str; 9] =
-    ["attack", "weak_attack", "broken_attack", "give_up", "attack_again", "open_for", "watch", "long_slow", "short_slow"];
+const TASKS: [&str; 9] = [
+    "attack",
+    "weak_attack",
+    "broken_attack",
+    "give_up",
+    "attack_again",
+    "open_for",
+    "watch",
+    "long_slow",
+    "short_slow",
+];
 fn game(wind_up: &str) -> String {
     GAME.replace("WIND_UP", wind_up)
 }
@@ -524,7 +551,10 @@ fn a_live_edit_lets_a_running_task_finish_what_it_holds() {
     let mut s = scene("attack");
     let without = game("1s").lines().filter(|l| !l.contains("stunned")).collect::<Vec<_>>().join("\n");
     let message = s.w.reload(&without).unwrap_err().message;
-    assert_eq!(message, "Player.stunned is still used by \"attack\", which is running on Guard. Save again when it finishes");
+    assert_eq!(
+        message,
+        "Player.stunned is still used by \"attack\", which is running on Guard. Save again when it finishes"
+    );
     s.run(1);
     assert!(s.is_on(s.ada, "is_stunned"), "a refused edit changes nothing");
     s.run(31);
@@ -631,7 +661,8 @@ fn a_task_that_just_finished_was_not_stopped() {
 
 #[test]
 fn a_start_that_is_refused_leaves_the_old_task_alone() {
-    let mut w = World::new(&game("1s"), Options { max_tasks: 1, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.message));
+    let mut w = World::new(&game("1s"), Options { max_tasks: 1, ..Default::default() })
+        .unwrap_or_else(|e| panic!("{}", e.message));
     let guard = w.spawn("Guard", "Guard", 0).unwrap();
     let ada = w.spawn("Player", "Ada", 1).unwrap();
     let mut s = Scene { w, guard, other: guard, ada };

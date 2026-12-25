@@ -135,7 +135,9 @@ fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
         let folder = Folder::new()?;
         let library = Library::open(&compile(&folder.0, "game", &c::write(&p, file), speed)?)?;
         // SAFETY: every game has this function, and it hands over a table that lives as long as the library.
-        let game = unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("volley_game")) }();
+        let game = unsafe {
+            std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("volley_game"))
+        }();
         Ok(Code { game, _library: library, _folder: folder })
     };
     make().map_err(|message| Refusal { code: true, message, ..Default::default() })

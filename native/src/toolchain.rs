@@ -14,8 +14,15 @@ pub enum Speed {
 }
 /// How every C file is compiled. The compiler may not reorder or merge calculations with numbers: that could change
 /// the last bit of a result, and with it the game.
-const ALWAYS: [&str; 7] =
-    ["-std=gnu11", "-ffp-contract=off", "-fno-fast-math", "-g", "-Wall", "-Wno-unused-function", "-Wno-unknown-warning-option"];
+const ALWAYS: [&str; 7] = [
+    "-std=gnu11",
+    "-ffp-contract=off",
+    "-fno-fast-math",
+    "-g",
+    "-Wall",
+    "-Wno-unused-function",
+    "-Wno-unknown-warning-option",
+];
 
 pub struct Library(*mut c_void);
 #[cfg(unix)]
@@ -84,10 +91,12 @@ impl Drop for Library {
 pub fn compiler() -> Result<&'static str, String> {
     static FOUND: OnceLock<Option<String>> = OnceLock::new();
     let works = |c: &String| Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success());
-    let find = || std::env::var("VOLLEY_CC").ok().into_iter().chain(["clang", "cc", "gcc"].map(String::from)).find(works);
-    FOUND.get_or_init(find).as_deref().ok_or_else(|| {
-        "no C compiler was found. Install clang, or say where one is in the variable VOLLEY_CC".into()
-    })
+    let find =
+        || std::env::var("VOLLEY_CC").ok().into_iter().chain(["clang", "cc", "gcc"].map(String::from)).find(works);
+    FOUND
+        .get_or_init(find)
+        .as_deref()
+        .ok_or_else(|| "no C compiler was found. Install clang, or say where one is in the variable VOLLEY_CC".into())
 }
 
 /// A folder of our own that goes away with the last thing that is loaded from it.
@@ -123,7 +132,10 @@ pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathB
     }
     let out = run.output().map_err(|e| format!("cannot run {}: {e}", compiler().unwrap_or("clang")))?;
     if !out.status.success() {
-        return Err(format!("the C compiler refused what Volley made. That is a mistake in Volley:\n{}", String::from_utf8_lossy(&out.stderr)));
+        return Err(format!(
+            "the C compiler refused what Volley made. That is a mistake in Volley:\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        ));
     }
     Ok(to)
 }
