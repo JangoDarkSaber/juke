@@ -5,6 +5,7 @@
 #ifndef VOLLEY_RT_H
 #define VOLLEY_RT_H
 #include <math.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
@@ -24,6 +25,7 @@ typedef struct VEffect { int64_t name; uint64_t until; float amount; int32_t is_
 typedef struct VList { VEffect *at; int64_t count; } VList;
 
 enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST };
+enum { V_L_NUM, V_L_VEC, V_L_BOOL, V_L_TEXT, V_L_LINK, V_L_COUNT };
 enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
 enum { V_DONE, V_LATER, V_OVER };
 enum { V_NEEDS = 4, V_DEPTH = 64, V_BUDGET = 20000 };
@@ -39,14 +41,18 @@ typedef struct VKindInfo {
     int column_count, update_fails;
     void (*update)(VWorld *, const struct VBound *, int from);
 } VKindInfo;
+/* One local that a task keeps while it waits, and what it is. */
+typedef struct VLocalInfo { int offset, type; } VLocalInfo;
 typedef struct VTaskInfo {
     const char *name;
-    int kind, size, use_count;
+    int kind, size, use_count, local_count;
     int (*turn)(VWorld *, const struct VBound *, struct VTask *);
     const int *uses; /* every value that it can touch: kind and column, in pairs */
+    const VLocalInfo *locals;
 } VTaskInfo;
 typedef struct VGame {
     int abi, kind_count, task_count, text_count;
+    uint64_t code; /* a different number for every different program */
     const VKindInfo *kinds;
     const VTaskInfo *tasks;
     const char *const *texts;
@@ -71,7 +77,7 @@ typedef struct VTask {
     int32_t state, phase, next;
 } VTask;
 typedef struct VPlace { uint32_t generation; int32_t kind, row, first_task; uint64_t host_id; char *name; } VPlace;
-/* Objects of one kind, in the order of their places. */
+/* Objects of one kind, the oldest first. Which place somebody got in memory decides nothing. */
 typedef struct VKind { int32_t rows; int32_t *place; } VKind;
 
 /* What compiled code can ask of the world. */

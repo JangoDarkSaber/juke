@@ -1,0 +1,97 @@
+// A game for native/tests/replay.rs. It has a little of everything, so that every machine has to agree on everything.
+part Health {
+    tuning { max = 100 }
+    amount = max
+    speed: Boost
+    stunned: Flag
+
+    function hurt(damage: number) {
+        amount = max(amount - damage, 0)
+        speed.add("hurt", 0.7, 0.8s)
+    }
+    task regain() {
+        wait 1.5s
+        amount = min(amount + 25, max)
+        wait 0.7s
+        amount = min(amount + amount / 7, max)
+    }
+}
+object Runner {
+    tuning {
+        run_speed = 6m/s
+        jump_speed = 7.5m/s
+        gravity = 20m/s^2
+        dash_time = 0.15s
+    }
+    body: Body
+    input: Input
+    health: Health
+    on_ledge: Stopwatch
+    lean: Direction
+    ready: Countdown
+
+    on update {
+        body.gravity = gravity
+        lean = lerp(lean, input.direction, 0.2)
+        let pace = run_speed * health.speed.amount()
+        if health.stunned.is_on() { pace = pace / 3 }
+        body.run(lean * pace)
+        if body.on_ground { on_ledge.restart() }
+        if input.jump.pressed and on_ledge.within(0.1s) {
+            body.velocity.y = jump_speed
+            on_ledge.clear()
+        }
+        if input.dash.pressed and ready.finished() and not lean.is_zero() {
+            ready.start(0.5s)
+            start dash(lean.normalized(), 1.3)
+        }
+        if health.amount < 40 { start health.regain() }
+        if health.amount <= 0 {
+            health.amount = health.max
+            say("a new life")
+        }
+    }
+    task dash(way: Direction, far: number) {
+        health.speed.hold("dash", 1.0 + far / 3)
+        wait body.slide(way * 0.9m * far, dash_time)
+        wait 0.05s
+        wait body.slide(-way * 0.2m, dash_time * 2)
+    }
+}
+object Guard {
+    tuning {
+        wind_up = 0.4s
+        damage = 13.7
+        patience = 3
+    }
+    body: Body
+    target: Runner?
+    calm: Countdown
+    hits = 0
+    angle = 0
+    mood = 0.5
+
+    on update {
+        angle += 1.1 * dt / 1s
+        mood = lerp(mood, angle - hits / 7, 0.03)
+        body.velocity = vec(mood, 0, 1 / (1 + angle * angle)) * 1m/s
+        if target and calm.finished() {
+            calm.start(1.1s)
+            start attack(target.health, hits)
+        }
+        if hits > patience {
+            stop attack
+            hits = 0
+        }
+    }
+    task attack(enemy: Health, before: number) {
+        needs enemy
+        enemy.stunned.hold()
+        enemy.speed.hold("fear", 0.9)
+        wait wind_up
+        enemy.hurt(damage + before)
+        hits += 1
+        wait wind_up * 0.5
+        enemy.hurt(damage / 3)
+    }
+}

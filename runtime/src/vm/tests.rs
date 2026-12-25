@@ -246,6 +246,23 @@ fn a_live_edit_lets_a_running_task_finish_what_it_holds() {
     s.w.reload(&without).unwrap_or_else(|r| panic!("{}", r.message));
 }
 
+/// The same fields everywhere, and a task that is in the middle of something else.
+#[test]
+fn the_hash_sees_what_a_waiting_task_is_in_the_middle_of() {
+    let make = |task: &str, who: usize| {
+        let mut w = world(8);
+        let guards = [w.spawn("Guard", "G", 0).unwrap(), w.spawn("Guard", "H", 1).unwrap()];
+        let players = [w.spawn("Player", "Ada", 2).unwrap(), w.spawn("Player", "Bo", 3).unwrap()];
+        assert!(w.go(task, "left", guards[who / 2], players[who % 2]));
+        w.run(1);
+        w.hash()
+    };
+    let same = make("watch", 0);
+    assert_eq!(same, make("watch", 0));
+    assert_ne!(same, make("watch", 1), "another player in a local");
+    assert_ne!(same, make("watch", 2), "another guard has the task");
+}
+
 /// The door that stayed open forever when every argument counted as a need.
 #[test]
 fn handing_someone_to_a_task_does_not_tie_the_task_to_them() {

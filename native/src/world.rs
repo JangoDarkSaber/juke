@@ -33,13 +33,15 @@ pub struct Move {
 #[repr(C)]
 struct RawMessage {
     is_fault: u32,
-    reserved: u32,
+    was_undone: u32,
     tick: u64,
     text: [c_char; 256],
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Message {
     pub fault: bool,
+    /// Said by a step that failed later. Everything else that the step did has been put back.
+    pub undone: bool,
     pub tick: u64,
     pub text: String,
 }
@@ -239,9 +241,10 @@ impl World {
         // SAFETY: a struct of numbers, for which zero is fine.
         let mut m: RawMessage = unsafe { std::mem::zeroed() };
         let found = unsafe { (self.rt.vr_message)(self.raw, endings as c_int, &mut m) } != 0;
-        found.then(|| Message { fault: m.is_fault != 0, tick: m.tick, text: text(&m.text) })
+        found.then(|| Message { fault: m.is_fault != 0, undone: m.was_undone != 0, tick: m.tick, text: text(&m.text) })
     }
-    /// Errors, and what the game says.
+    /// Errors, and what the game says. These are for whoever makes the game, and no part of it: they are told at once,
+    /// and stay when a step is undone.
     pub fn next_message(&mut self) -> Option<Message> {
         self.next(false)
     }
@@ -297,7 +300,9 @@ impl World {
         let at = v.as_ref().map_or(std::ptr::null(), |v| v as *const f32);
         unsafe { (self.rt.vr_set_tuning)(self.raw, who, c_text(name).as_ptr(), at) != 0 }
     }
-    /// The same inputs give the same hash after every tick.
+    /// The state in one number. Two worlds with the same number go on in the same way, given the same inputs and edits:
+    /// it covers values, which tuning is an object's own, effects, the code, and what each waiting task is in the
+    /// middle of. It leaves out what makes no difference, such as names and places in memory.
     pub fn hash(&self) -> u64 {
         unsafe { (self.rt.vr_hash)(self.raw) }
     }

@@ -333,11 +333,12 @@ object Horn {
     assert!(w.despawn(all[1]) && w.despawn(all[3]));
     all[1] = w.spawn("Horn", "new", 0).unwrap();
     all[3] = w.spawn("Horn", "new", 0).unwrap();
+    all = [0, 2, 4, 1, 3].map(|i| all[i]).to_vec();
     for i in 0..4 {
         assert!(w.set(all[i], "next", Value::Link(all[i + 1])))
     }
     run(&mut w, 1);
-    // everyone finds what the one before has just written, so the turns went by place
+    // everyone finds what the one before has just written, so the turns went by age
     assert_eq!(all.iter().map(|h| num(&w, *h, "first")).collect::<Vec<_>>(), [0.0, 1.0, 2.0, 3.0, 4.0]);
     assert!(w.spawn("Drum", "D", 0).is_none() && !w.tick(&[Input::new(Link(7), 0.0, 0.0, true, false, false)]));
 }

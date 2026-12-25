@@ -677,14 +677,27 @@ impl C<'_> {
             let f = &p.funs[t.fun];
             let uses: String = f.facts.reaches.iter().map(|u| format!("{}, {}, ", u.0, u.1)).collect();
             let _ = writeln!(o, "static const int uses{}[] = {{ {uses}0 }};", t.fun);
+            let kind = |t: Ty| match t {
+                Ty::Num => "V_L_NUM",
+                Ty::Vec => "V_L_VEC",
+                Ty::Bool => "V_L_BOOL",
+                Ty::Text => "V_L_TEXT",
+                Ty::Link => "V_L_LINK",
+                Ty::Count => "V_L_COUNT",
+            };
+            let i = t.fun;
+            let all: String = (0..f.locals.len())
+                .map(|l| format!("{{ offsetof(L{i}, {}), {} }}, ", local(f, l), kind(f.locals[l].1)))
+                .collect();
+            let _ = writeln!(o, "static const VLocalInfo locals{i}[] = {{ {all}{{ 0 }} }};");
         }
         o += "static const VTaskInfo tasks[] = {\n";
         for (k, kind) in p.kinds.iter().enumerate() {
             for t in &kind.tasks {
                 let f = &p.funs[t.fun];
                 let (i, n) = (t.fun, f.facts.reaches.len());
-                let _ =
-                    writeln!(o, "    {{ {}, {k}, sizeof(L{i}), {n}, {}, uses{i} }},", Quoted(&f.shown), self.name(i));
+                let (name, turn, locals) = (Quoted(&f.shown), self.name(i), f.locals.len());
+                let _ = writeln!(o, "    {{ {name}, {k}, sizeof(L{i}), {n}, {locals}, {turn}, uses{i}, locals{i} }},");
             }
         }
         o += "    { 0 }\n};\nstatic const char *const texts[] = { ";
@@ -694,10 +707,11 @@ impl C<'_> {
         let count: usize = p.kinds.iter().map(|k| k.tasks.len()).sum();
         let _ = writeln!(
             o,
-            "0 }};\nstatic const VGame game = {{ VOLLEY_RT_ABI, {}, {count}, {}, kinds, tasks, texts }};\n\
+            "0 }};\nstatic const VGame game = {{ VOLLEY_RT_ABI, {}, {count}, {}, {:#x}u, kinds, tasks, texts }};\n\
              V_EXPORT const VGame *volley_game(void) {{ return &game; }}",
             p.kinds.len(),
-            p.texts.len()
+            p.texts.len(),
+            p.id()
         );
         self.out += &o
     }

@@ -157,14 +157,27 @@ impl Both {
     }
     fn spawn(&mut self, kind: &str, name: &str, id: u64) -> (Handle, native::Link) {
         let (a, b) = (self.old.spawn(kind, name, id).expect("kind"), self.new.spawn(kind, name, id).expect("kind"));
-        // the reference gives a body a place of its own, right before its object
-        assert_eq!((a.slot / 2, a.generation), ((b.0 >> 32) as u32, b.0 as u32), "the same place");
         self.all.push((a, b));
         (a, b)
     }
     fn despawn(&mut self, i: usize) {
         let (a, b) = self.all.remove(i);
         assert!(self.old.despawn(a) && self.new.despawn(b));
+        // Here a newcomer goes last. In the reference it gets the first free place, and goes when that place comes
+        // up. So there, places that came free are filled with nobody.
+        for p in self.old.places.iter_mut().filter(|p| p.obj.is_none()) {
+            p.generation += 1;
+            p.obj = Some(Obj {
+                ty: "nobody".into(),
+                name: "nobody".into(),
+                host_id: 0,
+                on_ground: false,
+                motion: None,
+                fields: vec![],
+                owner: None,
+                started: vec![],
+            })
+        }
     }
     fn tick(&mut self, inputs: &[(usize, Input, bool)]) {
         let new: Vec<_> =
@@ -178,15 +191,17 @@ impl Both {
         assert!(self.new.tick(&new));
     }
     fn compare(&mut self, what: &str) -> Result<(), String> {
-        let (a, b) = (&self.old.moves, self.new.moves());
-        let same_move = |x: &Move, y: &native::Move| {
-            (x.object.slot / 2, x.object.generation, x.host_id)
-                == ((y.object.0 >> 32) as u32, y.object.0 as u32, y.host_id)
-                && x.d.iter().zip(y.d).all(|(x, y)| same(*x, y))
+        // who moved, by age, because the two list the moves in another order
+        let nth = |f: &dyn Fn(&(Handle, native::Link)) -> bool| self.all.iter().position(f).expect("in the level");
+        let mut a: Vec<_> = self.old.moves.iter().map(|m| (nth(&|x| x.0 == m.object), m.host_id, m.d)).collect();
+        let mut b: Vec<_> = self.new.moves().iter().map(|m| (nth(&|x| x.1 == m.object), m.host_id, m.d)).collect();
+        a.sort_by_key(|m| m.0);
+        b.sort_by_key(|m| m.0);
+        let same_move = |x: &(usize, u64, [f32; 3]), y: &(usize, u64, [f32; 3])| {
+            (x.0, x.1) == (y.0, y.1) && x.2.iter().zip(y.2).all(|(x, y)| same(*x, y))
         };
-        if a.len() != b.len() || !a.iter().zip(b).all(|(x, y)| same_move(x, y)) {
-            let show: Vec<_> = a.iter().map(|m| (m.object.slot / 2, m.d)).collect();
-            return Err(format!("{what}: moves\n{show:?}\n{b:?}"));
+        if a.len() != b.len() || !a.iter().zip(&b).all(|(x, y)| same_move(x, y)) {
+            return Err(format!("{what}: moves\n{a:?}\n{b:?}"));
         }
         let tidy = |s: String| {
             s.replace("Player.update", "update").replace("A.update", "a_update").replace("B.update", "b_update")

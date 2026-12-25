@@ -9,6 +9,14 @@ pub struct Program {
     pub funs: Vec<Fun>,
     pub texts: Vec<Name>,
 }
+impl Program {
+    /// A number for this program: the same on every machine, and another one if anything but a comment, a space or the
+    /// name of the file changes. Lines count, because messages name them.
+    pub fn id(&self) -> u64 {
+        let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x100000001b3);
+        format!("{self:?}").bytes().fold(0xcbf29ce484222325, mix)
+    }
+}
 /// One kind of object, with the fields of its parts next to its own.
 #[derive(Debug)]
 pub struct Kind {

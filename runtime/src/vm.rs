@@ -1222,6 +1222,7 @@ impl World {
                         add(&id.to_le_bytes())
                     }
                 }
+                Val::Text(t) => add(t.as_bytes()),
                 _ => add(&[0]),
             }
         }
@@ -1254,6 +1255,19 @@ impl World {
             add(&t.id.to_le_bytes());
             add(&t.wake.to_le_bytes());
             add(t.fun.name.as_bytes());
+            // and what it is in the middle of
+            for who in [&t.owner].into_iter().chain(&t.needs) {
+                val(&Val::Handle(*who), &mut add)
+            }
+            add(&t.stepped.map_or(0, |at| at + 1).to_le_bytes());
+            add(&t.stands_in_for.unwrap_or(0).to_le_bytes());
+            if let Some(f) = &t.frame {
+                add(&f.ip.to_le_bytes());
+                add(format!("{:?}{:?}", f.code.ops, f.code.consts).as_bytes());
+                for v in f.slots.iter().chain(&f.stack) {
+                    add(format!("{v:?}").as_bytes())
+                }
+            }
         }
         h
     }

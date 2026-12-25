@@ -29,7 +29,7 @@ typedef struct Kind {
     int role[V_ROLES]; /* the first column with that role, or -1 */
 } Kind;
 typedef struct Version { struct Version *next; VBound b; int task_count; } Version;
-typedef struct VMessage { uint32_t is_fault, reserved; uint64_t tick; char text[256]; } VMessage;
+typedef struct VMessage { uint32_t is_fault, was_undone; uint64_t tick; char text[256]; } VMessage;
 typedef struct Ring { VMessage *at; int first, count; } Ring;
 typedef struct VInput { VLink object; float x, y; uint32_t flags, reserved; } VInput;
 typedef struct VMove { VLink object; uint64_t host_id; float dx, dy, dz; uint32_t reserved; } VMove;
@@ -53,11 +53,11 @@ typedef struct World {
     char **texts;
     int text_count;
     Ring messages, endings, new_endings;
+    int said; /* messages of the step that is running */
     Fault *faults;
     int fault_count;
     VMove *moves;
     int move_count, move_room;
-    struct Bodies *bodies; /* for each kind, where its bodies are kept */
     Later *later;
     int later_count, later_room;
     jmp_buf stop;
@@ -156,6 +156,7 @@ static void later(World *w, void *if_kept, void *if_undone) {
 }
 static void finish_step(VWorld *v) {
     World *w = (World *)v;
+    w->said = 0;
     for (int i = 0; i < w->later_count; i++) free(w->later[i].if_kept);
     w->later_count = 0;
     VMessage m;
@@ -174,6 +175,10 @@ static void undo_step(World *w) {
         v->log_used -= ((size + 7) & ~(uint64_t)7) + 16;
         memcpy(at, v->log + v->log_used, size);
     }
+    /* What was said helps to find the error, so it stays. It is marked, because what it tells about has not happened. */
+    for (int i = 1; i <= w->said && i <= w->messages.count; i++)
+        w->messages.at[(w->messages.first + w->messages.count - i) % LAST_MESSAGES].was_undone = 1;
+    w->said = 0;
     for (int i = 0; i < w->later_count; i++) free(w->later[i].if_undone);
     w->later_count = w->new_endings.count = v->unfinished = 0;
 }
@@ -266,7 +271,11 @@ static void need(VWorld *v, VLink who, int line) {
     }
     fault(v, line, "A task can need four others at most");
 }
-static void say(VWorld *v, const char *text) { note((World *)v, 0, text); }
+static void say(VWorld *v, const char *text) {
+    World *w = (World *)v;
+    note(w, 0, text);
+    if (v->careful) w->said++, v->unfinished = 1;
+}
 
 /* --- effects -------------------------------------------------------------------------------------------------- */
 static int32_t in_order(float f) { /* every number has its place, even those that are not numbers */
@@ -330,17 +339,17 @@ static void make_room(Kind *k, VKind *seen, int room) {
     seen->place = more(seen->place, (size_t)room * sizeof(int32_t));
     k->room = room;
 }
-static void shift(Kind *k, VKind *seen, int row, int by) {
-    size_t n = (size_t)(seen->rows - row);
+/* Everyone after this one moves up, so the oldest stay first. */
+static void take_row(Kind *k, VKind *seen, int row) {
+    size_t n = (size_t)(--seen->rows - row);
     for (int i = 0; i < k->count; i++) {
         Col *c = k->cols[i];
         size_t wide = WIDTH[c->store];
         char *at = (char *)c->c.data + (size_t)row * wide;
-        memmove(at + (by > 0 ? wide : 0), at + (by > 0 ? 0 : wide), (by > 0 ? n : n - 1) * wide);
-        if (c->own) memmove(c->own + row + (by > 0), c->own + row + (by < 0), by > 0 ? n : n - 1);
+        memmove(at, at + wide, n * wide);
+        if (c->own) memmove(c->own + row, c->own + row + 1, n);
     }
-    memmove(seen->place + row + (by > 0), seen->place + row + (by < 0), (by > 0 ? n : n - 1) * sizeof(int32_t));
-    seen->rows += by;
+    memmove(seen->place + row, seen->place + row + 1, n * sizeof(int32_t));
 }
 static int find_kind(const World *w, const char *name) {
     for (int i = 0; i < w->v.kind_count; i++) if (!strcmp(w->kinds[i].name, name)) return i;
@@ -366,16 +375,13 @@ V_EXPORT VLink vr_spawn(World *w, const char *kind, const char *name, uint64_t h
     }
     w->first_free = p + 1;
     VKind *seen = &v->kinds[k];
-    int row = seen->rows;
-    while (row > 0 && seen->place[row - 1] > p) row--;
-    if (seen->rows == w->kinds[k].room) make_room(&w->kinds[k], seen, seen->rows ? seen->rows * 2 : 16);
-    shift(&w->kinds[k], seen, row, 1);
+    int row = seen->rows++; /* newcomers go last, whichever place they get */
+    if (row == w->kinds[k].room) make_room(&w->kinds[k], seen, row ? row * 2 : 16);
     for (int i = 0; i < w->kinds[k].count; i++) {
         set_first(w->kinds[k].cols[i], row);
         if (w->kinds[k].cols[i]->own) w->kinds[k].cols[i]->own[row] = 0;
     }
     seen->place[row] = p;
-    for (int i = row + 1; i < seen->rows; i++) v->places[seen->place[i]].row = i;
     size_t n = strlen(name) + 1;
     VPlace *at = &v->places[p];
     *at = (VPlace){ .generation = at->generation + 1, .kind = k, .row = row, .first_task = -1, .host_id = host_id, .name = get(n) };
@@ -400,7 +406,7 @@ V_EXPORT int vr_despawn(World *w, VLink who) {
     VKind *seen = &v->kinds[p->kind];
     int row = p->row;
     for (int i = 0; i < k->count; i++) if (k->cols[i]->store == V_LIST) free(((VList *)k->cols[i]->c.data)[row].at);
-    shift(k, seen, row, -1);
+    take_row(k, seen, row);
     for (int i = row; i < seen->rows; i++) v->places[seen->place[i]].row = i;
     free(p->name);
     if (w->first_free > (int)(who >> 32)) w->first_free = (int)(who >> 32);
@@ -475,62 +481,45 @@ static Col *role(const World *w, int kind, int which, int i) {
     int at = w->kinds[kind].role[which];
     return at < 0 ? NULL : w->kinds[kind].cols[at + i];
 }
-typedef struct Bodies { float *velocity[3], *push[3], *gravity; _Bool *moves, *ground; } Bodies;
-/* Works out this tick's movement for one body, if gameplay code moves it. */
-static void move_body(World *w, const Bodies *b, int row, int32_t place) {
-    float dt = w->v.dt, *up = &b->velocity[1][row], *gravity = &b->gravity[row];
-    if (!b->moves[row]) return;
-    if (b->ground[row] && *up < 0) *up = 0;
-    /* Move at the average of this tick's start and end speeds, so the tick rate cannot change a jump */
-    float fall = *gravity * dt;
-    *up -= fall;
-    b->push[1][row] += fall * dt * 0.5f;
-    float d[3];
-    for (int i = 0; i < 3; i++) {
-        d[i] = b->velocity[i][row] * dt + b->push[i][row];
-        b->push[i][row] = 0;
-    }
-    const VPlace *p = &w->v.places[place];
-    if (isfinite(d[0]) && isfinite(d[1]) && isfinite(d[2])) {
-        w->moves[w->move_count++] = (VMove){ (VLink)(uint32_t)place << 32 | p->generation, p->host_id, d[0], d[1], d[2], 0 };
-        return;
-    }
-    for (int i = 0; i < 3; i++) b->velocity[i][row] = 0;
-    *gravity = 0;
-    char text[256];
-    snprintf(text, sizeof text, "%.150s cannot move, because its velocity or gravity is not a number", p->name);
-    note(w, 1, text);
-}
-/* By place, whatever kind of object is there. */
+/* Works out this tick's movement for every body that gameplay code moves. */
 static void move_bodies(World *w) {
     VWorld *v = &w->v;
-    int with_body = 0, last = 0;
+    float dt = v->dt;
     w->move_count = 0;
-    w->bodies = more(w->bodies, (size_t)v->kind_count * sizeof(Bodies));
-    for (int k = 0; k < v->kind_count; k++) {
-        Bodies *b = &w->bodies[k];
-        memset(b, 0, sizeof *b);
-        if (!role(w, k, V_MOVES, 0) || !v->kinds[k].rows) continue;
-        for (int i = 0; i < 3; i++) {
-            b->velocity[i] = role(w, k, V_VELOCITY, i)->c.data;
-            b->push[i] = role(w, k, V_PUSH, i)->c.data;
-        }
-        b->gravity = role(w, k, V_GRAVITY, 0)->c.data;
-        b->moves = role(w, k, V_MOVES, 0)->c.data;
-        b->ground = role(w, k, V_GROUND, 0)->c.data;
-        with_body++;
-        last = k;
-    }
-    if (with_body && w->move_room < v->place_count) {
+    if (w->move_room < v->place_count) {
         w->move_room = v->place_count;
         w->moves = more(w->moves, (size_t)w->move_room * sizeof(VMove));
     }
-    if (with_body == 1) {
-        for (int row = 0; row < v->kinds[last].rows; row++) move_body(w, &w->bodies[last], row, v->kinds[last].place[row]);
-    } else if (with_body) {
-        for (int p = 0; p < v->place_count; p++) {
-            const VPlace *at = &v->places[p];
-            if (at->kind >= 0 && w->bodies[at->kind].moves) move_body(w, &w->bodies[at->kind], at->row, p);
+    for (int k = 0; k < v->kind_count; k++) {
+        if (!role(w, k, V_MOVES, 0)) continue;
+        float *velocity[3], *push[3], *gravity = role(w, k, V_GRAVITY, 0)->c.data;
+        const _Bool *moves = role(w, k, V_MOVES, 0)->c.data, *ground = role(w, k, V_GROUND, 0)->c.data;
+        for (int i = 0; i < 3; i++) {
+            velocity[i] = role(w, k, V_VELOCITY, i)->c.data;
+            push[i] = role(w, k, V_PUSH, i)->c.data;
+        }
+        for (int row = 0; row < v->kinds[k].rows; row++) {
+            if (!moves[row]) continue;
+            if (ground[row] && velocity[1][row] < 0) velocity[1][row] = 0;
+            /* Move at the average of this tick's start and end speeds, so the tick rate cannot change a jump */
+            float fall = gravity[row] * dt, d[3];
+            velocity[1][row] -= fall;
+            push[1][row] += fall * dt * 0.5f;
+            for (int i = 0; i < 3; i++) {
+                d[i] = velocity[i][row] * dt + push[i][row];
+                push[i][row] = 0;
+            }
+            int32_t place = v->kinds[k].place[row];
+            const VPlace *p = &v->places[place];
+            if (isfinite(d[0]) && isfinite(d[1]) && isfinite(d[2])) {
+                w->moves[w->move_count++] = (VMove){ (VLink)(uint32_t)place << 32 | p->generation, p->host_id, d[0], d[1], d[2], 0 };
+                continue;
+            }
+            for (int i = 0; i < 3; i++) velocity[i][row] = 0;
+            gravity[row] = 0;
+            char text[256];
+            snprintf(text, sizeof text, "%.150s cannot move, because its velocity or gravity is not a number", p->name);
+            note(w, 1, text);
         }
     }
 }
@@ -767,7 +756,7 @@ V_EXPORT void vr_free(World *w) {
         free((void *)o->b.at), free((void *)o->b.kind_of), free((void *)o->b.rows), free((void *)o->b.texts), free(o);
     }
     free(w->kinds), free(v->kinds), free(v->tasks), free(v->places), free(v->log), free(w->free_slots), free(w->order), free(w->texts);
-    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->gone), free(w->bodies), free(w);
+    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->gone), free(w);
 }
 V_EXPORT const VMove *vr_moves(const World *w, size_t *count) { *count = (size_t)w->move_count; return w->moves; }
 V_EXPORT int vr_message(World *w, int endings, VMessage *out) { return take_message(endings ? &w->endings : &w->messages, out); }
@@ -803,42 +792,98 @@ V_EXPORT int vr_set_tuning(World *w, VLink who, const char *name, const float *v
     NUM(c, row) = value ? *value : c->first;
     return 1;
 }
-/* The same inputs must give the same hash after every tick. */
+/* --- the state in one number ---------------------------------------------------------------------------------- */
+/* Two worlds with the same hash go on in the same way, given the same inputs and edits. So everything that can make a
+ * difference later is in here: besides the values, which of them are an object's own, which code is running, and what
+ * every waiting task is in the middle of. Left out is what makes no difference: where something is kept in memory,
+ * effects that are over, this tick's input, names, and messages. */
 static uint64_t mix(uint64_t h, const void *at, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ ((const unsigned char *)at)[i]) * 0x100000001b3u;
     return h;
 }
+static uint64_t mix_whole(uint64_t h, int64_t n) { return mix(h, &n, 8); }
+static uint64_t mix_text(uint64_t h, const char *text) { return mix(h, text, strlen(text) + 1); }
 static uint64_t mix_float(uint64_t h, float f) {
     uint32_t bits;
     memcpy(&bits, &f, 4);
     if (f != f) bits = 0x7fc00000; /* there are many ways to say "not a number", and they all mean the same */
     return mix(h, &bits, 4);
 }
-V_EXPORT uint64_t vr_hash(const World *w) {
+/* Somebody is known by kind and age. All who are gone are the same nobody. */
+static uint64_t mix_link(uint64_t h, const World *w, VLink who) {
+    if (!v_exists(&w->v, who)) return mix_whole(h, -1);
+    const VPlace *p = &w->v.places[who >> 32];
+    return mix_whole(mix_text(h, w->kinds[p->kind].name), p->row);
+}
+/* Which of the tasks this is, counted in the order in which they were started. */
+static int64_t nth_task(const World *w, uint64_t id) {
+    int64_t n = 0;
+    for (int i = 0; i < w->order_count; i++) {
+        const VTask *t = task(w, w->order[i]);
+        if (t && (t->id == id || t->stands_in_for == id)) return n;
+        n += t != NULL;
+    }
+    return -1;
+}
+static uint64_t mix_effects(uint64_t h, World *w, const VList *l) {
+    for (int64_t i = 0; i < l->count; i++) {
+        const VEffect *e = &l->at[i];
+        if (!is_active(&w->v, e)) continue;
+        if (e->name >= 0) h = mix_text(h, w->texts[e->name]);
+        h = mix_whole(mix_float(h, e->amount), e->is_task ? -2 - nth_task(w, e->until) : (int64_t)e->until);
+    }
+    return mix_whole(h, -1);
+}
+static uint64_t mix_task(uint64_t h, const World *w, const VTask *t) {
+    h = mix_link(mix_text(mix_whole(h, (int64_t)t->bound->game->code), t->info->name), w, t->owner);
+    h = mix_whole(mix_whole(mix_whole(h, t->wake), t->stepped), t->state);
+    for (int i = 0; i < V_NEEDS; i++) if (t->needs[i]) h = mix_link(h, w, t->needs[i]);
+    for (int i = 0; i < t->info->local_count; i++) {
+        const VLocalInfo *l = &t->info->locals[i];
+        const char *at = (const char *)t->locals + l->offset;
+        const VVec *v = (const void *)at;
+        switch (l->type) {
+        case V_L_NUM: h = mix_float(h, *(const float *)(const void *)at); break;
+        case V_L_VEC: h = mix_float(mix_float(mix_float(h, v->x), v->y), v->z); break;
+        case V_L_BOOL: h = mix_whole(h, *(const _Bool *)at); break;
+        case V_L_TEXT: h = mix_text(h, *(const char *const *)(const void *)at ? *(const char *const *)(const void *)at : ""); break;
+        case V_L_LINK: h = mix_link(h, w, *(const VLink *)(const void *)at); break;
+        default: h = mix_whole(h, *(const int64_t *)(const void *)at);
+        }
+    }
+    return h;
+}
+V_EXPORT uint64_t vr_hash(World *w) {
     const VWorld *v = &w->v;
-    uint64_t h = mix(0xcbf29ce484222325u, &v->tick, 8);
-    for (int p = 0; p < v->place_count; p++) {
-        const VPlace *at = &v->places[p];
-        h = mix(h, &at->generation, 4);
-        if (at->kind < 0) continue;
-        const Kind *k = &w->kinds[at->kind];
-        h = mix(h, k->name, strlen(k->name));
-        for (int i = 0; i < k->count; i++) {
-            const Col *c = k->cols[i];
-            const char *data = (const char *)c->c.data + (size_t)at->row * WIDTH[c->store];
-            h = mix(h, c->name, strlen(c->name));
-            if (c->store == V_NUM) h = mix_float(h, *(const float *)data);
-            else if (c->store != V_LIST) h = mix(h, data, WIDTH[c->store]);
-            else for (int64_t e = 0; e < ((const VList *)data)->count; e++) {
-                const VEffect *x = &((const VList *)data)->at[e];
-                if (x->name >= 0) h = mix(h, w->texts[x->name], strlen(w->texts[x->name]));
-                h = mix(mix_float(mix(h, &x->is_task, 4), x->amount), &x->until, 8);
+    const VGame *g = w->versions->b.game;
+    uint64_t h = mix_whole(mix_whole(0xcbf29ce484222325u, v->tick), (int64_t)g->code);
+    h = mix_whole(mix_whole(mix_whole(h, v->hz), w->max_tasks), w->undo);
+    for (int i = 0; i < g->kind_count; i++) {
+        const int at = w->versions->b.rows[i];
+        const Kind *k = &w->kinds[at];
+        const VKind *seen = &v->kinds[at];
+        h = mix_whole(mix_text(h, k->name), seen->rows);
+        for (int row = 0; row < seen->rows; row++) {
+            h = mix_whole(h, (int64_t)v->places[seen->place[row]].host_id);
+            for (int j = 0; j < k->count; j++) {
+                const Col *c = k->cols[j];
+                const char *data = (const char *)c->c.data + (size_t)row * WIDTH[c->store];
+                if (c->role == V_DIRECTION || c->role == V_JUMP || c->role == V_DASH) continue;
+                switch (c->store) {
+                case V_NUM: h = mix_float(h, *(const float *)(const void *)data); break;
+                case V_BOOL: h = mix_whole(h, *(const _Bool *)data); break;
+                case V_LINK: h = mix_link(h, w, *(const VLink *)(const void *)data); break;
+                case V_TICK: h = mix_whole(h, *(const int64_t *)(const void *)data); break;
+                default: h = mix_effects(h, w, (const void *)data);
+                }
+                /* a value of its own stays when the default changes */
+                if (c->own) h = mix_whole(h, c->own[row]);
             }
         }
     }
     for (int i = 0; i < w->order_count; i++) {
         const VTask *t = task(w, w->order[i]);
-        if (t) h = mix(mix(mix(h, &t->id, 8), &t->wake, 8), t->info->name, strlen(t->info->name));
+        if (t) h = mix_task(h, w, t);
     }
     return h;
 }
