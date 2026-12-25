@@ -39,8 +39,11 @@ volley_status volley_numbers(const volley_world *world, const char *kind, size_t
                              size_t field_length, const float **out, size_t *count);
 
 /* Where they all are, in the same order: all x, all y and all z, in meters. VOLLEY_BAD_ARGUMENT if this kind has no
- * Body. A host needs nothing else to draw a game that moves its own bodies. */
+ * Body. */
 volley_status volley_places(const volley_world *world, const char *kind, size_t length, const float *out[3], size_t *count);
+/* How big they are, in the same order: from one side to the other, in meters. A host needs nothing else to draw a game
+ * that moves its own bodies. */
+volley_status volley_sizes(const volley_world *world, const char *kind, size_t length, const float **out, size_t *count);
 
 /* One field of one object: a number, or 1 and 0 for true and false. Setting is for between two ticks, as when the host
  * works out collisions and puts a body back where it can be. */

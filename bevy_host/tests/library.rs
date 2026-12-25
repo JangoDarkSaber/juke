@@ -54,7 +54,7 @@ impl Play {
         by
     }
     fn said(&mut self) -> Vec<String> {
-        self.v.messages().into_iter().map(|m| m.1).collect()
+        self.v.messages().into_iter().map(|m| m.text).collect()
     }
 }
 fn refused(update: &str, more: &str) -> String {
@@ -169,7 +169,8 @@ fn what_a_task_holds_ends_with_the_task() {
     }
     assert!(p.v.despawn(p.ada));
     let why = ["it was told to", "it was started again", "Ada is gone"];
-    assert_eq!(p.v.endings(), why.map(|why| (false, format!("rest on Ada stopped: {why}"))));
+    let told = p.v.endings().into_iter().map(|e| (e.fault, e.text)).collect::<Vec<_>>();
+    assert_eq!(told, why.map(|why| (false, format!("rest on Ada stopped: {why}"))));
 }
 
 #[test]

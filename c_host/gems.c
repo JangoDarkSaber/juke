@@ -51,6 +51,9 @@ static int wrong_calls(const char *src, size_t n) {
     EXPECT(volley_places(w, TEXT("Game"), at, &k), VOLLEY_BAD_ARGUMENT); /* it has no body */
     EXPECT(volley_places(w, TEXT("Wolf"), NULL, &k), VOLLEY_BAD_ARGUMENT);
     EXPECT(volley_places(w, TEXT("Wolf"), at, &k), VOLLEY_OK);
+    EXPECT(volley_sizes(w, TEXT("Game"), &x, &k), VOLLEY_BAD_ARGUMENT);
+    EXPECT(volley_sizes(w, TEXT("Wolf"), NULL, &k), VOLLEY_BAD_ARGUMENT);
+    EXPECT(volley_sizes(w, TEXT("Wolf"), &x, &k), VOLLEY_OK);
     EXPECT(volley_events(w, NULL, &k), VOLLEY_BAD_ARGUMENT);
     /* wolves and archers both have a wind_up, and only the hero has a reload */
     int found = 0;

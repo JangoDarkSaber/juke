@@ -109,6 +109,8 @@ runtime! {
     vr_new(c_int, c_int, c_int, c_int) -> Raw;
     vr_free(Raw);
     vr_adopt(Raw, *const c_void, *mut RawRefusal) -> c_int;
+    vr_needs(Raw, *const c_void) -> c_int;
+    vr_kept(Raw, *mut [c_int; 3]);
     vr_spawn(Raw, *const c_char, *const c_char, u64) -> Link;
     vr_despawn(Raw, Link) -> c_int;
     vr_tick(Raw, *const Input, usize) -> c_int;
@@ -123,6 +125,7 @@ runtime! {
     vr_all(Raw, *const c_char, *mut Link, usize) -> usize;
     vr_numbers(Raw, *const c_char, *const c_char, *mut usize) -> *const f32;
     vr_places(Raw, *const c_char, *mut [*const f32; 3], *mut usize) -> c_int;
+    vr_sizes(Raw, *const c_char, *mut usize) -> *const f32;
     vr_host_id(Raw, Link) -> *mut u64;
     vr_get_tuning(Raw, Link, *const c_char, *mut f32, *mut c_int) -> c_int;
     vr_set_tuning(Raw, Link, *const c_char, *const f32) -> c_int;
@@ -161,6 +164,16 @@ struct Code {
     game: *const c_void,
     _library: Library,
     _folder: Folder,
+}
+/// How much a world keeps of all code that it has had. None of it grows with the number of edits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Kept {
+    /// The newest one, and those that a task still runs in.
+    pub versions: usize,
+    /// Compiled code that is loaded: the versions, and one spare.
+    pub loaded: usize,
+    pub kinds: usize,
+    pub texts: usize,
 }
 fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
     let p = check::check(src).map_err(|e| Refusal {
@@ -220,10 +233,12 @@ impl Default for Options {
 }
 pub struct World {
     raw: Raw,
-    /// Every version: tasks that began in an older one finish in it.
+    /// The versions that something runs in. Tasks that began in an older one finish in it. Everything new begins in the
+    /// last one.
     code: Vec<Code>,
-    /// The version that everything new begins in.
-    now: usize,
+    /// One more that nothing runs in, so that it need not be compiled again: the one before, in case an edit is taken
+    /// back, or one that has to wait for a task.
+    spare: Option<Code>,
     rt: Arc<Runtime>,
     how: Options,
 }
@@ -235,13 +250,16 @@ impl World {
         if !(1..=1000).contains(&how.hz) || !(1..=1_000_000).contains(&how.max_tasks) {
             return Err(wrong("a game has 1 to 1000 ticks in a second, and 1 to 1000000 tasks"));
         }
+        if !(1..=1 << 24).contains(&how.max_objects) {
+            return Err(wrong("a game has room for 1 to 16777216 objects"));
+        }
         let code = build(src, &how.file, how.speed)?;
         let rt = runtime().map_err(|e| wrong(&e))?;
         // SAFETY: see above.
         let raw = unsafe {
             (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.max_objects as c_int, how.undo as c_int)
         };
-        let mut w = World { raw, code: vec![], now: 0, rt, how };
+        let mut w = World { raw, code: vec![], spare: None, rt, how };
         w.adopt(code.game)?;
         w.code.push(code);
         Ok(w)
@@ -265,17 +283,41 @@ impl World {
     }
     /// Replaces the code between two ticks. Code, state and tuning change together, or not at all.
     pub fn reload(&mut self, src: &str) -> Result<(), Refusal> {
-        // going back to what was there before needs no compiler
-        if let Some(old) = self.code.iter().position(|c| c.src == src) {
-            self.adopt(self.code[old].game)?;
-            self.now = old;
-            return Ok(());
-        }
-        let code = build(src, &self.how.file, self.how.speed)?;
-        self.adopt(code.game)?;
-        self.now = self.code.len();
-        self.code.push(code);
+        let taken = if let Some(i) = self.code.iter().position(|c| c.src == src) {
+            self.adopt(self.code[i].game)?;
+            self.code.remove(i)
+        } else {
+            let code = match self.spare.take_if(|s| s.src == src) {
+                Some(spare) => spare,
+                None => build(src, &self.how.file, self.how.speed)?,
+            };
+            if let Err(why) = self.adopt(code.game) {
+                self.spare = Some(code);
+                return Err(why);
+            }
+            code
+        };
+        self.code.push(taken);
+        self.let_go();
         Ok(())
+    }
+    /// Unloads what no task runs in any more, except for one spare.
+    fn let_go(&mut self) {
+        let mut i = 0;
+        while i + 1 < self.code.len() {
+            if unsafe { (self.rt.vr_needs)(self.raw, self.code[i].game) } != 0 {
+                i += 1
+            } else {
+                self.spare = Some(self.code.remove(i))
+            }
+        }
+    }
+    pub fn kept(&self) -> Kept {
+        let mut n = [0; 3];
+        unsafe { (self.rt.vr_kept)(self.raw, &mut n) };
+        let [versions, kinds, texts] = n.map(|n| n as usize);
+        let loaded = self.code.len() + self.spare.is_some() as usize;
+        Kept { versions, loaded, kinds, texts }
     }
     pub fn spawn(&mut self, kind: &str, name: &str, host_id: u64) -> Option<Link> {
         let l = unsafe { (self.rt.vr_spawn)(self.raw, c_text(kind).as_ptr(), c_text(name).as_ptr(), host_id) };
@@ -286,7 +328,11 @@ impl World {
     }
     /// One fixed step. False, with nothing changed, if one of the inputs is for someone who is gone.
     pub fn tick(&mut self, inputs: &[Input]) -> bool {
-        unsafe { (self.rt.vr_tick)(self.raw, inputs.as_ptr(), inputs.len()) != 0 }
+        let done = unsafe { (self.rt.vr_tick)(self.raw, inputs.as_ptr(), inputs.len()) != 0 };
+        if self.code.len() > 1 {
+            self.let_go()
+        }
+        done
     }
     pub fn moves(&self) -> &[Move] {
         let mut n = 0;
@@ -399,6 +445,13 @@ impl World {
         // SAFETY: as in `numbers`.
         found.then(|| at.map(|at| unsafe { std::slice::from_raw_parts(at, n) }))
     }
+    /// How big everyone of a kind is, in the same order. Nothing if this kind has no Body.
+    pub fn sizes(&self, kind: &str) -> Option<&[f32]> {
+        let mut n = 0;
+        let at = unsafe { (self.rt.vr_sizes)(self.raw, c_text(kind).as_ptr(), &mut n) };
+        // SAFETY: as in `numbers`.
+        (!at.is_null()).then(|| unsafe { std::slice::from_raw_parts(at, n) })
+    }
     /// What the world outside calls somebody. For someone whom gameplay code has made, that is 0 until it is set.
     pub fn host_id(&self, who: Link) -> Option<u64> {
         // SAFETY: nothing at all, or a number that is there until the next object comes.
@@ -410,7 +463,7 @@ impl World {
     }
     /// All tuning in the source that everything new begins in.
     pub fn tunings(&self) -> &[Tuning] {
-        &self.code[self.now].tuning
+        self.code.last().map_or(&[], |c| &c.tuning)
     }
     /// The value, and whether this object has one of its own.
     pub fn tuning(&self, who: Link, name: &str) -> Option<(f32, bool)> {
@@ -424,8 +477,8 @@ impl World {
         unsafe { (self.rt.vr_set_tuning)(self.raw, who, c_text(name).as_ptr(), at) != 0 }
     }
     /// The state in one number. Two worlds with the same number go on in the same way, given the same inputs and edits:
-    /// it covers values, which tuning is an object's own, effects, the code, and what each waiting task is in the
-    /// middle of. It leaves out what makes no difference, such as names and places in memory.
+    /// it covers values, which tuning is an object's own, effects, the code, what each waiting task is in the middle
+    /// of, and the limits. It leaves out what makes no difference, such as names and places in memory.
     pub fn hash(&self) -> u64 {
         unsafe { (self.rt.vr_hash)(self.raw) }
     }
@@ -434,6 +487,7 @@ impl Drop for World {
     fn drop(&mut self) {
         unsafe { (self.rt.vr_free)(self.raw) }
         // the code goes after the world that points to it
-        self.code.clear()
+        self.code.clear();
+        self.spare = None
     }
 }

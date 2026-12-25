@@ -104,15 +104,59 @@ fn a_careful_player_wins_and_a_lazy_one_loses() {
     }
 }
 
-/// Losing leaves wolves, arrows and gems behind. The next game starts without any of them.
+/// Once a game is won or lost, nothing in it goes on: nobody runs, shoots, bites, scores or collects, whatever is pressed.
+#[test]
+fn after_the_end_nothing_goes_on() {
+    for wait in 0..12 {
+        for how in [Player::Careful, Player::Lazy] {
+            let mut p = Play::new(GAME, Speed::Edit);
+            for _ in 0..wait {
+                assert!(p.w.tick(&[]))
+            }
+            let end = p.game(how);
+            let look = |p: &Play| {
+                let game = ["score", "best", "wave"].map(|f| p.num(p.game, f));
+                let hero = p.w.all("Hero").first().map(|h| ["gems", "health.left"].map(|f| p.num(*h, f)));
+                (p.is("won"), game, hero, KINDS[1..].iter().map(|k| (*k, p.places(k))).collect::<Vec<_>>())
+            };
+            let before = look(&p);
+            assert_eq!(before.1[0].max(before.1[1]), before.1[1], "the best score is at least this one");
+            for t in 1..=600 {
+                let (x, y) = [(1.0, 0.0), (0.0, 1.0), (-1.0, 0.0), (0.0, -1.0)][t / 40 % 4];
+                assert!(p.w.tick(&[Input::new(p.game, x, y, true, false, t % 50 == 0)]));
+                assert_eq!(look(&p), before, "{wait} {end:?}, {t} ticks later");
+                assert_eq!(p.w.events(), [], "{wait} {end:?}, {t} ticks later");
+            }
+        }
+    }
+}
+
+/// Whoever hits Space for a blast in the very moment of losing still gets to see how it ended.
+#[test]
+fn the_last_press_of_a_game_does_not_start_the_next_one() {
+    for how in [Player::Careful, Player::Lazy] {
+        let mut p = Play::new(GAME, Speed::Edit);
+        p.game(how);
+        let mut ticks = 0;
+        while !p.is("playing") {
+            assert!(p.w.tick(&[Input::new(p.game, 0.0, 0.0, true, true, false)]));
+            ticks += 1;
+        }
+        assert_eq!(ticks, 36, "0.6 seconds");
+        assert_eq!(p.num(p.game, "score"), 0.0);
+    }
+}
+
+/// Losing leaves wolves and gems behind. The next game starts without any of them.
 #[test]
 fn playing_again_starts_from_the_beginning() {
     let mut p = Play::new(GAME, Speed::Edit);
     let (_, _, first) = p.game(Player::Lazy);
     let left = |p: &Play| KINDS[1..].iter().map(|k| p.w.all(k).len()).sum::<usize>();
     assert!(left(&p) > 0 && p.w.all("Hero").is_empty());
-    p.tick(Player::Lazy);
-    assert!(p.is("playing"));
+    while !p.is("playing") {
+        p.tick(Player::Lazy)
+    }
     assert_eq!((left(&p), p.num(p.game, "score"), p.num(p.game, "wave")), (1, 0.0, 1.0));
     let (won, _, second) = p.game(Player::Careful);
     assert!(won && second > first && p.num(p.game, "best") == second);

@@ -83,7 +83,7 @@ fn step(
     }
     let d = controls.direction;
     if let Err(e) = lua.step(d.x, d.y, controls.jump, controls.dash) {
-        notes.write(Note { fault: true, text: e.to_string() });
+        notes.write(Note { fault: true, undone: false, text: e.to_string() });
         return;
     }
     for (o, mut body) in &mut bodies {
@@ -95,7 +95,7 @@ fn step(
         if fault {
             error!("{text}");
         }
-        notes.write(Note { fault, text: short(&text) });
+        notes.write(Note { fault, undone: false, text: short(&text) });
     }
 }
 

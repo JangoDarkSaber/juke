@@ -82,7 +82,15 @@ pub enum Saved {
 #[derive(Message)]
 pub struct Note {
     pub fault: bool,
+    /// The step that said it has failed later, so what it tells about has not happened.
+    pub undone: bool,
     pub text: String,
+}
+impl Note {
+    /// As it is shown to whoever makes the game.
+    pub fn shown(&self) -> String {
+        if self.undone { format!("{} (undone, because this step failed)", self.text) } else { self.text.clone() }
+    }
 }
 
 pub struct LabPlugin {

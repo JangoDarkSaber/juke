@@ -90,7 +90,7 @@ fn step(
         })
         .collect();
     let Some(moves) = volley.tick(&inputs) else {
-        notes.write(Note { fault: true, text: "Volley could not run this tick".into() });
+        notes.write(Note { fault: true, undone: false, text: "Volley could not run this tick".into() });
         return;
     };
     for m in moves {
@@ -98,12 +98,12 @@ fn step(
             b.travel(Vec3::new(m.dx, m.dy, m.dz), &limit)
         }
     }
-    for (fault, text) in volley.messages() {
-        notes.write(Note { fault, text });
+    for m in volley.messages() {
+        notes.write(Note { fault: m.fault, undone: m.undone, text: m.text });
     }
     // Volley ends tasks without being asked, so the terminal says which and why. A fault is on the screen already,
     // and what happens in every tick is said once.
-    let endings: Vec<_> = volley.endings().into_iter().filter(|e| !e.0).map(|e| e.1).collect();
+    let endings: Vec<_> = volley.endings().into_iter().filter(|e| !e.fault).map(|e| e.text).collect();
     for text in endings.iter().filter(|e| !told.contains(e)) {
         info!("{text}")
     }

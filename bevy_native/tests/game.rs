@@ -136,6 +136,37 @@ fn the_file_can_be_changed_while_the_game_runs() {
     assert_eq!(cues, ["bye"]);
 }
 
+/// What gameplay code says in a step that fails later still arrives, and is marked, so that nobody takes it for true.
+#[test]
+fn what_an_undone_step_said_is_marked_in_bevy_too() {
+    let src = SRC
+        .replace(
+            "        if input.jump.pressed and all(Bird).count < most {",
+            "        if left == 0 { say(\"fine\") }
+        if input.jump.pressed {
+            say(\"a bird comes\")
+            let lost = make Bird(nest: self) at body.place
+            pause.start(1s / left)
+        }
+        if input.jump.pressed and all(Bird).count < most {",
+        )
+        .replace("    left = 0\n", "    left = 0\n    pause: Countdown\n");
+    let mut g = Game::new("undone", &src);
+    let mut told = |jump| {
+        g.tick(0.0, jump);
+        let notes = g.app.world_mut().resource_mut::<Messages<Note>>().drain().collect::<Vec<_>>();
+        assert!(g.birds().is_empty());
+        notes
+    };
+    let first = told(false);
+    assert_eq!(first.iter().map(|n| (n.fault, n.undone, &n.text[..])).collect::<Vec<_>>(), [(false, false, "fine")]);
+    let then = told(true);
+    let what = then.iter().map(|n| (n.fault, n.undone, n.text.split(" at line").next().unwrap())).collect::<Vec<_>>();
+    assert_eq!(what, [(false, true, "fine"), (false, true, "a bird comes"), (true, false, "Nest.update stopped")]);
+    assert_eq!(then[1].shown(), "a bird comes (undone, because this step failed)");
+    assert_eq!(first[0].shown(), "fine");
+}
+
 #[test]
 fn a_broken_file_does_not_stop_the_game_from_opening() {
     let mut g = Game::new("broken", "object Nest { on");

@@ -88,7 +88,7 @@ Beyond that:
 | --- | --- |
 | Its tests pass | 21 of its 22 tests of tasks and the library are in `tests/reference.rs`. The other one plays random games, and the next row does that with both at once. The Bevy plugin of `bevy_host/` runs on native code without a change, and `bevy_native/tests/jump_lab.rs` has its tests. `c_host/misuse.c` makes the same wrong calls to both |
 | It behaves the same when things go wrong | `runtime/src/vm/native.rs` writes random games in both forms, plays them with random inputs, edits, overrides and departures, and compares every value after every tick, bit for bit. `GAMES=1000` plays more. What the reference does not have, such as loops, lists and making objects, is compared in the same way with a second, much simpler implementation in `tests/model`, which copies the whole world before every step |
-| A small complete game runs on it | `game/gems.volley`, 286 lines without comments and empty ones: waves of two kinds of enemies, health, gems, a dash, a blast, winning, losing and starting over. Simple players win and lose it in `tests/gems.rs`, also while it is being changed. A host in Rust, one in plain C and one in Bevy come to the same recorded hashes |
+| A small complete game runs on it | `game/gems.volley`, 322 lines without comments and empty ones: waves of two kinds of enemies, health, gems, a dash, a blast, winning, losing and starting over. Simple players win and lose it in `tests/gems.rs`, also while it is being changed, and nothing goes on after the end. A host in Rust, one in plain C and one in Bevy come to the same recorded hashes |
 
 Whether it goes, and when, is not decided here.
 

@@ -47,7 +47,15 @@ unsafe extern "C" {
         out: *mut [*const f32; 3],
         count: *mut usize,
     ) -> i32;
+    fn volley_sizes(
+        world: *const RawWorld,
+        kind: *const c_char,
+        length: usize,
+        out: *mut *const f32,
+        count: *mut usize,
+    ) -> i32;
     fn volley_get(world: *const RawWorld, object: Handle, field: *const c_char, length: usize, value: *mut f32) -> i32;
+    fn volley_set(world: *mut RawWorld, object: Handle, field: *const c_char, length: usize, value: f32) -> i32;
 }
 /// Something that gameplay code did in the last tick, and that cannot be undone any more.
 #[derive(Clone, PartialEq, Debug)]
@@ -97,9 +105,19 @@ impl Volley {
         let status = unsafe { volley_places(self.raw.as_ptr(), kind.as_ptr().cast(), kind.len(), &mut at, &mut n) };
         (status == 0).then(|| (0..n).map(|i| at.map(|a| unsafe { *a.add(i) })).collect())
     }
+    /// How big they are, in the same order. Nothing if this kind has no Body.
+    pub fn sizes(&self, kind: &str) -> Option<Vec<f32>> {
+        let (mut at, mut n) = (std::ptr::null(), 0);
+        let status = unsafe { volley_sizes(self.raw.as_ptr(), kind.as_ptr().cast(), kind.len(), &mut at, &mut n) };
+        (status == 0).then(|| (0..n).map(|i| unsafe { *at.add(i) }).collect())
+    }
     /// A number, or 1 and 0 for true and false.
     pub fn get(&self, h: Handle, field: &str) -> Option<f32> {
         let mut v = 0.0;
         (unsafe { volley_get(self.raw.as_ptr(), h, field.as_ptr().cast(), field.len(), &mut v) } == 0).then_some(v)
+    }
+    /// The same the other way round, between two ticks.
+    pub fn set(&mut self, h: Handle, field: &str, v: f32) -> bool {
+        unsafe { volley_set(self.raw.as_ptr(), h, field.as_ptr().cast(), field.len(), v) == 0 }
     }
 }

@@ -8,7 +8,7 @@ Volley is one language for gameplay and engine code. The plan with two tiers is 
 
 **How:** the same checker reads everything. More control is a word in ordinary code. The only border is a file marked `raw`, where pointers are allowed and the checks end.
 
-**The shape of an object:** code cannot add or remove a field while the game runs. A live edit can. It is checked first, gives everyone in the level the new fields with their first values, and keeps the rest of their state. An edit that does not fit is refused as a whole, and says why.
+**The shape of an object:** code cannot add or remove a field while the game runs. A live edit can. It is checked first, gives everyone in the level the new fields with their first values, and keeps the rest of their state. An edit that does not fit is refused as a whole, and says why. A task that is running finishes in the code that it began in. After that, that code goes. One older version at most is kept, so that taking an edit back is quick.
 
 **Cost:** gameplay code gives up what cannot be made fast. A value never changes its type.
 
@@ -28,7 +28,7 @@ Volley is one language for gameplay and engine code. The plan with two tiers is 
 
 **Rule:** a part is plain data. `number` has 32 bits, and always will. Units are checked while compiling and gone afterwards. The same inputs give the same game, to the last bit.
 
-**How:** the C compiler may not reorder or merge calculations with numbers. A world has a hash: two worlds with the same hash go on in the same way, given the same inputs and edits. So the hash covers everything that can make a difference later, including which tuning is an object's own, which code is running, and what every waiting task needs, remembers and is in the middle of. It leaves out what makes no difference, such as names and places in memory. A recorded game is replayed on Linux, Mac and Windows, and has to give the recorded hashes.
+**How:** the C compiler may not reorder or merge calculations with numbers. A world has a hash: two worlds with the same hash go on in the same way, given the same inputs and edits. So the hash covers everything that can make a difference later, including which tuning is an object's own, which code is running, what every waiting task needs, remembers and is in the middle of, and limits that a later step can run into, such as how many objects there may be. It leaves out what makes no difference, such as names and places in memory. A recorded game is replayed on Linux, Mac and Windows, and has to give the recorded hashes.
 
 **Cost:** a little speed in heavy arithmetic. And 32 bits get coarse: about 8 kilometers from the center, the smallest step is a millimeter. Larger worlds have to be split.
 
