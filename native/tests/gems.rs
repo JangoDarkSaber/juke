@@ -114,6 +114,13 @@ fn after_the_end_nothing_goes_on() {
                 assert!(p.w.tick(&[]))
             }
             let end = p.game(how);
+            // two gems right next to the winner, and one of them within reach
+            for (x, z) in
+                p.places("Hero").first().map(|h| [(h[0] + 0.1, h[1]), (h[0], h[1] + 1.0)]).into_iter().flatten()
+            {
+                let gem = p.w.spawn("Gem", "G", 0).unwrap();
+                assert!(p.w.set(gem, "body.place.x", Value::Num(x)) && p.w.set(gem, "body.place.z", Value::Num(z)));
+            }
             let look = |p: &Play| {
                 let game = ["score", "best", "wave"].map(|f| p.num(p.game, f));
                 let hero = p.w.all("Hero").first().map(|h| ["gems", "health.left"].map(|f| p.num(*h, f)));
