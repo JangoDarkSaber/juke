@@ -45,7 +45,7 @@ The `-` and `+` buttons edit the same file. Add `-- --log` to record every save 
 | `trial/` | Seven development tasks for testing the versions with real people |
 | `c_host/` | Two plain C programs. `replay.c` replays a recorded game, and `misuse.c` makes wrong calls on purpose |
 | `browser/` | The browser version of the runtime, used to check the Rust one. It has no library, so it plays `browser/player.vol`, the longer player from before there was one. `python3 browser/build.py` builds the playable page |
-| `docs/` | [What Volley promises about time](docs/principles.md), [the seven rules](docs/rules.md) proposed for Volley as one language, the language spec (Draft 2.1, from before the library) and the plan for testing with designers |
+| `docs/` | [What Volley promises about time](docs/principles.md), [the seven rules](docs/rules.md) of Volley as one language, the language spec (Draft 2.1, from before the library) and the plan for testing with designers |
 
 ## Test it
 

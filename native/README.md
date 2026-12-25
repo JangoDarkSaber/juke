@@ -39,6 +39,7 @@ Objects, parts, tuning, links, tasks with `wait`, `start`, `stop` and `needs`, f
 | | `runtime/` | Here |
 | --- | --- | --- |
 | A step that fails halfway | Keeps what it already changed | Has changed nothing |
+| Who goes first within a kind | By place in memory. A newcomer can get the place of someone who left, and goes before older ones | The oldest |
 | Too many tasks | `replace` returns an error that has to be checked | The step fails, with its line |
 | Names of tasks | Any text, so two tasks can take turns under one name | A task has its own name |
 | `v.x = f()`, where `f` changes `v.y` | That change is lost | It stays |

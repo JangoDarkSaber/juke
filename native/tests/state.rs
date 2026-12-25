@@ -38,6 +38,7 @@ object Guard {
         if order == 5 { start watch_closely(target) }
         if order == 6 { start hold(target) }
         if order == 7 { start slide() }
+        if order == 8 and target { target.slow.add(\"mud\", 0.5, 3s) }
         order = 0
     }
     body: Body
@@ -114,7 +115,7 @@ fn a_value_of_its_own_counts_even_if_it_equals_the_default() {
 /// In every pair, all fields of all objects are the same, and only what a waiting task is in the middle of is not.
 #[test]
 fn a_waiting_task_counts_with_everything_it_remembers() {
-    let pairs: [(&str, Scene, Scene); 8] = [
+    let pairs: [(&str, Scene, Scene); 9] = [
         ("a local", scene().go(0, 1, Link(0)), scene().go(0, 2, Link(0))),
         ("which task it is", scene().go(0, 1, Link(0)), scene().go(0, 3, Link(0))),
         ("that there is one", scene().go(0, 1, Link(0)), scene().go(0, 0, Link(0))),
@@ -143,6 +144,19 @@ fn a_waiting_task_counts_with_everything_it_remembers() {
                 let s = scene();
                 let to = s.bo;
                 s.go(0, 6, to)
+            },
+        ),
+        (
+            "whom an effect is on",
+            {
+                let s = scene();
+                let to = s.ada;
+                s.go(0, 8, to)
+            },
+            {
+                let s = scene();
+                let to = s.bo;
+                s.go(0, 8, to)
             },
         ),
         ("how far a slide is", scene().go(0, 7, Link(0)), scene().go(0, 0, Link(0))),

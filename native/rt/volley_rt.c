@@ -364,7 +364,8 @@ V_EXPORT VLink vr_spawn(World *w, const char *kind, const char *name, uint64_t h
     if (k < 0 || !w->kinds[k].live) return 0;
     VWorld *v = &w->v;
     int p = w->first_free;
-    while (p < v->place_count && v->places[p].kind >= 0) p++;
+    /* a place is given up when its numbers are used up, so that no old link can ever lead to a newcomer */
+    while (p < v->place_count && (v->places[p].kind >= 0 || v->places[p].generation == UINT32_MAX)) p++;
     if (p == v->place_count) {
         if (p == w->place_room) {
             w->place_room = p ? p * 2 : 64;
