@@ -2,7 +2,7 @@
 
 The same small game built three times in [Bevy](https://bevy.org) 0.20, to find out whether the Volley language is worth building.
 
-- **Volley:** the gameplay is Volley code in `game/player.vol`. Bevy reaches it only through the C interface in `runtime/include/volley.h`.
+- **Volley:** the gameplay is Volley code in `game/player.vol`, using a small library of clocks, boosts and movement that is part of the runtime. Bevy reaches it only through the C interface in `runtime/include/volley.h`.
 - **Rust:** the gameplay is plain Rust and Bevy in `rust_host/src/`, with its numbers in `game/player.ron`.
 - **Lua:** the gameplay is Lua code in `game/player.lua`, on top of a small gameplay library in `lua_host/src/gameplay.lua`.
 
@@ -43,8 +43,8 @@ The `-` and `+` buttons edit the same file. Add `-- --log` to record every save 
 | `lua_host/` | The Lua version: `gameplay.lua` is the library, `world.rs` wraps Lua, `plugin.rs` runs ticks and reloads the code |
 | `trial/` | Seven development tasks for testing the versions with real people |
 | `c_host/` | Two plain C programs. `replay.c` replays a recorded game, and `misuse.c` makes wrong calls on purpose |
-| `browser/` | The browser version of the runtime, used to check the Rust one. `python3 browser/build.py` builds the playable page |
-| `docs/` | The language spec (Draft 2.1) and the plan for testing with designers |
+| `browser/` | The browser version of the runtime, used to check the Rust one. It has no library, so it plays `browser/player.vol`, the longer player from before there was one. `python3 browser/build.py` builds the playable page |
+| `docs/` | The language spec (Draft 2.1, from before the library) and the plan for testing with designers |
 
 ## Test it
 
@@ -57,6 +57,7 @@ cargo test --workspace
 
 ## Known limits
 
+- Volley's library covers what this game and its trial tasks need: `Stopwatch`, `Countdown`, `Boost`, and running, falling and sliding. [trial/volley-guide.md](trial/volley-guide.md) describes it.
 - Only the parts of Volley this player needs are built: no contracts, engine modules, jobs, arenas or field migrations.
 - The C interface offers one fixed set of host types (a body, directional input, Update and Move). Hosts cannot register their own yet.
 - The Lua library covers what this game and the reading test need, and no more. Nobody but its author has used it.

@@ -57,8 +57,8 @@ impl Version for VolleyGame {
             put(&mut text, "}\n\n@on(Update)", &format!("    {was}{}: f32 = {:?}\n", f.name, f.start));
             put(
                 &mut text,
-                "    let dir = Vec3(",
-                &format!("    p.{0} += {1:?}\n    p.push += Vec3(0.0, 0.0, 1.0) * (0.001m * p.{0})\n", f.name, f.step),
+                "    if input.dash.pressed",
+                &format!("    p.{0} += {1:?}\n    body.move(Vec3(0.0, 0.0, 1.0) * (0.001m * p.{0}))\n", f.name, f.step),
             );
         }
         if file.broken { text.replacen("fn update(", "fn update((", 1) } else { text }

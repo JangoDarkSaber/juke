@@ -1,75 +1,49 @@
 play module player
 
-const LONG_AGO = 99s
-
 @tuning
 struct Tuning {
     run_speed: Speed = 6mps
     jump_speed: Speed = 7.5mps
     gravity: Acceleration = 20mps2
-    dash_speed: Speed = 12mps
-    coyote_time: Seconds = 0.10s
-    jump_buffer: Seconds = 0.12s
+    dash_distance: Distance = 0.9m
+    dash_time: Seconds = 0.15s
+    coyote_time: Seconds = 0.10s        // can still jump after leaving a ledge
+    jump_buffer: Seconds = 0.12s        // an early press still counts
 }
 
 struct Player {
     body: Handle<CharacterBody>
     tuning: Tuning
-    vel: Velocity3 = Velocity3.zero
-    push: Displacement3 = Displacement3.zero
-    air_time: Seconds = LONG_AGO
-    press_age: Seconds = LONG_AGO
+    last_on_ground: Stopwatch
+    last_jump_press: Stopwatch
 }
 
 @on(Update)
 fn update(me: Handle<Player>, input: Input, dt: Seconds) {
     var p = me.get() else { return }
-    p.push = Displacement3.zero
-    let body = p.body.get() else { return }
+    var body = p.body.get() else { return }
+    body.gravity = p.tuning.gravity
+    body.run(input.direction * p.tuning.run_speed)
 
-    p.air_time = if body.on_ground { 0s } else { p.air_time + dt }
-    p.press_age = if input.jump.pressed { 0s } else { p.press_age + dt }
+    if body.on_ground { p.last_on_ground.restart() }
+    if input.jump.pressed { p.last_jump_press.restart() }
 
-    p.vel.x = input.move.x * p.tuning.run_speed
-    p.vel.z = input.move.y * p.tuning.run_speed
-    if body.on_ground && p.vel.y < 0mps { p.vel.y = 0mps }
-
-    // Half a tick of slack, so rounding cannot cost the player the last tick
-    let slack = dt * 0.5
-    if p.air_time <= p.tuning.coyote_time + slack &&
-       p.press_age <= p.tuning.jump_buffer + slack {
-        p.vel.y = p.tuning.jump_speed
-        p.air_time = LONG_AGO
-        p.press_age = LONG_AGO
+    let can_jump = p.last_on_ground.within(p.tuning.coyote_time)
+    let wants_jump = p.last_jump_press.within(p.tuning.jump_buffer)
+    if can_jump && wants_jump {
+        body.velocity.y = p.tuning.jump_speed
+        p.last_on_ground.clear()
+        p.last_jump_press.clear()
     }
 
-    // Move at the average of this tick's start and end speeds, so the tick rate cannot change the jump
-    let fall = p.tuning.gravity * dt
-    p.vel.y -= fall
-    p.push.y += fall * dt * 0.5
-
-    let dir = Vec3(input.move.x, 0.0, input.move.y)
-    if input.dash.pressed && !dir.is_zero() {
-        let action = dash(me, dir.normalized(), p.tuning.dash_speed)
+    if input.dash.pressed && !input.direction.is_zero() {
+        let action = dash(me, input.direction.normalized())
         if me.replace("dash", action).is_err() { log.warn("Dash unavailable") }
     }
 }
 
-async fn dash(me: Handle<Player>, dir: Vec3, speed: Speed) {
-    let duration = 0.15s
-    let reach = speed * duration * 0.5
-    var previous = 0m
-    for await t in tween(duration) {
-        let distance = reach * ease_out_quad(t)
-        var p = me.get() else { return }
-        p.push += dir * (distance - previous)
-        previous = distance
-    }
-}
-
-@on(Move)
-fn move_player(me: Handle<Player>, dt: Seconds) {
+async fn dash(me: Handle<Player>, direction: Vec3) {
     let p = me.get() else { return }
     var body = p.body.get() else { return }
-    body.move(p.vel * dt + p.push)
+    await body.slide(direction * p.tuning.dash_distance, p.tuning.dash_time)
 }

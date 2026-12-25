@@ -1,27 +1,21 @@
 --- a/game/player.vol
 +++ b/game/player.vol
-@@ -20,4 +20,5 @@ struct Player {
-     air_time: Seconds = LONG_AGO
-     press_age: Seconds = LONG_AGO
-+    boost: f32 = 1.0
+@@ -17,4 +17,5 @@
+     last_on_ground: Stopwatch
+     last_jump_press: Stopwatch
++    speed_boost: Boost
  }
  
-@@ -31,6 +32,6 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
-     p.press_age = if input.jump.pressed { 0s } else { p.press_age + dt }
+@@ -24,5 +25,5 @@
+     var body = p.body.get() else { return }
+     body.gravity = p.tuning.gravity
+-    body.run(input.direction * p.tuning.run_speed)
++    body.run(input.direction * p.tuning.run_speed * p.speed_boost.amount())
  
--    p.vel.x = input.move.x * p.tuning.run_speed
--    p.vel.z = input.move.y * p.tuning.run_speed
-+    p.vel.x = input.move.x * p.tuning.run_speed * p.boost
-+    p.vel.z = input.move.y * p.tuning.run_speed * p.boost
-     if body.on_ground && p.vel.y < 0mps { p.vel.y = 0mps }
- 
-@@ -66,4 +67,9 @@ async fn dash(me: Handle<Player>, dir: Vec3, speed: Speed) {
-         previous = distance
-     }
-+    var p = me.get() else { return }
-+    p.boost = 1.5
-+    await sleep(2s)
+     if body.on_ground { p.last_on_ground.restart() }
+@@ -47,3 +48,5 @@
+     var body = p.body.get() else { return }
+     await body.slide(direction * p.tuning.dash_distance, p.tuning.dash_time)
 +    var later = me.get() else { return }
-+    later.boost = 1.0
++    later.speed_boost.add("dash", 1.5, 2s)
  }
- 

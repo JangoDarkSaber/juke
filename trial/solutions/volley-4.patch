@@ -1,33 +1,21 @@
 --- a/game/player.vol
 +++ b/game/player.vol
-@@ -20,4 +20,5 @@ struct Player {
-     air_time: Seconds = LONG_AGO
-     press_age: Seconds = LONG_AGO
-+    stunned: Seconds = 0s
+@@ -17,4 +17,5 @@
+     last_on_ground: Stopwatch
+     last_jump_press: Stopwatch
++    stunned: Countdown
  }
  
-@@ -33,4 +34,11 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
-     p.vel.x = input.move.x * p.tuning.run_speed
-     p.vel.z = input.move.y * p.tuning.run_speed
-+    if body.on_ground && p.vel.y < -7mps { p.stunned = 0.5s }
-+    if p.stunned > 0s {
-+        p.stunned -= dt
-+        p.vel.x = 0mps
-+        p.vel.z = 0mps
-+        p.press_age = LONG_AGO
+@@ -24,4 +25,12 @@
+     var body = p.body.get() else { return }
+     body.gravity = p.tuning.gravity
++    if body.on_ground && body.velocity.y < -7mps {
++        p.stunned.start(0.5s)
++        me.stop("dash")
 +    }
-     if body.on_ground && p.vel.y < 0mps { p.vel.y = 0mps }
++    if !p.stunned.finished() {
++        body.run(Velocity3.zero)
++        return
++    }
+     body.run(input.direction * p.tuning.run_speed)
  
-@@ -50,5 +58,5 @@ fn update(me: Handle<Player>, input: Input, dt: Seconds) {
- 
-     let dir = Vec3(input.move.x, 0.0, input.move.y)
--    if input.dash.pressed && !dir.is_zero() {
-+    if input.dash.pressed && !dir.is_zero() && p.stunned <= 0s {
-         let action = dash(me, dir.normalized(), p.tuning.dash_speed)
-         if me.replace("dash", action).is_err() { log.warn("Dash unavailable") }
-@@ -63,4 +71,5 @@ async fn dash(me: Handle<Player>, dir: Vec3, speed: Speed) {
-         let distance = reach * ease_out_quad(t)
-         var p = me.get() else { return }
-+        if p.stunned > 0s { return }
-         p.push += dir * (distance - previous)
-         previous = distance
