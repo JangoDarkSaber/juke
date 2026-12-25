@@ -368,3 +368,55 @@ fn an_endless_file_is_refused_and_the_game_goes_on() {
     p.run(60);
     assert!(near(p.at[lift][1], 3.0));
 }
+
+#[test]
+fn tidying_up_cannot_wait_or_start_anything() {
+    let source = |tidy: &str| {
+        format!(
+            r#"
+local Guard = define("Guard")
+function Guard:created() self.rounds, self.other_done, self.tidied = 0, false, false end
+function Guard:patrol()
+    on_stop(function() {tidy} end)
+    while true do self.rounds = self.rounds + 1 sleep(0.1) end
+end
+function Guard:other()
+    self:stop("patrol")
+    self.other_done = true
+end
+function Guard:stop_itself()
+    self:stop("stop_itself")
+    on_stop(function() self.tidied = true end)
+end
+"#
+        )
+    };
+    // Starting the same function again used to leave one more of them running each time
+    let mut p = Play::new(&source("self:start(\"patrol\")"));
+    let guard = p.add("Guard", "Guard");
+    for _ in 0..5 {
+        p.start(guard, "patrol", None);
+    }
+    p.run(1);
+    let before: u32 = p.get(guard, "rounds");
+    p.run(6);
+    assert_eq!(p.get::<u32>(guard, "rounds") - before, 1);
+    assert!(p.said().contains("on_stop is for tidying up, so it cannot start patrol"));
+
+    // Waiting used to pause whichever function had caused the stop
+    for slow in ["sleep(5)", "self.body:move_to(vec(), 5)", "self.body:slide(vec(1), 5)"] {
+        let mut p = Play::new(&source(slow));
+        let guard = p.add("Guard", "Guard");
+        p.start(guard, "patrol", None);
+        p.run(1);
+        p.start(guard, "other", None);
+        p.run(1);
+        assert!(p.get::<bool>(guard, "other_done"), "{slow}");
+        assert!(p.said().contains("only works in a function that was started"), "{slow}");
+    }
+
+    let mut p = Play::new(&source(""));
+    let guard = p.add("Guard", "Guard");
+    p.start(guard, "stop_itself", None);
+    assert!(p.get::<bool>(guard, "tidied"));
+}

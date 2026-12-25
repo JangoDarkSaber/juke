@@ -82,11 +82,21 @@ end
 ----------------------------------------------------------------------------------------------------
 -- Functions that take time
 
+local tidying = false
+--- Runs what a task left to tidy up. That code belongs to no task, so it cannot wait, and it may not start anything:
+--- if it started the same function again, there would be two of them.
 local function tidy(task)
+    local before, was_tidying = running, tidying
+    running, tidying = nil, true
     while #task.on_stop > 0 do
         local ok, message = xpcall(table.remove(task.on_stop), debug.traceback)
         if not ok then say(true, message) end
     end
+    running, tidying = before, was_tidying
+end
+local function wait(count)
+    if not running then error("this takes time, so it only works in a function that was started with start or loop", 3) end
+    coroutine.yield(count)
 end
 
 local function finish(task, why)
@@ -131,6 +141,7 @@ local function run(task)
 end
 
 local function begin(self, name, again, ...)
+    if tidying then error("on_stop is for tidying up, so it cannot start " .. tostring(name), 3) end
     local owner = info[self]
     if type(rawget(owner.class, name)) ~= "function" then
         error(("%s has no function called %s"):format(specs[owner.class].kind, tostring(name)), 3)
@@ -163,6 +174,7 @@ end
 local function on_stop(action)
     if not running then error("on_stop only works in a function that was started with start or loop", 2) end
     table.insert(running.on_stop, action)
+    if running.done then tidy(running) end -- it stopped itself, and is on its last lines
 end
 
 ----------------------------------------------------------------------------------------------------
@@ -192,7 +204,7 @@ function Body:slide(distance, seconds)
         local reached = 1 - (1 - t) ^ 2
         self:move(distance * (reached - done))
         done = reached
-        coroutine.yield(1)
+        wait(1)
     end
 end
 --- Moves to a place at a steady speed. The newest move wins.
@@ -201,7 +213,7 @@ function Body:move_to(place, seconds)
     self.mover = running
     for left = ticks(seconds), 1, -1 do
         self:move((place - self.position) * (1 / left))
-        coroutine.yield(1)
+        wait(1)
     end
     self.mover = false
 end
