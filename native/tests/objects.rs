@@ -378,6 +378,69 @@ object Clean {
     assert_eq!((events(&w), w.exists(c), w.live_tasks()), (vec!["still here".into(), "-".into()], false, 0));
 }
 
+/// Turns that were still to come are left out, for everyone who can still have one.
+#[test]
+fn whoever_is_destroyed_has_no_more_turns() {
+    let src = "
+object Axe {
+    go = false
+    on update {
+        cue(\"axe\")
+        if go { for each t in all(Tree) { destroy t } }
+    }
+}
+object Tree {
+    on update { cue(\"leaf\") }
+    task sway() {
+        while true {
+            wait 0s
+            cue(\"sway\")
+        }
+    }
+    on touch(tree: Tree) { }
+    body: Body(size: 1m)
+    on_its_way = false
+}
+object Bird {
+    on update {
+        for each t in all(Tree) { start t.sway() }
+    }
+}";
+    let mut w = world(src);
+    let axe = w.spawn("Axe", "A", 0).unwrap();
+    for kind in ["Tree", "Tree", "Bird"] {
+        w.spawn(kind, kind, 0).unwrap();
+    }
+    run(&mut w, 2);
+    assert_eq!(events(&w), ["axe", "leaf", "leaf"]);
+    assert!(w.set(axe, "go", Value::Bool(true)));
+    run(&mut w, 1);
+    assert_eq!(events(&w), ["axe", "-", "-"]);
+}
+
+/// A loop goes over the list as it was when the loop began.
+#[test]
+fn a_list_can_change_while_a_loop_goes_over_it() {
+    let src = "
+object Row {
+    numbers: list of number
+    seen = 0
+    on update {
+        for each i in 1 to 5 { numbers.add(i) }
+        for each n in numbers {
+            seen = seen * 10 + n
+            numbers.remove(n)
+            if n < 3 { numbers.add(n + 6) }
+        }
+    }
+}";
+    let mut w = world(src);
+    let row = w.spawn("Row", "R", 0).unwrap();
+    run(&mut w, 1);
+    assert_eq!(num(&w, row, "seen"), 12345.0);
+    assert_eq!(w.list(row, "numbers").unwrap(), [7.0, 8.0].map(Value::Num));
+}
+
 /// Making, destroying, cues, lists and links, all in a step that fails in its last line.
 #[test]
 fn a_failing_step_has_made_and_destroyed_nobody() {
@@ -435,6 +498,67 @@ object Ball {
         assert_eq!((w.events().len(), w.live_tasks()), (202, 200));
     }
     assert!(!w.exists(old) && w.hash() == twin.hash());
+}
+
+/// Every way to change a list, with room to spare and without, each in a step that fails afterwards.
+#[test]
+fn a_failing_step_leaves_lists_as_they_were() {
+    let src = "
+object Bag {
+    order = 0
+    zero = 0
+    numbers: list of number
+    places: list of Place
+    bags: list of Bag
+    pause: Countdown
+    on update {
+        if order == 1 {
+            for each i in 1 to 3 {
+                numbers.add(i)
+                places.add(vec(i * 1m, 0m, 0m))
+                bags.add(self)
+            }
+            return
+        }
+        if order == 2 {
+            numbers.add(9)
+            places.add(vec(9m, 0m, 0m))
+            bags.add(self)
+        }
+        if order == 3 {
+            numbers.remove(1)
+            places.remove(vec(1m, 0m, 0m))
+            bags.remove(self)
+        }
+        if order == 4 {
+            numbers.clear()
+            places.clear()
+            bags.clear()
+            numbers.add(7)
+        }
+        if order == 5 {
+            for each i in 1 to 100 {
+                numbers.add(i)
+                places.add(vec(0m, i * 1m, 0m))
+                bags.add(self)
+            }
+        }
+        if order > 1 { pause.start(1s / zero) }
+    }
+}";
+    let mut w = world(src);
+    let bag = w.spawn("Bag", "B", 0).unwrap();
+    set(&mut w, bag, "order", 1.0);
+    run(&mut w, 1);
+    let look = |w: &World| ["numbers", "places", "bags"].map(|list| w.list(bag, list).unwrap());
+    let before = look(&w);
+    assert_eq!(before[0], [1.0, 2.0, 3.0].map(Value::Num));
+    for order in 2..=5 {
+        set(&mut w, bag, "order", order as f32);
+        run(&mut w, 1);
+        assert_eq!(look(&w), before, "{order}");
+    }
+    assert_eq!(said(&mut w).len(), 1, "the same error, told once");
 }
 
 /// An endless loop is an error of one step. Neither the game nor an editor may freeze.

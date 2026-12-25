@@ -542,8 +542,6 @@ V_EXPORT int vr_despawn(World *w, VLink who) {
 /* --- lists ---------------------------------------------------------------------------------------------------- */
 static size_t item_size(int what) { return what == V_NUMS ? sizeof(float) : what == V_VECS ? sizeof(VVec) : sizeof(VLink); }
 #define LINK(l, i) (((const VLink *)(l)->at)[i])
-/* Whoever is gone is no longer in a list, even while the link is still kept there. */
-static int is_item(const VWorld *v, const VItems *l, int i, int what) { return what != V_LINKS || v_exists(v, LINK(l, i)); }
 static int same_item(const void *a, const void *b, int what) {
     if (what == V_LINKS) return *(const VLink *)a == *(const VLink *)b;
     const float *x = a, *y = b;
@@ -568,7 +566,7 @@ static void add(VWorld *v, VItems *l, const void *item, int what) {
         VItems new = { .room = l->room ? l->room * 2 : 4 };
         new.at = get((size_t)new.room * size);
         for (int i = 0; i < l->count; i++)
-            if (is_item(v, l, i, what)) memcpy((char *)new.at + (size_t)new.count++ * size, (char *)l->at + (size_t)i * size, size);
+            if (what != V_LINKS || v_exists(v, LINK(l, i))) memcpy((char *)new.at + (size_t)new.count++ * size, (char *)l->at + (size_t)i * size, size);
         spend(v, l);
         later(w, l->at, v->careful ? new.at : NULL);
         KEEP(w, *l);
@@ -577,13 +575,15 @@ static void add(VWorld *v, VItems *l, const void *item, int what) {
     KEEP(w, l->count);
     memcpy((char *)l->at + (size_t)l->count++ * size, item, size);
 }
-static int find_item(const VWorld *v, const VItems *l, const void *item, int what) {
+/* Whoever is gone is no longer in a list, even while the link is still kept there. Nobody can look for someone who is
+ * gone, so there is nothing to check here. */
+static int find_item(const VItems *l, const void *item, int what) {
     for (int i = 0; i < l->count; i++)
-        if (is_item(v, l, i, what) && same_item((char *)l->at + (size_t)i * item_size(what), item, what)) return i;
+        if (same_item((char *)l->at + (size_t)i * item_size(what), item, what)) return i;
     return -1;
 }
 static void remove_item(VWorld *v, VItems *l, const void *item, int what) {
-    int i = find_item(v, l, item, what);
+    int i = find_item(l, item, what);
     spend(v, l);
     if (i < 0) return;
     size_t size = item_size(what), n = (size_t)(l->count - i) * size;
@@ -600,7 +600,7 @@ static void empty(VWorld *v, VItems *l) {
 }
 static int has(VWorld *v, const VItems *l, const void *item, int what) {
     spend(v, l);
-    return find_item(v, l, item, what) >= 0;
+    return find_item(l, item, what) >= 0;
 }
 static float length(VWorld *v, const VItems *l, int what) {
     if (what != V_LINKS) return (float)l->count;
@@ -1134,7 +1134,7 @@ static uint64_t mix_effects(uint64_t h, World *w, const VList *l) {
 }
 static uint64_t mix_items(uint64_t h, const World *w, const VItems *l, int what) {
     for (int i = 0; i < l->count; i++) {
-        if (!is_item(&w->v, l, i, what)) continue;
+        if (what == V_LINKS && !v_exists(&w->v, LINK(l, i))) continue;
         const float *at = (const float *)((const char *)l->at + (size_t)i * item_size(what));
         if (what == V_LINKS) h = mix_link(h, w, LINK(l, i));
         else for (size_t j = 0; j < item_size(what) / sizeof(float); j++) h = mix_float(h, at[j]);

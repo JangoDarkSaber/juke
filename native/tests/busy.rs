@@ -190,7 +190,7 @@ impl Author<'_> {
         }
         self.left -= 1;
         let friend = self.friend();
-        match self.r.below(44) {
+        match self.r.below(48) {
             0..4 => {
                 let op = self.r.pick(&["=", "=", "+=", "-=", "*="]);
                 let (n, x) = (self.r.below(3), self.num(2));
@@ -245,6 +245,10 @@ impl Author<'_> {
             }
             17 if deep > 0 && self.loops < 2 => {
                 let e = self.new_name("e");
+                if self.r.one_in(3) {
+                    // taking things out of the list that the loop goes over
+                    return self.line(format!("for each {e} in xs {{\nn2 += {e}\nxs.remove({e})\n}}"));
+                }
                 self.repeat(format!("for each {e} in xs {{"), None, Some(e.clone()), false, deep - 1)
             }
             18 if deep > 0 && self.loops < 2 => {
@@ -279,7 +283,7 @@ impl Author<'_> {
                 self.here.pop();
                 self.line("}")
             }
-            24..26 => {
+            24..26 | 45.. => {
                 if self.here.is_empty() || self.r.one_in(6) {
                     self.line("if all(Life).count > 9 { destroy self }")
                 } else {
@@ -323,6 +327,11 @@ impl Author<'_> {
                     "if spots.count > 5 { spots.clear() }",
                 ]);
                 self.line(how.replace('X', &at))
+            }
+            // an error, sometimes, and then all of this step has to be put back
+            44 => {
+                let x = self.truth(2);
+                self.line(format!("if {x} {{ pause.start(5000000s) }}"))
             }
             30 => {
                 // a function could change who `other` is
@@ -462,7 +471,8 @@ wait 0.1s
         {
             (a.place, a.left) = (if item.is_some() { Where::Touch } else { Where::Update }, 10);
             a.here = item.into_iter().collect();
-            a.line(format!("on {event} {{"));
+            // so that every single turn can be seen from outside
+            a.line(format!("on {event} {{\ncue(\"a turn\")"));
             a.block(2);
             a.out.pop();
             a.block(2)
