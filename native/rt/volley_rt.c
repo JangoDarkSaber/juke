@@ -1053,6 +1053,27 @@ V_EXPORT void *vr_field(const World *w, VLink who, const char *name, int *store)
     *store = c->store;
     return (char *)c->c.data + (size_t)row * WIDTH[c->store];
 }
+/* The same for a list. Links in it can lead to someone who is gone. */
+V_EXPORT const void *vr_list(const World *w, VLink who, const char *name, int *store, size_t *count) {
+    int row;
+    Col *c = col_of(w, who, name, &row);
+    *count = 0;
+    *store = -1;
+    if (!c || c->store < V_NUMS) return NULL;
+    const VItems *l = &((const VItems *)c->c.data)[row];
+    *store = c->store;
+    *count = (size_t)l->count;
+    return l->at;
+}
+/* Everyone of a kind, the oldest first. Gives back how many there are, and writes as many as there is room for. */
+V_EXPORT size_t vr_all(const World *w, const char *kind, VLink *to, size_t room) {
+    int k = find_kind(w, kind);
+    if (k < 0) return 0;
+    const VKind *seen = &w->v.kinds[k];
+    for (int i = 0; i < seen->rows && (size_t)i < room; i++)
+        to[i] = (VLink)(uint32_t)seen->place[i] << 32 | w->v.places[seen->place[i]].generation;
+    return (size_t)seen->rows;
+}
 V_EXPORT int vr_get_tuning(const World *w, VLink who, const char *name, float *value, int *is_own) {
     int row;
     Col *c = col_of(w, who, name, &row);

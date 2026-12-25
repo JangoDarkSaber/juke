@@ -1,5 +1,5 @@
 //! What the hash of a world sees, and that a recorded game goes the same way on every machine.
-use volley_native::{Input, Link, Options, Speed, Value, World};
+use volley_native::{Link, Options, Value, World};
 
 fn world(src: &str) -> World {
     World::new(src, Options::default()).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
@@ -291,7 +291,7 @@ object Bell {
 }";
     let mut w = world(src);
     let b = w.spawn("Bell", "Bell", 0).unwrap();
-    let mut said = |w: &mut World| -> Vec<_> {
+    let said = |w: &mut World| -> Vec<_> {
         std::iter::from_fn(|| w.next_message()).map(|m| (m.text, m.fault, m.undone)).collect()
     };
     let is = |t: &str, fault, undone| (t.to_string(), fault, undone);

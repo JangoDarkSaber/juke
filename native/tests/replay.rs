@@ -4,7 +4,7 @@
 //! `RECORD=1 cargo test -p volley_native --test replay` records it again, which is right after a change that is meant
 //! to change the game. `moves` is only about how far everyone went. If `state` changes and `moves` does not, then what
 //! happened is still the same, and only what a world remembers about it is not.
-use volley_native::{Input, Link, Options, Speed, World};
+use volley_native::{Event, Input, Link, Options, Speed, World};
 
 const GAME: &str = include_str!("replay.volley");
 const EDITS: [(&str, &str); 5] = [
@@ -27,10 +27,11 @@ impl Player {
 fn play(speed: Speed) -> String {
     let mut w = World::new(GAME, Options { speed, ..Default::default() })
         .unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
-    let mut p = Player(0x5eed_0f_a11_7e57);
+    let mut p = Player(0x5eed_0fa1_17e5);
     let (mut runners, mut guards): (Vec<Link>, Vec<Link>) = (vec![], vec![]);
     let mut out = String::from("tick state moves\n");
-    let (mut moves, mut endings, mut said) = (0xcbf29ce484222325u64, 0, 0);
+    let (mut moves, mut endings, mut said, mut errors) = (0xcbf29ce484222325u64, 0, 0, 0);
+    let (mut made, mut gone, mut cues) = (0, 0, 0);
     for t in 1..=3000u64 {
         match p.below(50) {
             0 if runners.len() < 5 => runners.push(w.spawn("Runner", "R", t).unwrap()),
@@ -54,6 +55,7 @@ fn play(speed: Speed) -> String {
                 // some are refused, because a task is still using what they take away
                 let _ = w.reload(&EDITS.iter().enumerate().fold(GAME.to_string(), edit));
             }
+            7 if w.all("Pod").len() < 3 => assert!(w.spawn("Pod", "P", t).is_some()),
             _ => {}
         }
         for g in &guards {
@@ -76,9 +78,16 @@ fn play(speed: Speed) -> String {
                 moves = (moves ^ b as u64).wrapping_mul(0x100000001b3)
             }
         }
+        for e in w.events() {
+            match e {
+                Event::Made { .. } => made += 1,
+                Event::Gone { .. } => gone += 1,
+                Event::Cue { .. } => cues += 1,
+            }
+        }
         while let Some(m) = w.next_message() {
-            assert!(!m.fault, "{}", m.text);
-            said += 1
+            assert!(!m.fault || m.text.starts_with("Pod.touch stopped at line"), "{}", m.text);
+            if m.fault { errors += 1 } else { said += 1 }
         }
         while w.next_ending().is_some() {
             endings += 1
@@ -87,7 +96,9 @@ fn play(speed: Speed) -> String {
             out += &format!("{t} {:016x} {moves:016x}\n", w.hash())
         }
     }
-    out + &format!("{endings} tasks ended early, {said} messages\n")
+    out + &format!(
+        "{endings} tasks ended early, {said} messages, {errors} kinds of errors\n{made} made, {gone} destroyed, {cues} cues\n"
+    )
 }
 
 #[test]

@@ -272,6 +272,29 @@ object Bird {
     assert_eq!((num(&w, nest, "others"), w.moves().len(), events(&w)), (4.0, 3, vec!["first flight".into()]));
 }
 
+/// A bullet starts exactly where it was made, even if whoever made it has given it a speed.
+#[test]
+fn a_bullet_is_seen_where_it_was_made_before_it_flies() {
+    let src = "
+object Gun {
+    body: Body
+    on update {
+        if all(Bullet).count == 0 {
+            let b = make Bullet at body.place + vec(1m, 0m, 0m)
+            b.body.velocity = vec(60m/s, 0m/s, 0m/s)
+        }
+    }
+}
+object Bullet { body: Body }";
+    let mut w = world(src);
+    w.spawn("Gun", "Gun", 0).unwrap();
+    run(&mut w, 1);
+    let bullet = w.all("Bullet")[0];
+    assert_eq!((num(&w, bullet, "body.place.x"), w.moves().len()), (1.0, 0));
+    run(&mut w, 1);
+    assert_eq!((num(&w, bullet, "body.place.x"), w.moves().len()), (2.0, 1));
+}
+
 /// As soon as the step that destroys somebody is over, that one is gone for everyone.
 #[test]
 fn whoever_is_destroyed_is_gone_at_once() {

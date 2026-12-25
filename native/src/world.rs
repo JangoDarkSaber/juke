@@ -88,6 +88,8 @@ pub enum Value {
     Num(f32),
     Bool(bool),
     Link(Link),
+    /// A place, a direction or a velocity. Only lists give one back in one piece.
+    Vec([f32; 3]),
 }
 
 macro_rules! runtime {
@@ -117,6 +119,8 @@ runtime! {
     vr_exists(Raw, Link) -> c_int;
     vr_now(Raw) -> i64;
     vr_field(Raw, Link, *const c_char, *mut c_int) -> *mut c_void;
+    vr_list(Raw, Link, *const c_char, *mut c_int, *mut usize) -> *const c_void;
+    vr_all(Raw, *const c_char, *mut Link, usize) -> usize;
     vr_get_tuning(Raw, Link, *const c_char, *mut f32, *mut c_int) -> c_int;
     vr_set_tuning(Raw, Link, *const c_char, *const f32) -> c_int;
     vr_hash(Raw) -> u64;
@@ -333,6 +337,29 @@ impl World {
             }
         }
         true
+    }
+    /// What is in a list, without those who are gone.
+    pub fn list(&self, who: Link, field: &str) -> Option<Vec<Value>> {
+        let (mut store, mut n) = (0, 0);
+        let at = unsafe { (self.rt.vr_list)(self.raw, who, c_text(field).as_ptr(), &mut store, &mut n) };
+        // SAFETY: the runtime says what is kept there, and how many of them.
+        let one = |i| unsafe {
+            match store {
+                5 => Value::Num(*at.cast::<f32>().add(i)),
+                6 => Value::Vec(*at.cast::<[f32; 3]>().add(i)),
+                _ => Value::Link(*at.cast::<Link>().add(i)),
+            }
+        };
+        let is_there = |v: &Value| if let Value::Link(l) = v { self.exists(*l) } else { true };
+        (store >= 0).then(|| (0..n).map(one).filter(is_there).collect())
+    }
+    /// Everyone of a kind, the oldest first.
+    pub fn all(&self, kind: &str) -> Vec<Link> {
+        let kind = c_text(kind);
+        let n = unsafe { (self.rt.vr_all)(self.raw, kind.as_ptr(), std::ptr::null_mut(), 0) };
+        let mut all = vec![Link(0); n];
+        unsafe { (self.rt.vr_all)(self.raw, kind.as_ptr(), all.as_mut_ptr(), n) };
+        all
     }
     /// The value, and whether this object has one of its own.
     pub fn tuning(&self, who: Link, name: &str) -> Option<(f32, bool)> {

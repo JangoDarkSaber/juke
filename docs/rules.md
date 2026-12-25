@@ -42,6 +42,8 @@ Volley is one language for gameplay and engine code. The plan with two tiers is 
 
 **Cost:** some useful structures are not possible, such as a reader that holds on to a text. They need a copy or a link.
 
+**Not yet:** handing a list to a function. A part can be handed over.
+
 **When to look at it again:** when engine code that we actually write needs more. Whatever is added then stays out of ordinary gameplay code.
 
 ## 5. Speed never changes the game
@@ -62,9 +64,11 @@ Volley is one language for gameplay and engine code. The plan with two tiers is 
 
 **Destroying:** as soon as the step that destroys someone is over, that one is gone. Links are empty, turns that were still to come are left out, and tasks that belong to it or need it end. Its memory is cleared up at the end of the tick, and nobody can notice when.
 
-**Cost:** a new object acts one tick later.
+**Touching:** after everyone has moved, all who have begun to touch are found first. Then they have their turns, in the same order as everyone else. If two destroy each other, the first one does it, and the other has no turn anymore.
 
-**Not yet:** making and destroying from gameplay code. Today only the world outside can do both, between two ticks.
+**Loops over objects:** they go through those who were there when the loop began, in this order, and leave out whoever has left since.
+
+**Cost:** a new object acts one tick later.
 
 **Left out:** one order across all kinds. It is easier to picture, but it makes the processor jump around in memory.
 
@@ -81,10 +85,8 @@ Volley is one language for gameplay and engine code. The plan with two tiers is 
 | Messages: `say`, errors, why a task ended with an error | Whoever makes the game | They stay, because they help to find the mistake. What an undone step has said is marked as undone |
 | Everything that belongs to the game: fields, tasks, effects, objects that are made or destroyed, cues for sounds and the like | The player | None of it has happened. The world outside hears of it only after the step |
 
-**Code that never ends:** a step has a budget. When that is used up, it is an error like any other, so neither the game nor the editor can freeze.
+**Code that never ends:** a step has a budget of a million turns of loops and calls, and all steps of a tick together have four million. When it is used up, that is an error like any other, so neither the game nor the editor can freeze. Turns are counted and not timed, so the same thing happens on every machine. `while true` without a `wait`, `break` or `return` is refused before the game runs.
 
 **Cost:** time for every change that is written down. In everyday gameplay that was about 5%. And `raw` files are not covered: a wrong pointer there can still crash the game.
-
-**Not yet:** loops and cues. Today the budget is for functions that call themselves.
 
 **Left out:** stopping the game at the first error, and keeping half of a failed step. The runtime in `runtime/` does the second.

@@ -27,7 +27,37 @@ Another backend would replace `c.rs` and `toolchain.rs`, and leave the first thr
 
 ## What it does today
 
-Objects, parts, tuning, links, tasks with `wait`, `start`, `stop` and `needs`, functions, and the library: `Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag`. Beyond that:
+Objects, parts, tuning, links, tasks with `wait`, `start`, `stop` and `needs`, functions, loops, lists, making and destroying objects, touching, and the library: `Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag`.
+
+```
+object Nest {
+    body: Body(size: 1m)
+    birds: list of Bird
+
+    on update {
+        for each bird in birds {
+            if bird.age > 100 { destroy bird }
+        }
+        if birds.count < 3 {
+            birds.add(make Bird(nest: self) at body.place)
+        }
+    }
+    on touch(bird: Bird) {
+        cue("welcome")              // the world outside plays the sound
+    }
+}
+```
+
+| | |
+| --- | --- |
+| `for each i in 1 to 10`, `for each bird in birds`, `for each bird in all(Bird)`, `while`, `break`, `continue` | A loop over a list or over objects goes through what was there when it began. Such a loop cannot wait. The others can |
+| `list of number`, `list of Place`, `list of Bird` | `add`, `remove`, `has`, `clear` and `count`. Whoever is gone is no longer in it |
+| `make Bird(age: 2) at place` | Can be linked to and changed at once. Its own first turn is in the next tick |
+| `destroy bird` | Gone for everyone as soon as this step is over |
+| `on touch(bird: Bird)` | Once, when two bodies that both have a `size` begin to touch. Bodies are balls |
+| `cue("coin")` | For sounds and the like. The world outside hears of it only if the step does not fail |
+
+Beyond that:
 
 - **Errors.** An error ends one step, and that step has changed nothing. The message names the line.
 - **Live edits and tuning.** They work as in the reference, with the same refusals. Tasks that are running finish in the code they started with.
@@ -43,14 +73,14 @@ Objects, parts, tuning, links, tasks with `wait`, `start`, `stop` and `needs`, f
 | Too many tasks | `replace` returns an error that has to be checked | The step fails, with its line |
 | Names of tasks | Any text, so two tasks can take turns under one name | A task has its own name |
 | `v.x = f()`, where `f` changes `v.y` | That change is lost | It stays |
-| A function that calls itself forever | Stopped after 64 calls inside each other, or 20,000 instructions | Stopped after 64 calls inside each other, or 20,000 calls |
+| Code that never ends | Stopped after 64 calls inside each other, or 20,000 instructions | Stopped after 64 calls inside each other, a million turns of loops and calls in one step, or four million in one tick |
 
 ## Before the reference can go
 
 | What has to be true | Today |
 | --- | --- |
 | Its tests pass | 21 of its 22 tests of tasks and the library are in `tests/reference.rs`. The other one plays random games, and the next row does that with both at once. Those that run inside Bevy or from C wait for the C interface |
-| It behaves the same when things go wrong | `runtime/src/vm/native.rs` writes random games in both forms, plays them with random inputs, edits, overrides and departures, and compares every value after every tick, bit for bit. `GAMES=1000` plays more |
+| It behaves the same when things go wrong | `runtime/src/vm/native.rs` writes random games in both forms, plays them with random inputs, edits, overrides and departures, and compares every value after every tick, bit for bit. `GAMES=1000` plays more. What the reference does not have, such as loops, lists and making objects, is compared in the same way with a second, much simpler implementation in `tests/model`, which copies the whole world before every step |
 | A small complete game runs on it | Not started |
 
 Whether it goes, and when, is not decided here.
@@ -75,8 +105,8 @@ A live edit takes about 0.06 seconds for the jump lab and 0.2 seconds for 1,800 
 
 ## Not yet
 
-- Loops, lists, and making or destroying objects from gameplay code.
-- Touching: nothing tells an object that it met another.
+- Handing a list to a function, and lists that start with something in them.
+- Touching compares everyone with everyone. That is fine for some hundreds, and slow for many thousands.
 - The C interface in `runtime/include/volley.h`, and with it Bevy.
 - Renaming a field in a live edit.
 - Packing a game so that players need no C compiler.
