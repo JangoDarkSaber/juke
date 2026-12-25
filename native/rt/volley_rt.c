@@ -797,7 +797,7 @@ V_EXPORT int vr_set_tuning(World *w, VLink who, const char *name, const float *v
 /* Two worlds with the same hash go on in the same way, given the same inputs and edits. So everything that can make a
  * difference later is in here: besides the values, which of them are an object's own, which code is running, and what
  * every waiting task is in the middle of. Left out is what makes no difference: where something is kept in memory,
- * effects that are over, this tick's input, names, and messages. */
+ * effects that are over, this tick's input, messages, and what the world outside calls somebody. */
 static uint64_t mix(uint64_t h, const void *at, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ ((const unsigned char *)at)[i]) * 0x100000001b3u;
     return h;
@@ -865,7 +865,6 @@ V_EXPORT uint64_t vr_hash(World *w) {
         const VKind *seen = &v->kinds[at];
         h = mix_whole(mix_text(h, k->name), seen->rows);
         for (int row = 0; row < seen->rows; row++) {
-            h = mix_whole(h, (int64_t)v->places[seen->place[row]].host_id);
             for (int j = 0; j < k->count; j++) {
                 const Col *c = k->cols[j];
                 const char *data = (const char *)c->c.data + (size_t)row * WIDTH[c->store];
