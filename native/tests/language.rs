@@ -167,6 +167,7 @@ object Bag {
             power.add(\"fast\", 2, 9s)
             stop shine
             start hum()
+            start rest()
             give = 0
             wrong()
             done += 1
@@ -190,8 +191,10 @@ object Bag {
         }
         stop shine
         start hum()
+        start rest()
         wait slow * 100000000
     }
+    task rest() { done += 5 }
 }";
     for in_task in [false, true] {
         let mut w = world(src);
@@ -203,17 +206,17 @@ object Bag {
         assert!(is_on(&w, a, "glows"));
         if in_task {
             run(&mut w, 6);
-            assert_eq!(why(&mut w), ["trade on A stopped: an error at line 44: This duration is too long"]);
-            assert_eq!(said(&mut w), ["trade stopped at line 44: This duration is too long"]);
+            assert_eq!(why(&mut w), ["trade on A stopped: an error at line 46: This duration is too long"]);
+            assert_eq!(said(&mut w), ["trade stopped at line 46: This duration is too long"]);
         } else {
             assert!(w.set(a, "give", Value::Num(1.0)) && w.set(c, "give", Value::Num(3.0)));
             run(&mut w, 1);
-            assert_eq!(said(&mut w), ["Bag.update stopped at line 28: This duration is too long"]);
+            assert_eq!(said(&mut w), ["Bag.update stopped at line 29: This duration is too long"]);
             assert!(why(&mut w).is_empty(), "nothing ended, because the line that stopped it never counted");
             assert_eq!((num(&w, a, "give"), num(&w, c, "give")), (1.0, 0.0), "the others have their turn as always");
         }
         assert_eq!((num(&w, a, "gems"), num(&w, b, "gems"), num(&w, a, "done")), (5.0, 5.0, 0.0));
-        assert_eq!(w.live_tasks(), if in_task { 1 } else { 2 }, "shine goes on, and hum never started");
+        assert_eq!(w.live_tasks(), if in_task { 1 } else { 2 }, "shine goes on, and the others never started");
         run(&mut w, 1);
         assert!(is_on(&w, a, "glows") && num(&w, a, "pace") == 1.0 && num(&w, b, "pace") == 1.0);
     }
@@ -489,6 +492,37 @@ fn live_edits_keep_the_game_and_refuse_what_does_not_fit() {
     assert!(w.get(guard, "hits").is_none());
     run(&mut w, 10);
     assert!(said(&mut w).is_empty());
+}
+
+/// An older task starts tasks in their older form. So what those use has to stay as well.
+#[test]
+fn a_live_edit_also_waits_for_tasks_that_a_task_will_start() {
+    let src = "
+object Bomb {
+    fuse = 3
+    sparks = 0
+    on update {
+        if fuse == 3 { start burn() }
+        fuse -= 1
+    }
+    task burn() {
+        wait 0.1s
+        start explode()
+    }
+    task explode() { sparks = 100 }
+}";
+    let mut w = world(src);
+    let b = w.spawn("Bomb", "Bomb", 0).unwrap();
+    run(&mut w, 2);
+    let next = src.replace("    sparks = 0\n", "").replace("sparks = 100", "fuse = 0");
+    let e = w.reload(&next).expect_err("refused");
+    assert_eq!(
+        e.message,
+        "Bomb.sparks is still used by \"burn\", which is running on Bomb. Save again when it finishes"
+    );
+    run(&mut w, 10);
+    assert_eq!(num(&w, b, "sparks"), 100.0);
+    w.reload(&next).unwrap_or_else(|e| panic!("{}", e.message));
 }
 
 #[test]

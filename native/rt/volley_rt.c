@@ -247,8 +247,7 @@ static void *start(VWorld *v, const VBound *b, int which, VLink owner, int line)
         w->order_room = w->order_room ? w->order_room * 2 : 64;
         w->order = more(w->order, (size_t)w->order_room * sizeof *w->order);
     }
-    KEEP(w, w->order_count);
-    w->order[w->order_count++] = t->id;
+    w->order[w->order_count++] = t->id; /* if this is undone, nobody has that id, and it is skipped */
     return t->locals;
 }
 static void stop(VWorld *v, const VBound *b, int which, VLink owner) {
