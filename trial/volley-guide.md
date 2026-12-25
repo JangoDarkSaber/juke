@@ -10,7 +10,6 @@ Everything a player does is in `game/player.vol`. Save it and the running game c
 | `struct Player` | What each player remembers. Add a line to remember something new. Every player already in the game gets it straight away. |
 | `@on(Update) fn` | Runs once for each player on every tick. There are 60 ticks a second. |
 | `async fn` | Something that takes time, such as a dash. It can wait. |
-| `@on(Move) fn` | Runs last on every tick, and moves the player. |
 
 ## Values
 
@@ -24,17 +23,15 @@ Everything a player does is in `game/player.vol`. Save it and the running game c
 
 Volley checks units. Speed times time gives a distance, and adding a time to a speed is an error.
 
-To remember something, give it a name, a type and a starting value:
-
 ```text
 struct Player {
-    tired: bool = false
+    tired: bool = false        // a name, a type and a starting value
     energy: f32 = 1.0
-    resting: Seconds = 0s
+    since_meal: Stopwatch      // clocks and boosts start by themselves
 }
 ```
 
-The types are `f32` (number), `bool`, `Seconds`, `Distance`, `Speed`, `Acceleration`, `Vec3`, `Velocity3` and `Displacement3`.
+The types are `f32` (number), `bool`, `Seconds`, `Distance`, `Speed`, `Acceleration`, `Vec3`, `Velocity3`, `Displacement3`, `Stopwatch`, `Countdown` and `Boost`.
 
 ## Doing things
 
@@ -49,7 +46,6 @@ if p.energy <= 0.0 && !p.tired {          // && and, || or, ! not
 } else if body.on_ground {
     p.tired = false
 }
-let speed = if p.tired { 1mps } else { 6mps }
 ```
 
 ## Players and time
@@ -68,20 +64,23 @@ async fn rest(me: Handle<Player>) {
 }
 ```
 
-Start one with `spawn` or `replace`. `replace` stops the one already running under that name. Both can fail, so check the result:
+Start one with `replace`, which stops the one already running under that name. It can fail, so check the result. Stop one with `stop`.
 
 ```text
 if me.replace("rest", rest(me)).is_err() { log.warn("Too much going on") }
+me.stop("rest")
 ```
 
-`return` inside an `async fn` ends it. `for await t in tween(0.5s) { ... }` runs once per tick for half a second, with `t` going from 0 to 1.
+`return` inside an `async fn` ends it.
 
 ## What you can use
 
 | From | You get |
 | --- | --- |
-| `input` | `move.x`, `move.y` (from -1 to 1), `jump.pressed`, `dash.pressed` |
-| `body` | `on_ground`, and `move(...)` in the Move function |
-| Built in | `min`, `max`, `lerp`, `ease_out_quad`, `ease_in_quad` |
-
-`pressed` is true for the one tick when the button goes down.
+| `input` | `direction`, `jump.pressed`, `dash.pressed`. `pressed` is true for the one tick when the button goes down |
+| `body` | `on_ground`, `velocity`, `gravity`, `run(speed)`, `move(distance)`, and `await body.slide(distance, time)` in an `async fn` |
+| `Stopwatch` | `restart()`, `clear()`, `within(time)` |
+| `Countdown` | `start(time)`, `finished()` |
+| `Boost` | `add(name, amount, time)`, and `amount()` to multiply by |
+| A direction | `is_zero()`, `normalized()` for a length of 1 |
+| Built in | `min`, `max`, `lerp`, `log.warn` |

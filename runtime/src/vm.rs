@@ -37,6 +37,12 @@ pub enum Val {
     Action(Rc<(Rc<Fun>, Rc<Prog>, Vec<Val>)>),
     Outcome(bool),
     Tween(Rc<TweenState>),
+    /// The tick it was last restarted.
+    Stopwatch(Option<u64>),
+    /// The tick it finishes.
+    Countdown(u64),
+    /// Name, amount and the tick it ends.
+    Boost(Rc<Vec<(Name, f32, u64)>>),
 }
 type Overrides = BTreeMap<Name, Val>;
 #[derive(Clone, Debug)]
@@ -50,11 +56,20 @@ struct Obj {
     name: Name,
     host_id: u64,
     on_ground: bool,
+    /// For a body whose movement the library works out. None until gameplay code uses it.
+    motion: Option<Motion>,
     fields: Vec<(Name, Slot)>,
     /// For a body: the object it belongs to.
     owner: Option<Handle>,
     /// Tasks this object owns, by id.
     started: Vec<u64>,
+}
+#[derive(Clone, Copy, Default)]
+struct Motion {
+    velocity: [f32; 3],
+    gravity: f32,
+    /// Extra distance for this tick, from slides.
+    push: [f32; 3],
 }
 struct Place {
     generation: u32,
@@ -337,7 +352,10 @@ fn exec(
             Op::Host => {
                 let (f, c) = code.hosts[i];
                 let args = fr.stack.split_off(fr.stack.len() - c);
-                push!(host(f, args, world.as_deref_mut()))
+                match host(f, args, world.as_deref_mut()) {
+                    Ok(v) => push!(v),
+                    Err(m) => fault!(m),
+                }
             }
             Op::Ret => return Ok(Out::Done(pop!())),
             Op::Tween => {
@@ -383,6 +401,7 @@ fn get_field(w: Option<&World>, v: Val, n: &Name) -> Val {
     match v {
         Val::Input(i) => match &**n {
             "move" => Val::Stick(i.x, i.y),
+            "direction" => Val::Vec([i.x, 0.0, i.y]),
             "jump" => Val::Button(i.jump),
             _ => Val::Button(i.dash),
         },
@@ -391,7 +410,12 @@ fn get_field(w: Option<&World>, v: Val, n: &Name) -> Val {
         Val::Obj(h) => {
             let o = w.expect("world").object(h).expect("object");
             if &*o.ty == "CharacterBody" {
-                return Val::Bool(o.on_ground);
+                let m = o.motion.unwrap_or_default();
+                return match &**n {
+                    "velocity" => Val::Vec(m.velocity),
+                    "gravity" => Val::Num(m.gravity),
+                    _ => Val::Bool(o.on_ground),
+                };
             }
             match o.field(n).expect("field") {
                 Slot::Val(v) => v.clone(),
@@ -401,9 +425,14 @@ fn get_field(w: Option<&World>, v: Val, n: &Name) -> Val {
         v => panic!("no fields on {v:?}"),
     }
 }
-fn host(f: HostFn, args: Vec<Val>, w: Option<&mut World>) -> Val {
+const TOO_LONG: &str = "This duration is too long";
+/// How long is left of a duration, or why it cannot be used.
+fn until(w: &World, d: f32) -> Result<u64, &'static str> {
+    if d < 1e6 { Ok(w.tick_no + w.ticks(d)) } else { Err(TOO_LONG) }
+}
+fn host(f: HostFn, args: Vec<Val>, w: Option<&mut World>) -> Result<Val, &'static str> {
     use Val::*;
-    match (f, args.as_slice()) {
+    Ok(match (f, args.as_slice()) {
         (HostFn::EaseOut, [Num(t)]) => Num(t * (2.0 - t)),
         (HostFn::EaseIn, [Num(t)]) => Num(t * t),
         (HostFn::Vec3, [Num(x), Num(y), Num(z)]) => Vec([*x, *y, *z]),
@@ -433,6 +462,11 @@ fn host(f: HostFn, args: Vec<Val>, w: Option<&mut World>) -> Val {
         (HostFn::Spawn, [Handle(h), Action(a)]) => Outcome(w.expect("world").start(*h, Option::None, a)),
         (HostFn::Replace, [Handle(h), Text(k), Action(a)]) => Outcome(w.expect("world").start(*h, Some(k.clone()), a)),
         (HostFn::Spawn | HostFn::Replace, [None, ..]) => Outcome(false),
+        (HostFn::Stop, [Handle(h), Text(k)]) => {
+            w.expect("world").stop(*h, k);
+            None
+        }
+        (HostFn::Stop, [None, ..]) => None,
         (HostFn::IsErr, [Outcome(ok)]) => Bool(!ok),
         (HostFn::Move, [Obj(b), Vec(d)]) => {
             let w = w.expect("world");
@@ -441,8 +475,66 @@ fn host(f: HostFn, args: Vec<Val>, w: Option<&mut World>) -> Val {
             w.moves.push(Move { object, host_id: id, d: *d });
             None
         }
+        (HostFn::Run, [Obj(b), Vec(v)]) => {
+            let m = w.expect("world").motion(*b);
+            (m.velocity[0], m.velocity[2]) = (v[0], v[2]);
+            None
+        }
+        (HostFn::Slide, [Obj(b), Vec(distance), Num(before), Num(t)]) => {
+            let w = w.expect("world");
+            // a task can outlive the body it moves
+            if w.object(*b).is_some() {
+                let ease = |t: f32| t * (2.0 - t);
+                let push = &mut w.motion(*b).push;
+                for i in 0..3 {
+                    push[i] += distance[i] * ease(*t) - distance[i] * ease(*before)
+                }
+            }
+            None
+        }
+        (HostFn::Restart, [Obj(o), Text(f)]) => {
+            let w = w.expect("world");
+            w.set_field(*o, f, Stopwatch(Some(w.tick_no)));
+            None
+        }
+        (HostFn::Clear, [Obj(o), Text(f)]) => {
+            w.expect("world").set_field(*o, f, Stopwatch(Option::None));
+            None
+        }
+        (HostFn::Within, [o @ Obj(_), Text(f), Num(d)]) => {
+            let w = w.expect("world");
+            let Stopwatch(at) = get_field(Some(w), o.clone(), f) else { panic!("stopwatch") };
+            // whole ticks with half a tick of slack, so rounding cannot cost the player the last one
+            Bool(at.is_some_and(|at| (w.tick_no - at) as f64 <= *d as f64 * w.hz as f64 + 0.5))
+        }
+        (HostFn::Begin, [Obj(o), Text(f), Num(d)]) => {
+            let w = w.expect("world");
+            let end = until(w, *d)?;
+            w.set_field(*o, f, Countdown(end));
+            None
+        }
+        (HostFn::Finished, [o @ Obj(_), Text(f)]) => {
+            let w = w.expect("world");
+            let Countdown(end) = get_field(Some(w), o.clone(), f) else { panic!("countdown") };
+            Bool(w.tick_no >= end)
+        }
+        (HostFn::AddBoost, [o @ Obj(h), Text(f), Text(name), Num(amount), Num(d)]) => {
+            let w = w.expect("world");
+            let end = until(w, *d)?;
+            let Boost(mut all) = get_field(Some(w), o.clone(), f) else { panic!("boost") };
+            let list = Rc::make_mut(&mut all);
+            list.retain(|b| b.0 != *name && w.tick_no < b.2);
+            list.push((name.clone(), *amount, end));
+            w.set_field(*h, f, Boost(all));
+            None
+        }
+        (HostFn::Amount, [o @ Obj(_), Text(f)]) => {
+            let w = w.expect("world");
+            let Boost(all) = get_field(Some(w), o.clone(), f) else { panic!("boost") };
+            Num(all.iter().filter(|b| w.tick_no < b.2).map(|b| b.1).product())
+        }
         (f, a) => panic!("bad call {f:?} {a:?}"),
-    }
+    })
 }
 impl Obj {
     fn field(&self, n: &str) -> Option<&Slot> {
@@ -457,6 +549,9 @@ fn initial(f: &FieldInfo, body: Option<Handle>) -> Slot {
             _ => Val::None,
         },
         Ty::Ref(n) => return Slot::Tuning(n.clone(), Overrides::new()),
+        Ty::Lib(Lib::Stopwatch) => Val::Stopwatch(None),
+        Ty::Lib(Lib::Countdown) => Val::Countdown(0),
+        Ty::Lib(Lib::Boost) => Val::Boost(Rc::default()),
         t => f.value.clone().unwrap_or(match t {
             Ty::Bool => Val::Bool(false),
             Ty::Q(_, true) => Val::Vec([0.0; 3]),
@@ -516,8 +611,20 @@ impl World {
     fn object_mut(&mut self, h: Handle) -> Option<&mut Obj> {
         self.places.get_mut(h.slot as usize).filter(|p| p.generation == h.generation)?.obj.as_mut()
     }
+    fn motion(&mut self, body: Handle) -> &mut Motion {
+        self.object_mut(body).expect("body").motion.get_or_insert_default()
+    }
     fn set_field(&mut self, h: Handle, n: &str, v: Val) {
         let o = self.object_mut(h).expect("object");
+        if &*o.ty == "CharacterBody" {
+            let m = o.motion.get_or_insert_default();
+            match v {
+                Val::Vec(v) => m.velocity = v,
+                Val::Num(v) => m.gravity = v,
+                v => panic!("{n} cannot be {v:?}"),
+            }
+            return;
+        }
         o.fields.iter_mut().find(|f| &*f.0 == n).expect("field").1 = Slot::Val(v)
     }
     fn tuned(&self, h: Handle, f: &str, n: &Name) -> Option<Val> {
@@ -551,6 +658,7 @@ impl World {
             name: name.into(),
             host_id,
             on_ground: true,
+            motion: None,
             fields,
             owner: None,
             started: vec![],
@@ -598,6 +706,15 @@ impl World {
         self.next_task += 1;
         true
     }
+    fn stop(&mut self, owner: Handle, key: &Name) {
+        let running = |t: &Task| t.owner == owner && t.key.as_ref() == Some(key);
+        let Some(o) = self.object(owner) else { return };
+        let found = o.started.iter().filter_map(|id| self.task_index(*id)).find(|i| running(&self.tasks[*i]));
+        if let Some(i) = found {
+            let gone = self.tasks.remove(i);
+            self.forget(&gone);
+        }
+    }
     /// Tasks stay in the order they were created, so their ids are sorted.
     fn task_index(&self, id: u64) -> Option<usize> {
         self.tasks.binary_search_by_key(&id, |t| t.id).ok()
@@ -631,7 +748,33 @@ impl World {
             }
         }
     }
-    /// One fixed step: Update, then tasks in creation order, then Move.
+    /// Works out this tick's movement for every body that uses the library.
+    fn move_bodies(&mut self) {
+        let dt = self.dt;
+        for i in 0..self.places.len() {
+            let Some(o) = &mut self.places[i].obj else { continue };
+            let Some(m) = &mut o.motion else { continue };
+            if o.on_ground && m.velocity[1] < 0.0 {
+                m.velocity[1] = 0.0
+            }
+            // Move at the average of this tick's start and end speeds, so the tick rate cannot change a jump
+            let fall = m.gravity * dt;
+            m.velocity[1] -= fall;
+            m.push[1] += fall * dt * 0.5;
+            let d = std::array::from_fn(|i| m.velocity[i] * dt + m.push[i]);
+            m.push = [0.0; 3];
+            let (host_id, owner) = (o.host_id, o.owner);
+            if !d.iter().all(|x: &f32| x.is_finite()) {
+                *m = Motion::default();
+                let name = o.name.clone();
+                self.note(true, format!("{name} cannot move, because its velocity or gravity is not a number"));
+                continue;
+            }
+            let body = Handle { slot: i as u32, generation: self.places[i].generation };
+            self.moves.push(Move { object: owner.unwrap_or(body), host_id, d });
+        }
+    }
+    /// One fixed step: Update, then tasks in creation order, then Move, then the library's movement.
     pub fn tick(&mut self, inputs: impl Iterator<Item = (Handle, Input, bool)>) -> bool {
         let mut by_slot = BTreeMap::new();
         for (h, i, ground) in inputs {
@@ -669,6 +812,7 @@ impl World {
             self.forget(&t)
         }
         self.each(false, &BTreeMap::new());
+        self.move_bodies();
         true
     }
     pub fn live_tasks(&self) -> usize {
@@ -880,6 +1024,15 @@ impl World {
                     add(&h.slot.to_le_bytes());
                     add(&h.generation.to_le_bytes())
                 }
+                Val::Stopwatch(at) => add(&at.map_or(0, |at| at + 1).to_le_bytes()),
+                Val::Countdown(end) => add(&end.to_le_bytes()),
+                Val::Boost(all) => {
+                    for (name, amount, end) in all.iter() {
+                        add(name.as_bytes());
+                        add(&amount.to_bits().to_le_bytes());
+                        add(&end.to_le_bytes())
+                    }
+                }
                 _ => add(&[0]),
             }
         }
@@ -889,6 +1042,11 @@ impl World {
             if let Some(o) = &p.obj {
                 add(o.ty.as_bytes());
                 add(&[o.on_ground as u8]);
+                if let Some(m) = &o.motion {
+                    for x in m.velocity.iter().chain([&m.gravity]) {
+                        add(&x.to_bits().to_le_bytes())
+                    }
+                }
                 for (n, s) in &o.fields {
                     add(n.as_bytes());
                     match s {

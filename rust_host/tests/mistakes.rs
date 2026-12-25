@@ -31,7 +31,7 @@ const MISTAKES: [Mistake; 10] = [
     },
     Mistake {
         what: "a misspelled variable",
-        volley: ("!dir.is_zero()", "!dri.is_zero()", WhenSaved),
+        volley: ("if can_jump &&", "if can_jmp &&", WhenSaved),
         lua: ("if can_jump and", "if can_jmp and", WhenPlayed),
     },
     Mistake {
@@ -46,7 +46,7 @@ const MISTAKES: [Mistake; 10] = [
     },
     Mistake {
         what: "a speed used as a distance",
-        volley: ("p.push += dir * (distance - previous)", "p.push += dir * speed", WhenSaved),
+        volley: ("slide(direction * p.tuning.dash_distance", "slide(direction * p.tuning.run_speed", WhenSaved),
         lua: ("slide(direction * self.dash_distance", "slide(direction * self.run_speed", Never),
     },
     Mistake {
@@ -56,17 +56,17 @@ const MISTAKES: [Mistake; 10] = [
     },
     Mistake {
         what: "a missing argument",
-        volley: ("dash(me, dir.normalized(), p.tuning.dash_speed)", "dash(me, p.tuning.dash_speed)", WhenSaved),
+        volley: ("dash(me, input.direction.normalized())", "dash(me)", WhenSaved),
         lua: ("self:start(\"dash\", input.move:direction())", "self:start(\"dash\")", WhenPlayed),
     },
     Mistake {
         what: "a call to a function that does not exist",
-        volley: ("me.replace(\"dash\", action)", "me.replace(\"dash\", dahs(me))", WhenSaved),
+        volley: ("let action = dash(", "let action = dahs(", WhenSaved),
         lua: ("self:start(\"dash\",", "self:start(\"dahs\",", WhenPlayed),
     },
     Mistake {
         what: "a file with the wrong logic, such as a longer dash",
-        volley: ("let duration = 0.15s", "let duration = 0.3s", Never),
+        volley: ("dash_time: Seconds = 0.15s", "dash_time: Seconds = 0.3s", Never),
         lua: ("dash_time = 0.15,", "dash_time = 0.3,", Never),
     },
 ];

@@ -5,6 +5,8 @@ use rust_jump_lab::RustPlugin;
 use volley_jump_lab::VolleyPlugin;
 
 const VOLLEY: &str = volley_jump_lab::BUILT_IN;
+/// The same player, written before Volley had a library.
+const LONG_VOLLEY: &str = include_str!("../../browser/player.vol");
 const RUST: &str = rust_jump_lab::BUILT_IN;
 const LUA: &str = lua_jump_lab::BUILT_IN;
 
@@ -49,6 +51,22 @@ fn random_play_matches_tick_for_tick() {
                 }
             }
             println!("{hz} Hz, seed {seed}: {name} at most {furthest:.6} m from Volley");
+        }
+    }
+}
+
+/// The library must do exactly what the longer code did. Not almost: every bit of every position.
+#[test]
+fn the_library_changes_nothing_about_how_volley_plays() {
+    let long = LONG_VOLLEY.replace("speed * duration * 0.5", "0.9m"); // which is not quite 0.9 when worked out
+    for (seed, hz) in [(6u64, 60), (7, 30), (8, 50), (9, 144), (10, 240)] {
+        let (mut a, mut b, mut n) = (volley(hz), Game::new(hz, &long, |path| VolleyPlugin { path }), seed);
+        for tick in 0..4000 {
+            n = n * 48271 % 2147483647;
+            let (x, jump, dash) = ([-1.0, 0.0, 0.0, 1.0, 0.5, -0.25][(n % 6) as usize], n % 23 == 0, n % 31 == 0);
+            a.press(x, jump, dash);
+            b.press(x, jump, dash);
+            assert_eq!((a.at(a.ada), a.at(a.bo)), (b.at(b.ada), b.at(b.bo)), "tick {tick}, {hz} Hz");
         }
     }
 }
