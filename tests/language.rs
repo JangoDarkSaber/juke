@@ -347,6 +347,97 @@ fn message(src: &str) -> String {
     let e = check(src).expect_err(src);
     format!("{}: {}", e.at.line, e.message)
 }
+const DOGS: &str = "
+part Health {
+    tuning {
+        most = 100
+        least = 1
+    }
+    left = most
+    function sum() { return left }
+}
+part Coin {
+    worth = 1
+    function cost() { return worth }
+}
+object Dog {
+    tuning { speed = 1 }
+    body: Body
+    health: Health
+    age = 0
+    way: Direction
+    coins: list of Coin
+    friend: Dog?
+    on update {
+        HERE
+    }
+    function f() { return 1 }
+    function g(x: number) {
+        x += 1                              // a parameter is a local
+        return x
+    }
+    function heading() { return way }
+    function me() { return self }
+}";
+
+/// What a call gives back has no name, so nobody could ever see a change to it.
+#[test]
+fn what_a_call_gives_back_cannot_be_changed() {
+    for line in [
+        "f() = 3",
+        "f() += 3",
+        "g(1) = 3",
+        "self.f() = 3",
+        "heading().x = 1",
+        "heading() = vec(1, 2, 3)",
+        "health.sum() = 3",
+        "coins[0].cost() = 3",
+        "if friend { friend.f() = 3 }",
+        "max(age, 1) = 3",
+        "coins.count = 3",
+    ] {
+        assert_eq!(message(&DOGS.replace("HERE", line)), "23: this cannot be changed", "{line}");
+    }
+    // but somebody whom a call gives back is there, and what a call has given to a name belongs to that name
+    let line = "me().age = f()
+        let n = f()
+        n += 2
+        let v = heading()
+        v.x = n
+        way = v
+        me().age += g(5)";
+    let mut w = world(&DOGS.replace("HERE", line));
+    let dog = w.spawn("Dog", "Rex", 1).unwrap();
+    assert!(w.tick(&[]));
+    assert_eq!((w.get(dog, "age"), w.get(dog, "way.x")), (Some(Value::Num(7.0)), Some(Value::Num(3.0))));
+}
+
+/// Nobody could say which of the two is meant.
+#[test]
+fn a_value_is_given_once() {
+    for (line, name) in [
+        ("make Dog(age: 1, age: 2)", "age"),
+        ("make Dog(age: 1, speed: 2, age: 1)", "age"),
+        ("make Dog(speed: 1, speed: 1) at body.place", "speed"),
+        ("let d = make Dog(friend: self, friend: none)", "friend"),
+        ("coins.add(Coin(worth: 1, worth: 2))", "worth"),
+        ("coins[0] = Coin(worth: 1, worth: 2)", "worth"),
+    ] {
+        assert_eq!(message(&DOGS.replace("HERE", line)), format!("23: {name} is given twice"), "{line}");
+    }
+    let fine = DOGS.replace("HERE", "make Dog(age: 1, speed: 2)");
+    check(&fine).unwrap();
+    for (from, to, name) in [
+        ("health: Health", "health: Health(most: 5, most: 6)", "most"),
+        ("health: Health", "health: Health(most: 5, least: 1, most: 5)", "most"),
+        ("body: Body", "body: Body(radius: 1m, radius: 2m)", "radius"),
+        ("body: Body", "body: Body(gravity: 1m/s^2, radius: 1m, gravity: 1m/s^2)", "gravity"),
+    ] {
+        let why = message(&fine.replace(from, to));
+        assert!(why.ends_with(&format!(": {name} is given twice")), "{to}: {why}");
+    }
+}
+
 #[test]
 fn mistakes_are_found_before_the_game_runs() {
     let in_update = |line: &str| {

@@ -1,4 +1,5 @@
 //! The command `juke`: `juke check FILE` says what is wrong with a file, and `juke c FILE` prints the C that it becomes.
+use std::io::{ErrorKind, Write, stdout};
 use std::process::ExitCode;
 
 const USE: &str = "juke check FILE    says whether the file is fine, or what is wrong with it and where
@@ -21,14 +22,22 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    match juke::check::check(&src) {
+    let text = match juke::check::check(&src) {
         Err(e) => {
             eprintln!("{file}:{}:{}: {}", e.at.line, e.at.col, e.message);
             return ExitCode::FAILURE;
         }
-        Ok(p) if what == "c" => print!("{}", juke::c::write(&p, file)),
-        Ok(p) if what == "steps" => println!("{p:#?}"),
-        Ok(_) => println!("{file} is fine"),
+        Ok(p) if what == "c" => juke::c::write(&p, file),
+        Ok(p) if what == "steps" => format!("{p:#?}\n"),
+        Ok(_) => format!("{file} is fine\n"),
+    };
+    let mut out = stdout().lock();
+    match out.write_all(text.as_bytes()).and_then(|()| out.flush()) {
+        // whoever reads this has seen enough, as in `juke c FILE | head`
+        Err(e) if e.kind() != ErrorKind::BrokenPipe => {
+            eprintln!("cannot write what comes out: {e}");
+            ExitCode::from(2)
+        }
+        _ => ExitCode::SUCCESS,
     }
-    ExitCode::SUCCESS
 }
