@@ -16,9 +16,21 @@ Juke is one language for gameplay and engine code. The plan with two tiers is dr
 
 ## 2. Everything has one home, and the rest are links
 
-**Rule:** an object owns its parts, a part owns its lists, a task owns its locals. When the home goes, they go.
+**Rule:** an object owns its parts, a part owns its lists, a list owns the parts in it, a task owns its locals. When the home goes, they go.
 
 **How:** a link remembers who it means, and is empty once that one is gone. It never leads to a newcomer who got the same place in memory. A task says with `needs` whom it cannot go on without. Handing somebody to a task does not tie the two together. After a wait, the compiler asks what should happen if someone has left.
+
+**In lists:** the word in front of the name decides, and it is the same everywhere.
+
+| | `list of Coin`, a part | `list of Dog`, an object |
+| --- | --- | --- |
+| What is in it | The coins themselves | Links to dogs that live in the level |
+| Put into two lists | Two coins. Changing one leaves the other alone | One dog. Whoever changes it, both lists show it |
+| `clear()`, or the owner is destroyed | The coins are gone | The dogs stay |
+| `destroy dog` | | The dog is gone from every list |
+| `dogs[3]` | Works, as `coins[3]` | Refused. Whoever is gone leaves the list, so no place in it stays the same |
+
+A field works in the same way: `health: Health` owns a part, and `target: Dog?` is a link.
 
 **Cost:** nothing can belong to two owners. Structures that point into each other need links, and code has to answer the question.
 
@@ -38,11 +50,24 @@ Juke is one language for gameplay and engine code. The plan with two tiers is dr
 
 **Rule:** a list or a part that is handed to a function stays with its owner. It cannot be stored, or used after a wait.
 
-**How:** the compiler refuses it. There is nothing to write about lifetimes, as Rust requires.
+**How:** the compiler refuses it. There is nothing to write about lifetimes, as Rust requires. 
+
+**A borrowed part:** `let coin = coins[1]` is a name for that place in the list, and not a copy. So is `coin` in `for each coin in coins`.
+
+| What happens to the list | What `coin` means after that |
+| --- | --- |
+| It gets longer | The same coin, although the list may have moved in memory |
+| It gets shorter, and the place is still in it | The same coin |
+| It gets shorter or is cleared, and the place is gone | Nothing. The next use is an error, so the step ends and changes nothing |
+| `coins[1] = Coin(worth: 5)` | The new coin |
+| It is cleared and filled again | Whatever is in that place now. The old coin never comes back |
+| The function ends, or there is a `wait` | The name is gone. The compiler refuses it after a wait |
+
+`coin.worth = 5` changes the coin in the list. `coin = Coin()` is refused: write `coins[1] = Coin()`. A loop goes on for as long as the list was when it began, or for as long as it still is.
 
 **Cost:** some useful structures are not possible, such as a reader that holds on to a text. They need a copy or a link.
 
-**Not yet:** handing a list to a function. A part can be handed over.
+**Not yet:** handing a list, or a part that a list keeps, to a function. The part of an object can be handed over.
 
 **When to look at it again:** when engine code that we actually write needs more. Whatever is added then stays out of ordinary gameplay code.
 
@@ -76,7 +101,7 @@ Juke is one language for gameplay and engine code. The plan with two tiers is dr
 
 **Rule:** a step is everything up to the next wait. If it fails, it has changed nothing. Its task ends, what the task held ends, and the message names the line. This holds in the shipped game too.
 
-**How:** old values are written down before they change, and put back after an error. Where the compiler can see that nothing can fail, it leaves this out.
+**How:** old values are written down before they change, and put back after an error. A list that is cleared and filled again gets other memory for it, and an error puts the old memory back as a whole. Where the compiler can see that nothing can fail, it leaves all of this out.
 
 **Two kinds of output:**
 

@@ -411,6 +411,46 @@ unsafe extern "C" fn juke_reload(w: *mut VWorld, src: *const c_char, len: usize,
         })
     }
 }
+#[unsafe(no_mangle)]
+unsafe extern "C" fn juke_list(
+    w: *const VWorld,
+    h: VHandle,
+    name: *const c_char,
+    len: usize,
+    out: *mut *const f32,
+    count: *mut usize,
+) -> Status {
+    let Some(n) = (unsafe { text(name, len) }) else { return Status::BadArgument };
+    look(w, Status::BadArgument, |w| match w.numbers_in(h.into(), n) {
+        Some(list) => unsafe { give(list, out, count) },
+        None if !w.exists(h.into()) => Status::StaleHandle,
+        None => Status::BadArgument,
+    })
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn juke_set_list(
+    w: *mut VWorld,
+    h: VHandle,
+    name: *const c_char,
+    len: usize,
+    from: *const f32,
+    count: usize,
+) -> Status {
+    unsafe {
+        with(w, |w| {
+            let Some(n) = text(name, len) else { return Status::BadArgument };
+            if from.is_null() && count > 0 || count > 1 << 24 {
+                return Status::BadArgument;
+            }
+            let all = if count == 0 { &[] } else { std::slice::from_raw_parts(from, count) };
+            match w.world.set_numbers_in(h.into(), n, all) {
+                true => Status::Ok,
+                false if !w.world.exists(h.into()) => Status::StaleHandle,
+                false => Status::BadArgument,
+            }
+        })
+    }
+}
 /// What the interface calls a tuning value: `reload`, or `Wolf.rest` if other kinds have one with the same name.
 fn public_name(w: &World, t: &Tuning) -> String {
     let others = w.tunings().iter().any(|o| o.name == t.name && o.kind != t.kind);

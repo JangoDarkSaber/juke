@@ -122,6 +122,7 @@ runtime! {
     vr_now(Raw) -> i64;
     vr_field(Raw, Link, *const c_char, *mut c_int) -> *mut c_void;
     vr_list(Raw, Link, *const c_char, *mut c_int, *mut usize) -> *const c_void;
+    vr_set_list(Raw, Link, *const c_char, *const f32, usize) -> c_int;
     vr_all(Raw, *const c_char, *mut Link, usize) -> usize;
     vr_numbers(Raw, *const c_char, *const c_char, *mut usize) -> *const f32;
     vr_places(Raw, *const c_char, *mut [*const f32; 3], *mut usize) -> c_int;
@@ -204,8 +205,24 @@ fn text(raw: &[c_char]) -> String {
     // SAFETY: the runtime ends every text with a zero byte, inside of the array.
     unsafe { CStr::from_ptr(raw.as_ptr()) }.to_string_lossy().into_owned()
 }
-fn c_text(s: &str) -> CString {
-    CString::new(s.split('\0').next().unwrap_or_default()).expect("no zero byte")
+/// A name for the runtime. Almost all are short, and those need no memory of their own.
+struct CText {
+    short: [u8; 64],
+    long: Option<CString>,
+}
+impl CText {
+    fn as_ptr(&self) -> *const c_char {
+        self.long.as_ref().map_or(self.short.as_ptr().cast(), |l| l.as_ptr())
+    }
+}
+fn c_text(s: &str) -> CText {
+    let s = s.split('\0').next().unwrap_or_default();
+    let mut short = [0; 64];
+    let long = (s.len() >= short.len()).then(|| CString::new(s).expect("no zero byte"));
+    if long.is_none() {
+        short[..s.len()].copy_from_slice(s.as_bytes())
+    }
+    CText { short, long }
 }
 
 pub struct Options {
@@ -401,20 +418,36 @@ impl World {
         }
         true
     }
-    /// What is in a list, without those who are gone.
+    /// What is in a list, without those who are gone. For a list of parts, one of its fields, as in `sprites.tint`. In
+    /// there, a link to someone who is gone stays, and leads to nobody.
     pub fn list(&self, who: Link, field: &str) -> Option<Vec<Value>> {
         let (mut store, mut n) = (0, 0);
         let at = unsafe { (self.rt.vr_list)(self.raw, who, c_text(field).as_ptr(), &mut store, &mut n) };
         // SAFETY: the runtime says what is kept there, and how many of them.
         let one = |i| unsafe {
             match store {
-                5 => Value::Num(*at.cast::<f32>().add(i)),
+                0 | 5 => Value::Num(*at.cast::<f32>().add(i)),
+                1 => Value::Bool(*at.cast::<bool>().add(i)),
                 6 => Value::Vec(*at.cast::<[f32; 3]>().add(i)),
                 _ => Value::Link(*at.cast::<Link>().add(i)),
             }
         };
-        let is_there = |v: &Value| if let Value::Link(l) = v { self.exists(*l) } else { true };
-        (store >= 0).then(|| (0..n).map(one).filter(is_there).collect())
+        let is_there = |v: &Value| if let (Value::Link(l), 7) = (v, store) { self.exists(*l) } else { true };
+        (0..8).contains(&store).then(|| (0..n).map(one).filter(is_there).collect())
+    }
+    /// The numbers in a list, or in one field of a list of parts, without copying anything.
+    pub fn numbers_in(&self, who: Link, field: &str) -> Option<&[f32]> {
+        let (mut store, mut n) = (0, 0);
+        let at = unsafe { (self.rt.vr_list)(self.raw, who, c_text(field).as_ptr(), &mut store, &mut n) };
+        // SAFETY: as in `numbers`. An empty list has no address.
+        matches!(store, 0 | 5)
+            .then(|| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(at.cast(), n) } })
+    }
+    /// Gives such a list these numbers, and with them its length. In a list of parts, what is new begins with the first
+    /// values of its other fields.
+    pub fn set_numbers_in(&mut self, who: Link, field: &str, all: &[f32]) -> bool {
+        // SAFETY: the runtime reads as many as there are.
+        unsafe { (self.rt.vr_set_list)(self.raw, who, c_text(field).as_ptr(), all.as_ptr(), all.len()) != 0 }
     }
     /// Everyone of a kind, the oldest first.
     pub fn all(&self, kind: &str) -> Vec<Link> {

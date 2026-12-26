@@ -57,6 +57,7 @@ The `-` and `+` buttons edit the same file. Add `-- --log` to record every save 
 | `bevy_host/` | The Volley version: `ffi.rs` wraps the C interface, `plugin.rs` runs ticks and reloads the code |
 | `rust_host/` | The Rust version: `gameplay.rs` moves the player, `tuning.rs` reloads the settings. Its `tests/` and `examples/` play all versions and compare them |
 | `lua_host/` | The Lua version: `gameplay.lua` is the library, `world.rs` wraps Lua, `plugin.rs` runs ticks and reloads the code |
+| `engine/` | An experiment: the part of an engine that prepares sprites for the graphics card, in Juke and in Rust, and [what came out](engine/README.md) |
 | `trial/` | Seven development tasks for testing the versions with real people |
 | `c_host/` | Plain C programs. `replay.c` replays a recorded game, `misuse.c` makes wrong calls on purpose, `gems.c` plays the small complete game, and `names.c` shows that programs with the old names go on working |
 | `browser/` | The browser version of the runtime, used to check the Rust one. It has no library, so it plays `browser/player.vol`, the longer player from before there was one. `python3 browser/build.py` builds the playable page |

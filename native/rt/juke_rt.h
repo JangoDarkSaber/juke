@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define JUKE_RT_ABI 1
+#define JUKE_RT_ABI 2
 #define V_NEVER_BACK __attribute__((noreturn))
 #ifdef _WIN32
 #define V_EXPORT __declspec(dllexport)
@@ -23,10 +23,22 @@ typedef uint64_t VLink;
 typedef struct VVec { float x, y, z; } VVec;
 typedef struct VEffect { int64_t name; uint64_t until; float amount; int32_t is_task; } VEffect;
 typedef struct VList { VEffect *at; int64_t count; } VList;
-/* A list that gameplay code has: numbers, vectors or links. */
+/* A list that gameplay code has: numbers, vectors, links, or parts. */
 typedef struct VItems { void *at; int32_t count, room; } VItems;
+/* What stands in front of the memory of every list. Memory that a step has got for a list is its own: whoever puts the
+ * step back puts the old memory back, so nothing that is written into the new one has to be written down before. */
+typedef struct VBlock {
+    uint64_t new_in, count_kept_in; /* steps */
+    size_t bytes;
+    int64_t later; /* where the runtime has noted what becomes of it */
+} VBlock;
+#define V_BLOCK(l) ((VBlock *)(l)->at - 1)
+/* How a list of parts keeps them: every field has an array of its own, and all of the arrays are in one piece of memory.
+ * The array of a field begins at `offset` bytes for each item that there is room for. */
+typedef struct VFieldInfo { const char *name, *shown; int store; float first; size_t offset; } VFieldInfo;
+typedef struct VRows { int count; size_t size; const VFieldInfo *fields; } VRows;
 
-enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST, V_NUMS, V_VECS, V_LINKS };
+enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST, V_NUMS, V_VECS, V_LINKS, V_PARTS };
 enum { V_L_NUM, V_L_VEC, V_L_BOOL, V_L_TEXT, V_L_LINK, V_L_COUNT };
 enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_PLACE, V_RADIUS, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
 enum { V_DONE, V_LATER, V_OVER };
@@ -41,7 +53,7 @@ typedef struct VColumn {
 } VColumn;
 struct VTask;
 struct VBound;
-typedef struct VColumnInfo { const char *name, *shown; int store, role, tuning, line; float first; int64_t tick; } VColumnInfo;
+typedef struct VColumnInfo { const char *name, *shown; int store, role, tuning, line; float first; int64_t tick; const VRows *rows; } VColumnInfo;
 /* What an object does when it begins to touch one of these kinds. The list of kinds ends with -1. */
 typedef struct VTouchInfo {
     int fails;
@@ -126,11 +138,14 @@ typedef struct VRt {
     void (*destroy)(VWorld *, VLink);
     /* Lists. The numbers say what they hold: V_NUMS, V_VECS or V_LINKS. */
     void *(*copy)(VWorld *, const VItems *, size_t item);
-    void (*add)(VWorld *, VItems *, const void *item, int what);
     void (*remove)(VWorld *, VItems *, const void *item, int what);
     void (*empty)(VWorld *, VItems *);
     int (*has)(VWorld *, const VItems *, const void *item, int what);
-    float (*length)(VWorld *, const VItems *, int what);
+    float (*length)(VWorld *, const VItems *); /* for links: how many of them still lead to somebody */
+    /* The first gives room for one more at the end, and says where. */
+    int (*one_more)(VWorld *, VItems *, const VRows *);
+    void (*resize)(VWorld *, VItems *, float count, const VRows *, int line);
+    void (*no_item)(VWorld *, int line, int64_t at, int count) V_NEVER_BACK;
 } VRt;
 
 struct VWorld {
@@ -142,7 +157,7 @@ struct VWorld {
     int32_t budget, given;
     int64_t left;
     int32_t line; /* of the last turn of a loop */
-    uint64_t born;
+    uint64_t born, step; /* the second one counts steps */
     /* Something has to be tidied up once this step is certain to stay. */
     int32_t unfinished;
     /* While a step can fail, what it changes is written down here first. */
@@ -165,6 +180,7 @@ struct VWorld {
 #define V_MANY_AT_ONCE _Pragma("GCC ivdep")
 #endif
 #define V_AT(T, k, c) ((T *)b->at[k][c]->data)
+#define V_FIELD(T, l, offset) ((T *)(void *)((char *)(l)->at + (size_t)(l)->room * (offset)))
 static inline int v_exists(const VWorld *w, VLink l) {
     uint32_t p = (uint32_t)(l >> 32);
     return (uint32_t)l != 0 && p < (uint32_t)w->place_count && w->places[p].generation == (uint32_t)l && w->places[p].kind >= 0;
@@ -205,6 +221,7 @@ static inline void v_new_budget(VWorld *w) {
 static inline void v_begin(VWorld *w, int row) {
     if (w->unfinished) w->rt->finish_step(w);
     w->row = row;
+    w->step++;
     w->log_used = 0;
     w->depth = 0;
     v_new_budget(w);
@@ -222,6 +239,31 @@ static inline int v_is_there(const VWorld *w, const VBound *b, int kind, int row
 static inline void v_spend(VWorld *w, int line) {
     w->line = line;
     if (--w->budget < 0) w->rt->fault(w, line, w->given < V_BUDGET ? V_ALL_TOO_LONG : V_TOO_LONG);
+}
+/* The place of an item that has been found before. The list can have become shorter since. */
+static inline int64_t v_at(VWorld *w, int count, int64_t i, int line) {
+    if ((uint64_t)i >= (uint64_t)count) w->rt->no_item(w, line, i, count);
+    return i;
+}
+#define V_NO_NUMBER "An item is found by a whole number from 0 on"
+#define V_MOST_ITEMS 16777216.0f /* up to here, every whole number has a float of its own */
+static inline int64_t v_find(VWorld *w, int count, float at, int line) {
+    if (!(at >= 0 && at < V_MOST_ITEMS) || (float)(int32_t)at != at) w->rt->fault(w, line, V_NO_NUMBER);
+    return v_at(w, count, (int32_t)at, line);
+}
+/* Whether a change to an item has to be written down first. */
+static inline int v_keeps(const VWorld *w, const VItems *l) { return w->careful && V_BLOCK(l)->new_in != w->step; }
+#define V_PUT(w, keeps, to, v) do { if (keeps) v_keep(w, &(to), sizeof(to)); (to) = (v); } while (0)
+/* A list for as long as nobody makes it longer or shorter. The compiler has made sure of that, so where it is and how
+ * long it is does not have to be asked for in every turn of a loop. */
+typedef struct VHeld { void *at; int32_t count, room, keeps; } VHeld;
+static inline VHeld v_hold(const VWorld *w, const VItems *l) { return (VHeld){ l->at, l->count, l->room, l->at && v_keeps(w, l) }; }
+static const VFieldInfo v_a_number = { "", "", V_NUM, 0, 0 }, v_a_vector = { "", "", V_VECS, 0, 0 }, v_a_link = { "", "", V_LINKS, 0, 0 };
+static const VRows V_ROWS_OF_NUMBERS = { 1, sizeof(float), &v_a_number }, V_ROWS_OF_VECTORS = { 1, sizeof(VVec), &v_a_vector },
+                   V_ROWS_OF_LINKS = { 1, sizeof(VLink), &v_a_link };
+static inline int v_one_more(VWorld *w, VItems *l, const VRows *r) {
+    if (l->count < l->room && !v_keeps(w, l)) return l->count++;
+    return w->rt->one_more(w, l, r);
 }
 static inline int64_t v_ticks(VWorld *w, float d, int line) {
     if (!(d < 1e6f)) w->rt->fault(w, line, "This duration is too long");

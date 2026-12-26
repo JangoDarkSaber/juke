@@ -4,7 +4,7 @@
 //! more of them, and `FROM=500` begins at another one.
 #[path = "model/mod.rs"]
 mod model;
-use juke::{Link, Options, Speed, Value, World, check::check};
+use juke::{Link, Options, Speed, Value, World, check::check, ir};
 use model::{Cell, Event, Id, Model};
 
 struct Rng(u64);
@@ -39,6 +39,8 @@ struct Author<'a> {
     numbers: Vec<String>,
     /// Those who are certain to be there, by name, and what they are.
     here: Vec<(String, usize)>,
+    /// Names that a list has lent.
+    things: Vec<String>,
     next: usize,
     left: usize,
     loops: usize,
@@ -54,7 +56,13 @@ impl Author<'_> {
     }
     fn num(&mut self, deep: usize) -> String {
         if deep == 0 || self.r.one_in(4) {
-            return match self.r.below(12) {
+            return match self.r.below(16) {
+                12 => format!("xs[{}]", self.index("xs")),
+                13 => format!("(spots[{}].{} / 1m)", self.index("spots"), self.r.pick(&["x", "y", "z"])),
+                14 => {
+                    format!("things[{}].{}", self.index("things"), self.r.pick(&["worth", "way.x", "way.z", "worth"]))
+                }
+                15 => "things.count".into(),
                 0..2 => format!("{:?}", self.r.below(400) as f32 / 32.0),
                 2 if !self.numbers.is_empty() => {
                     let i = self.r.below(self.numbers.len());
@@ -98,6 +106,47 @@ impl Author<'_> {
             1 => format!("({} {} {})", self.vec(d), self.r.pick(&["+", "-"]), self.vec(d)),
             2 => format!("({} * {})", self.vec(d), self.num(d)),
             _ => format!("({}).normalized()", self.vec(d)),
+        }
+    }
+    /// A place in a list. Most are there, some are not, and a few cannot be one.
+    fn index(&mut self, list: &str) -> String {
+        match self.r.below(400) {
+            0 => format!("{list}.count"),
+            1 => "0.5".into(),
+            2 => "(0 - 1)".into(),
+            3..5 => "n0".into(),
+            5..8 => "1".into(),
+            // a number that a loop counts, or that was worked out before
+            8..30 if !self.numbers.is_empty() => {
+                let i = self.r.below(self.numbers.len());
+                format!("{}{}", self.numbers[i], self.r.pick(&["", " - 1", " * 1", " + 0"]))
+            }
+            30..120 => format!("({list}.count - 1)"),
+            120..140 if self.functions > 0 => format!("min(max(f{}(1), 0), 0)", self.r.below(self.functions)),
+            _ => "0".into(),
+        }
+    }
+    /// An Ant, or nobody.
+    fn ant(&self) -> &'static str {
+        ["self", "none", "other"][self.kind]
+    }
+    /// The name or the place of something in the list of parts.
+    fn thing(&mut self) -> String {
+        if !self.things.is_empty() && self.r.one_in(2) {
+            let i = self.r.below(self.things.len());
+            return self.things[i].clone();
+        }
+        format!("things[{}]", self.index("things"))
+    }
+    fn new_thing(&mut self) -> String {
+        let (n, v, who) = (self.num(1), self.vec(1), self.ant());
+        match self.r.below(6) {
+            0 => "Thing()".into(),
+            1 => self.thing(),
+            2 => format!("Thing(who: {who}, worth: {n})"),
+            3 => format!("Thing(way: {v}, on: false)"),
+            4 => format!("Thing(who: {who}, way: {v}, worth: {n})"),
+            _ => format!("Thing(worth: {n})"),
         }
     }
     /// Somewhere close to the others, so that many of them touch.
@@ -146,14 +195,16 @@ impl Author<'_> {
     }
     /// What is inside of brackets. Names from in there are not known behind it.
     fn block(&mut self, deep: usize) {
-        let (numbers, here, waits) = (self.numbers.len(), self.here.len(), self.waits);
+        let (numbers, here, waits, things) = (self.numbers.len(), self.here.len(), self.waits, self.things.len());
         for _ in 0..1 + self.r.below(3) {
             self.statement(deep)
         }
         self.numbers.truncate(numbers);
         self.here.truncate(here);
+        self.things.truncate(things);
         if self.waits != waits {
-            self.here.clear()
+            self.here.clear();
+            self.things.clear()
         }
         self.line("}")
     }
@@ -170,6 +221,9 @@ impl Author<'_> {
         self.may_wait = can_wait && may_wait && self.r.one_in(2);
         // a wait further down would come before a line further up, in the next turn
         let hidden = if self.may_wait { std::mem::take(&mut self.here) } else { vec![] };
+        if self.may_wait {
+            self.things.clear()
+        }
         let numbers = self.numbers.len();
         self.numbers.extend(number);
         let known = self.here.len();
@@ -191,7 +245,85 @@ impl Author<'_> {
         }
         self.left -= 1;
         let friend = self.friend();
-        match self.r.below(48) {
+        match self.r.below(62) {
+            60.. if !self.numbers.is_empty() => {
+                let (i, x, n) = (self.r.below(self.numbers.len()), self.truth(1), self.r.below(3));
+                self.line(format!("if {x} {{ {} = {n} }}", self.numbers[i]))
+            }
+            48..50 => {
+                let new = self.new_thing();
+                self.line(format!("if things.count < 9 {{ things.add({new}) }}"))
+            }
+            50 => {
+                let (at, x, op) = (self.index("xs"), self.num(1), self.r.pick(&["=", "+=", "*="]));
+                self.line(format!("xs[{at}] {op} {x}"))
+            }
+            51 => {
+                let (at, x) = (self.index("spots"), self.num(1));
+                let how = self.r.pick(&["spots[AT].y += X * 1m", "spots[AT] = vec(X * 1m, 0m, 1m)"]);
+                self.line(how.replace("AT", &at).replace('X', &x))
+            }
+            52..54 => {
+                let (t, x) = (self.thing(), self.num(1));
+                let how = self.r.pick(&[
+                    "T.worth = X",
+                    "T.worth -= X",
+                    "T.way.y = X",
+                    "T.way = v * X",
+                    "T.on = not T.on",
+                    "T.who = ANT",
+                    "T.gain(X)",
+                    "n1 += T.gain(1)",
+                    "if T.on { T.who = none }",
+                ]);
+                self.line(how.replace("ANT", self.ant()).replace("T.", &format!("{t}.")).replace('X', &x))
+            }
+            54 => {
+                let (at, new) = (self.index("things"), self.new_thing());
+                self.line(format!("things[{at}] = {new}"))
+            }
+            55 => {
+                let how = self.r.pick(&[
+                    "xs.resize(N)",
+                    "spots.resize(N)",
+                    "things.resize(N)",
+                    "things.resize(N)",
+                    "things.resize(n0)",
+                    "things.clear()",
+                    "if things.count > 5 { things.clear() }",
+                ]);
+                let n = self.r.below(7);
+                self.line(how.replace('N', &format!("{n}")))
+            }
+            56 => {
+                let (name, t) = (self.new_name("t"), self.thing());
+                self.line(format!("let {name} = {t}"));
+                self.things.push(name)
+            }
+            57 if deep > 0 && self.loops < 2 => {
+                let e = self.new_name("t");
+                self.things.push(e.clone());
+                self.repeat(format!("for each {e} in things {{"), None, None, false, deep - 1);
+                self.things.retain(|t| *t != e)
+            }
+            58 => {
+                let (name, t) = (self.new_name("g"), self.thing());
+                self.line(format!("let {name} = {t}.who\nif {name} {{ {name}.n0 += 1 }}"))
+            }
+            59 if !self.here.is_empty() => {
+                let i = self.r.below(self.here.len());
+                let (e, x) = (self.here[i].0.clone(), self.num(1));
+                let how = self.r.pick(&[
+                    "E.things.add(Thing(worth: X))",
+                    "E.things[0].worth += X",
+                    "E.things[0].gain(X)",
+                    "things.add(E.things[0])",
+                    "for each q in E.things { q.worth += X }",
+                    "E.things.resize(2)",
+                    "E.xs[0] = X",
+                ]);
+                self.line(how.replace('E', &e).replace('X', &x))
+            }
             0..4 => {
                 let op = self.r.pick(&["=", "=", "+=", "-=", "*="]);
                 let (n, x) = (self.r.below(3), self.num(2));
@@ -380,13 +512,15 @@ impl Author<'_> {
                 let (v, t) = (self.vec(1), self.time());
                 self.line(format!("wait body.slide(({v}).normalized() * 0.7m, {t})"));
                 self.waits += 1;
-                self.here.clear()
+                self.here.clear();
+                self.things.clear()
             }
             _ if self.place == Where::Task && self.may_wait => {
                 let t = self.time();
                 self.line(format!("wait {t}"));
                 self.waits += 1;
-                self.here.clear()
+                self.here.clear();
+                self.things.clear()
             }
             _ => {
                 let x = self.num(2);
@@ -415,12 +549,25 @@ wait 0.1s
 }
 }
 }
+part Thing {
+on = true
+worth = 1.5
+way: Direction
+who: Ant?
+function gain(by: number) {
+worth += by
+way.x = worth
+if worth > 50 { worth = 0 }
+return worth
+}
+}
 ",
     );
+
     for kind in 0..3 {
         let friend = KINDS[(kind + 1) % 3];
         out += &format!(
-            "object {} {{\ntuning {{ t0 = {:?} }}\nbody: Body(radius: {:?}m)\nlife: Life(most: {})\nn0 = 0\nn1 = 1\nn2 = 2.5\nv: Direction\nflag = false\nclock: Stopwatch\npause: Countdown\nother: {friend}?\nxs: list of number\nspots: list of Place\nfriends: list of {friend}\n",
+            "object {} {{\ntuning {{ t0 = {:?} }}\nbody: Body(radius: {:?}m)\nlife: Life(most: {})\nn0 = 0\nn1 = 1\nn2 = 2.5\nv: Direction\nflag = false\nclock: Stopwatch\npause: Countdown\nother: {friend}?\nxs: list of number\nspots: list of Place\nfriends: list of {friend}\nthings: list of Thing\n",
             KINDS[kind],
             r.below(50) as f32 / 8.0,
             (1 + r.below(8)) as f32 / 10.0,
@@ -433,6 +580,7 @@ wait 0.1s
             out: vec![],
             numbers: vec!["x".into()],
             here: vec![],
+            things: vec![],
             next: 0,
             left: 4,
             loops: 0,
@@ -473,7 +621,7 @@ wait 0.1s
             (a.place, a.left) = (if item.is_some() { Where::Touch } else { Where::Update }, 10);
             a.here = item.into_iter().collect();
             // so that every single turn can be seen from outside
-            a.line(format!("on {event} {{\ncue(\"a turn\")"));
+            a.line(format!("on {event} {{\ncue(\"a turn\")\nif xs.count < 1 {{ xs.add(2) }}\nif spots.count < 1 {{ spots.add(body.place) }}\nif things.count < 1 {{ things.add(Thing()) }}"));
             a.block(2);
             a.out.pop();
             a.block(2)
@@ -536,11 +684,27 @@ impl Pair {
                         a.len() == b.len()
                             && a.iter().zip(b).all(|(a, b)| matches!(b, Value::Link(b) if same_link(**a, *b)))
                     }
+                    (Cell::Parts(all), ..) => {
+                        let ir::Store::Parts(r) = c.store else { panic!("{c:?}") };
+                        self.model.fields(r).iter().enumerate().all(|(f, field)| {
+                            let got = self.world.list(*link, &format!("{}.{}", c.name, field.name)).unwrap();
+                            got.len() == all.len()
+                                && all.iter().zip(got).all(|(a, b)| match (&a[f], b) {
+                                    (Cell::Num(a), Value::Num(b)) => same(*a, b),
+                                    (Cell::Bool(a), Value::Bool(b)) => *a == b,
+                                    (Cell::Link(a), Value::Link(b)) => same_link(*a, b),
+                                    x => panic!("{x:?}"),
+                                })
+                        })
+                    }
                     (Cell::Tick(_) | Cell::Effects(_), ..) => true,
                     x => panic!("{x:?}"),
                 };
                 if !fine {
-                    return Err(format!("{} of {}: {cell:?}, and {got:?} {list:?}", c.name, o.name));
+                    let rows = if let ir::Store::Parts(r) = c.store { self.model.fields(r) } else { &[] };
+                    let all: Vec<_> =
+                        rows.iter().map(|f| self.world.list(*link, &format!("{}.{}", c.name, f.name))).collect();
+                    return Err(format!("{} of {}: {cell:?}, and {got:?} {list:?} {all:?}", c.name, o.name));
                 }
                 if c.tuning && self.world.tuning(*link, &c.name).map(|t| t.1) != Some(o.own[i]) {
                     return Err(format!("whose own {} is", c.name));
@@ -608,7 +772,8 @@ impl Pair {
 fn busy_games_go_the_same_way_as_in_the_simple_model() {
     let number = |name: &str, usual: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
     let (from, games) = (number("FROM", 0), number("GAMES", 25));
-    let (mut ticks, mut turns, mut made, mut gone, mut tasks, mut said, mut refused) = (0, 0, 0, 0, 0, 0, 0);
+    let (mut ticks, mut turns, mut made, mut gone, mut tasks, mut said, mut refused, mut long) =
+        (0, 0, 0, 0, 0, 0, 0, 0);
     for seed in from..from + games {
         let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let src = write_game(&mut r);
@@ -676,15 +841,20 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
             said += g.model.messages.iter().filter(|m| m.contains(" stopped at line ")).count();
             made += g.model.events().iter().filter(|e| matches!(e, Event::Made(_))).count();
             gone += g.model.events().iter().filter(|e| matches!(e, Event::Gone(_))).count();
-            g.compare().unwrap_or_else(|e| {
+            if let Err(e) = g.compare() {
+                // the model has all the time in the world, so a list that grows and grows ends a game early
+                if std::iter::from_fn(|| g.world.next_message()).any(|m| m.text.contains("ran too long")) {
+                    long += 1;
+                    break;
+                }
                 let file = std::env::temp_dir().join("juke-busy.jk");
                 let _ = std::fs::write(&file, &src);
                 panic!("game {seed}, tick {t}, written to {}: {e}", file.display())
-            })
+            }
         }
     }
     println!(
-        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {refused} games refused"
+        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {refused} games refused, {long} grew too long"
     );
-    assert!(refused * 5 <= games, "{refused} of {games} were not right");
+    assert!(refused * 5 <= games && long * 5 <= games, "{refused} of {games} were not right, and {long} grew too long");
 }

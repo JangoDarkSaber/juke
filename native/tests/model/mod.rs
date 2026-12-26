@@ -2,7 +2,7 @@
 //! before every step, so that undoing is nothing but going back to the copy. It shares the checker with the compiler,
 //! and nothing else. The reference in runtime/ does not know loops, lists, making, destroying and touching, so for
 //! those this is what the compiled code is held against.
-use juke::ir::{self, Act, Expr, Op, Place, Program, Role, St, Stmt, Store, Who};
+use juke::ir::{self, Act, Expr, Item, Op, Place, Program, Role, St, Stmt, Store, Who};
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
@@ -17,6 +17,8 @@ pub enum Cell {
     Nums(Vec<f32>),
     Vecs(Vec<[f32; 3]>),
     Links(Vec<Id>),
+    /// Each part, with its fields in the order of the program.
+    Parts(Vec<Vec<Cell>>),
 }
 #[derive(Clone, Debug)]
 pub struct Effect {
@@ -90,6 +92,9 @@ enum Do {
     /// The number of the loop, and where to go when it is over.
     Begin(usize, Over),
     Next(usize, usize, usize),
+    /// The same for a list of parts, which can become shorter: the local that counts, and the loop's own count.
+    Items(usize, usize, Place),
+    More(usize, usize, Place, usize),
 }
 type Stmt2 = &'static Stmt;
 enum Over {
@@ -189,6 +194,18 @@ fn flatten(
                 out[top] = Do::Next(id, *item, out.len());
                 close(out, mine)
             }
+            St::Items { item, list, body } => {
+                let id = *loops;
+                *loops += 1;
+                out.push(Do::Items(id, *item, list.clone()));
+                let top = out.len();
+                out.push(Do::Jump(0));
+                let mut mine = vec![];
+                flatten(body, out, loops, Some(top), &mut mine);
+                out.push(Do::Jump(top));
+                out[top] = Do::More(id, *item, list.clone(), out.len());
+                close(out, mine)
+            }
             St::Break => {
                 leave.push((out.len(), 0));
                 out.push(Do::Jump(0))
@@ -259,6 +276,7 @@ impl Model {
             (Store::Nums, _) => Cell::Nums(vec![]),
             (Store::Vecs, _) => Cell::Vecs(vec![]),
             (Store::Links, _) => Cell::Links(vec![]),
+            (Store::Parts(_), _) => Cell::Parts(vec![]),
             x => panic!("{x:?}"),
         };
         let columns = &self.p.kinds[kind].columns;
@@ -300,6 +318,9 @@ impl Model {
     }
     pub fn columns(&self, kind: usize) -> &'static [ir::Column] {
         &self.p.kinds[kind].columns
+    }
+    pub fn fields(&self, rows: usize) -> &'static [ir::Field] {
+        &self.p.rows[rows].fields
     }
     pub fn column(&self, kind: usize, name: &str) -> usize {
         self.p.kinds[kind].columns.iter().position(|c| c.name == name).expect("column")
@@ -498,6 +519,7 @@ impl Model {
                 Cell::Nums(l) => l.len(),
                 Cell::Vecs(l) => l.len(),
                 Cell::Links(l) => l.iter().filter(|l| self.exists(**l)).count(),
+                Cell::Parts(l) => l.len(),
                 c => panic!("{c:?}"),
             } as f32),
             Expr::HowMany(kinds) => V::Num(self.s.objects.iter().filter(|o| kinds.contains(&o.kind)).count() as f32),
@@ -567,6 +589,20 @@ impl Model {
                     f.loops.resize(f.loops.len().max(id + 1), (vec![], 0));
                     f.loops[*id] = (all, 0)
                 }
+                Do::Items(id, item, list) => {
+                    let n = self.length(f, list);
+                    f.loops.resize(f.loops.len().max(id + 1), (vec![], 0));
+                    f.loops[*id] = (vec![], n);
+                    f.locals[*item] = V::Count(-1)
+                }
+                Do::More(id, item, list, end) => {
+                    let V::Count(n) = f.locals[*item] else { panic!("a count") };
+                    if ((n + 1) as usize) < f.loops[*id].1.min(self.length(f, list)) {
+                        f.locals[*item] = V::Count(n + 1)
+                    } else {
+                        f.at = *end
+                    }
+                }
                 Do::Next(id, item, end) => {
                     let (all, n) = &mut f.loops[*id];
                     if *n == all.len() {
@@ -584,6 +620,49 @@ impl Model {
             }
         }
         Ok(Out::Done(None))
+    }
+    fn length(&self, f: &Frame, list: &Place) -> usize {
+        match self.cell(f, list) {
+            Cell::Nums(l) => l.len(),
+            Cell::Vecs(l) => l.len(),
+            Cell::Parts(l) => l.len(),
+            c => panic!("{c:?}"),
+        }
+    }
+    /// Where in the list this is, if there is something.
+    fn item(&self, f: &Frame, list: &Place, at: &Expr) -> Result<usize, Why> {
+        let V::Count(i) = self.eval(f, at) else { panic!("a place in a list") };
+        self.there(f, list, i)
+    }
+    fn there(&self, f: &Frame, list: &Place, i: i64) -> Result<usize, Why> {
+        let n = self.length(f, list);
+        if (0..n as i64).contains(&i) {
+            return Ok(i as usize);
+        }
+        let has = if n == 0 { "It is empty".into() } else { format!("It has {n}, and the first one is 0") };
+        Err(Why::Here(format!("There is no item {i} in this list. {has}").leak()))
+    }
+    fn set_item(&mut self, f: &Frame, item: &Item, v: V) -> Result<(), Why> {
+        let (i, field) = (self.item(f, &item.list, &item.at)?, item.field.unwrap_or(0));
+        match (self.cell_mut(f, &item.list), v) {
+            (Cell::Nums(l), V::Num(v)) => l[i] = v,
+            (Cell::Vecs(l), V::Num(v)) => l[i][field] = v,
+            (Cell::Vecs(l), V::Vec(v)) => l[i] = v,
+            (Cell::Parts(l), v) => put(&mut l[i], field, v),
+            (c, v) => panic!("{c:?} {v:?}"),
+        }
+        Ok(())
+    }
+    /// What a new item of this list begins with.
+    fn first_part(&self, f: &Frame, list: &Place) -> Vec<Cell> {
+        let (id, c) = self.seat(f, list);
+        let Store::Parts(r) = self.p.kinds[self.obj(id).kind].columns[c].store else { panic!("parts") };
+        let one = |x: &ir::Field| match (x.store, x.first) {
+            (Store::Num, ir::First::Num(v)) => Cell::Num(v),
+            (Store::Bool, ir::First::Bool(v)) => Cell::Bool(v),
+            _ => Cell::Link(0),
+        };
+        self.p.rows[r].fields.iter().map(one).collect()
     }
     /// An error in a function that was called names the line in there.
     fn at_line(&mut self, (line, why): (u32, Why)) -> (u32, &'static str) {
@@ -613,6 +692,49 @@ impl Model {
             St::SetVec(p, x) => {
                 let v = self.vec(f, x);
                 self.set_vec(f, p, v)
+            }
+            St::Find { into, list, index } => {
+                let at = self.num(f, index);
+                if !(at >= 0.0 && at < 16777216.0 && at.fract() == 0.0) {
+                    return Err(Why::Here("An item is found by a whole number from 0 on"));
+                }
+                f.locals[*into] = V::Count(self.there(f, list, at as i64)? as i64)
+            }
+            St::Look(into, item) => {
+                let (i, field) = (self.item(f, &item.list, &item.at)?, item.field.unwrap_or(0));
+                let is_vec = matches!(f.locals[*into], V::Vec(_));
+                f.locals[*into] = match self.cell(f, &item.list) {
+                    Cell::Nums(l) => V::Num(l[i]),
+                    Cell::Vecs(l) if is_vec => V::Vec(l[i]),
+                    Cell::Vecs(l) => V::Num(l[i][field]),
+                    Cell::Parts(l) if is_vec => V::Vec(std::array::from_fn(|a| match l[i][field + a] {
+                        Cell::Num(v) => v,
+                        ref c => panic!("{c:?}"),
+                    })),
+                    Cell::Parts(l) => match l[i][field] {
+                        Cell::Num(v) => V::Num(v),
+                        Cell::Bool(v) => V::Bool(v),
+                        Cell::Link(v) => V::Link(v),
+                        ref c => panic!("{c:?}"),
+                    },
+                    c => panic!("{c:?}"),
+                }
+            }
+            St::SetItem(item, x) | St::SetItemVec(item, x) => {
+                let v = self.eval(f, x);
+                self.set_item(f, item, v)?
+            }
+            St::PutItem { list, at, values } => {
+                let mut new = self.first_part(f, list);
+                for (field, _, x) in values {
+                    put(&mut new, *field, self.eval(f, x))
+                }
+                let at = at.as_ref().map(|at| self.item(f, list, at)).transpose()?;
+                let Cell::Parts(l) = self.cell_mut(f, list) else { panic!("parts") };
+                match at {
+                    Some(i) => l[i] = new,
+                    None => l.push(new),
+                }
             }
             St::Return(x) => return Ok(Some(Out::Done(x.as_ref().map(|x| self.eval(f, x))))),
             St::Call(into, c) => {
@@ -810,7 +932,21 @@ impl Model {
                 *c = match c {
                     Cell::Nums(_) => Cell::Nums(vec![]),
                     Cell::Vecs(_) => Cell::Vecs(vec![]),
+                    Cell::Parts(_) => Cell::Parts(vec![]),
                     _ => Cell::Links(vec![]),
+                }
+            }
+            Act::Resize(p, n) => {
+                let n = self.num(f, n);
+                if !(0.0..=16777216.0).contains(&n) || n.fract() != 0.0 {
+                    return Err("A list cannot be this long");
+                }
+                let new = if let Cell::Parts(_) = self.cell(f, p) { self.first_part(f, p) } else { vec![] };
+                match self.cell_mut(f, p) {
+                    Cell::Nums(l) => l.resize(n as usize, 0.0),
+                    Cell::Vecs(l) => l.resize(n as usize, [0.0; 3]),
+                    Cell::Parts(l) => l.resize(n as usize, new),
+                    c => panic!("{c:?}"),
                 }
             }
             Act::Start(who, to, args) => {
@@ -990,6 +1126,16 @@ impl Model {
                 self.step(&name, fun, a, vec![V::Link(b)])
             }
         }
+    }
+}
+/// One field of a part, or three of them.
+fn put(part: &mut [Cell], field: usize, v: V) {
+    match v {
+        V::Num(v) => part[field] = Cell::Num(v),
+        V::Bool(v) => part[field] = Cell::Bool(v),
+        V::Link(v) => part[field] = Cell::Link(v),
+        V::Vec(v) => (0..3).for_each(|i| part[field + i] = Cell::Num(v[i])),
+        v => panic!("{v:?}"),
     }
 }
 enum Why {
