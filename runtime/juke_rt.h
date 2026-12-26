@@ -146,7 +146,7 @@ typedef struct VRt {
     int (*has)(VWorld *, VItems *, const void *item, int what);
     float (*length)(VWorld *, VItems *); /* for links: how many of them still lead to somebody */
     /* The first gives room for one more at the end, and says where. */
-    int (*one_more)(VWorld *, VItems *, const VRows *);
+    int (*one_more)(VWorld *, VItems *, const VRows *, int line);
     void (*resize)(VWorld *, VItems *, float count, const VRows *, int line);
     void (*no_item)(VWorld *, int line, int64_t at, int count) V_NEVER_BACK;
     void (*tidy)(VWorld *, VItems *); /* takes out the links to those who are gone */
@@ -289,8 +289,8 @@ static inline VHeld v_hold(const VWorld *w, const VItems *l) { return (VHeld){ l
 static const VFieldInfo v_a_number = { "", "", V_NUM, 0, 0 }, v_a_vector = { "", "", V_VECS, 0, 0 }, v_a_link = { "", "", V_LINKS, 0, 0 };
 static const VRows V_ROWS_OF_NUMBERS = { 1, sizeof(float), &v_a_number }, V_ROWS_OF_VECTORS = { 1, sizeof(VVec), &v_a_vector },
                    V_ROWS_OF_LINKS = { 1, sizeof(VLink), &v_a_link };
-static inline int v_one_more(VWorld *w, VItems *l, const VRows *r) {
-    if (V_SELDOM(l->count >= l->room || v_is_old(w, l))) return w->rt->one_more(w, l, r);
+static inline int v_one_more(VWorld *w, VItems *l, const VRows *r, int line) {
+    if (V_SELDOM(l->count >= l->room || v_is_old(w, l))) return w->rt->one_more(w, l, r, line);
     return l->count++;
 }
 /* Before anyone counts the links in a list, or goes through them. Nobody leaves within a step, so once is enough in each. */

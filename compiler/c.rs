@@ -889,7 +889,7 @@ impl C<'_> {
                     None => {
                         let list = self.place(list, 0, line);
                         format!(
-                            "{{ {first}VItems *const l_ = &{list}; const int i_ = v_one_more(w, l_, &rows{r});{then} }}"
+                            "{{ {first}VItems *const l_ = &{list}; const int i_ = v_one_more(w, l_, &rows{r}, {line});{then} }}"
                         )
                     }
                 };
@@ -988,7 +988,7 @@ impl C<'_> {
                 let (t, rows) = (self.item(p).0, self.rows(p));
                 let (p, x) = (self.place(p, 0, line), self.expr(x, line));
                 format!(
-                    "{{ const {t} n_ = {x}; VItems *const l_ = &{p}; const int i_ = v_one_more(w, l_, &{rows}); (({t} *)l_->at)[i_] = n_; }}"
+                    "{{ const {t} n_ = {x}; VItems *const l_ = &{p}; const int i_ = v_one_more(w, l_, &{rows}, {line}); (({t} *)l_->at)[i_] = n_; }}"
                 )
             }
             Act::Remove(p, x) => {

@@ -587,6 +587,37 @@ object Grid {
     }
 }
 
+/// The specification says how long a list can be. One item more used to be written over others.
+#[test]
+fn a_list_does_not_grow_past_its_longest() {
+    let src = "
+part Pair {
+    a = 1
+    b = 2
+}
+object Collector {
+    pairs: list of Pair
+    n = 0
+    on update {
+        n += 1
+        pairs.add(Pair(a: 5, b: 6))
+    }
+}";
+    let (mut w, most) = (world(src, Speed::Edit), 16_777_216);
+    let one = w.spawn("Collector", "one", 1).unwrap();
+    assert!(w.set_numbers_in(one, "pairs.a", &vec![3.0; most - 1]));
+    let look = |w: &World| {
+        let (a, b) = (w.numbers_in(one, "pairs.a").unwrap(), w.numbers_in(one, "pairs.b").unwrap());
+        (a.len(), a[0], a[a.len() - 1], b[0], b[b.len() - 1], w.get(one, "n").unwrap())
+    };
+    let one_time = Value::Num(1.0);
+    w.tick(&[]);
+    assert_eq!((said(&mut w).len(), look(&w)), (0, (most, 3.0, 5.0, 2.0, 6.0, one_time)));
+    w.tick(&[]);
+    assert_eq!(said(&mut w), ["Collector.update stopped at line 11: A list cannot be this long"]);
+    assert_eq!(look(&w), (most, 3.0, 5.0, 2.0, 6.0, one_time));
+}
+
 /// Links to those who are gone do not count, so nobody may have to go past them again and again. Otherwise a step could
 /// take very long without ever using up its turns.
 #[test]

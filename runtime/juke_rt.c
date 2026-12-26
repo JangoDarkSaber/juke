@@ -756,12 +756,13 @@ static void begin_with(const VItems *l, const VFieldInfo *f, int from, int to) {
     else if (f->store == V_BOOL) memset(at + from, f->first != 0, (size_t)(to - from));
     else memset(at + (size_t)from * wide(f->store), 0, (size_t)(to - from) * wide(f->store));
 }
-static int one_more(VWorld *v, VItems *l, const VRows *r) {
+static int one_more(VWorld *v, VItems *l, const VRows *r, int line) {
     World *w = (World *)v;
     if (l->count == l->room) {
         if (r->fields->store == V_LINKS) v_tidy(v, l);
+        if (l->count == (int)V_MOST_ITEMS) fault(v, line, "A list cannot be this long");
         /* if half of them are gone, there is room enough */
-        if (l->count >= l->room / 2) move_list(w, l, r, l->room ? l->room * 2 : 4, l->count);
+        if (l->count >= l->room / 2) move_list(w, l, r, l->room > (int)V_MOST_ITEMS / 2 ? (int)V_MOST_ITEMS : l->room ? l->room * 2 : 4, l->count);
     }
     if (v_is_old(v, l)) keep_count(w, l);
     return l->count++;

@@ -2026,6 +2026,7 @@ impl<'a> Checker<'a> {
                         let (list, _) = b.lend(g, out, line);
                         let values = self.whole(b, t, x, out)?;
                         b.facts.alone = false;
+                        b.facts.can_fail = true;
                         b.touch(&list, false, true);
                         out.push(ir::Stmt { line, kind: ir::St::PutItem { list, at: None, values } });
                         return Ok(None);
@@ -2048,15 +2049,14 @@ impl<'a> Checker<'a> {
                     return fail(format!("{n} gives nothing back"), at);
                 }
                 b.touch(&place, false, true);
+                // a list can only be so long
+                b.facts.can_fail |= matches!(&**n, "add" | "resize");
                 act(
                     out,
                     match &**n {
                         "add" => Act::Add(place, args.remove(0)),
                         "remove" => Act::Remove(place, args.remove(0)),
-                        "resize" => {
-                            b.facts.can_fail = true;
-                            Act::Resize(place, args.remove(0))
-                        }
+                        "resize" => Act::Resize(place, args.remove(0)),
                         _ => Act::Empty(place),
                     },
                 );
