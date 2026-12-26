@@ -1,10 +1,10 @@
 //! Runs a Volley world inside Bevy: fixed ticks, movement, and reloading when the file is saved.
+use crate::BUILT_IN;
 use crate::ffi::{self, Handle, Refusal, Volley};
 use bevy::prelude::*;
 use lab::*;
 use std::{path::PathBuf, time::SystemTime};
 
-pub const BUILT_IN: &str = include_str!("../../game/player.vol");
 const JUMP_SPEED: &str = "jump_speed";
 /// Enough for every player in the speed test to dash at once.
 const MAX_TASKS: u32 = 16384;
@@ -16,7 +16,7 @@ pub struct VolleyPlugin {
 struct VolleyObject(Handle);
 /// A save that only running code is blocking: its text, when it was written, and what it is waiting for.
 #[derive(Resource, Default)]
-struct Held(Option<(String, SystemTime, Refusal)>);
+pub(crate) struct Held(Option<(String, SystemTime, Refusal)>);
 
 impl Plugin for VolleyPlugin {
     fn build(&self, app: &mut App) {
@@ -90,7 +90,7 @@ fn step(
         })
         .collect();
     let Some(moves) = volley.tick(&inputs) else {
-        notes.write(Note { fault: true, text: "Volley could not run this tick".into() });
+        notes.write(Note { fault: true, undone: false, text: "Volley could not run this tick".into() });
         return;
     };
     for m in moves {
@@ -98,19 +98,20 @@ fn step(
             b.travel(Vec3::new(m.dx, m.dy, m.dz), &limit)
         }
     }
-    for (fault, text) in volley.messages() {
-        notes.write(Note { fault, text });
+    for m in volley.messages() {
+        notes.write(Note { fault: m.fault, undone: m.undone, text: m.text });
     }
     // Volley ends tasks without being asked, so the terminal says which and why. A fault is on the screen already,
     // and what happens in every tick is said once.
-    let endings: Vec<_> = volley.endings().into_iter().filter(|e| !e.0).map(|e| e.1).collect();
+    let endings: Vec<_> = volley.endings().into_iter().filter(|e| !e.fault).map(|e| e.text).collect();
     for text in endings.iter().filter(|e| !told.contains(e)) {
         info!("{text}")
     }
     *told = endings
 }
 
-fn watch(
+/// Takes in the file after it was saved. Any host can use this: it knows nothing about the game.
+pub(crate) fn watch(
     mut volley: NonSendMut<Volley>,
     mut file: ResMut<GameFile>,
     mut held: ResMut<Held>,
@@ -151,77 +152,5 @@ fn watch(
         Err(why) => {
             out.write(Saved::Refused { ms, line: why.line, message: why.message });
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use lab::testing::Game;
-
-    fn game(source: &str) -> Game {
-        Game::new(60, source, |path| VolleyPlugin { path })
-    }
-
-    #[test]
-    fn a_broken_save_changes_nothing() {
-        let mut g = game(BUILT_IN);
-        g.save(&BUILT_IN.replace("7.5mps", "9s"));
-        g.wait(5);
-        assert!(
-            matches!(&g.saved()[..], [Saved::Refused { line: 6, message, .. }] if message == "jump_speed needs Speed, but this is Seconds")
-        );
-        assert!((g.jump().0 - 1.406).abs() < 0.003);
-    }
-
-    #[test]
-    fn a_save_that_breaks_a_running_dash_waits_for_it() {
-        let mut g = game(BUILT_IN);
-        let without_setting = BUILT_IN
-            .replace("7.5mps", "9mps")
-            .replace("    dash_distance: Distance = 0.9m\n", "")
-            .replace("p.tuning.dash_distance", "0.9m");
-        g.save(&without_setting);
-        g.press(1.0, false, true); // the dash starts before the save is picked up
-        g.wait(31);
-        assert!(
-            matches!(&g.saved()[..], [Saved::Waiting(why), Saved::Live { .. }] if why.contains("dash") && why.contains("Tuning.dash_distance") && why.contains("Ada"))
-        );
-        let (ada, bo) = g.jump();
-        assert!(ada > 1.9 && bo < 1.5, "{ada} {bo}"); // the higher jump went in with the same save
-    }
-
-    #[test]
-    fn the_same_inputs_give_the_same_state() {
-        let play = || {
-            let mut g = game(BUILT_IN);
-            let mut r = 7u64;
-            (0..1200)
-                .map(|_| {
-                    r = r * 48271 % 2147483647;
-                    g.press((r % 3) as f32 - 1.0, r % 41 == 0, r % 67 == 0);
-                    (g.app.world().non_send::<Volley>().hash(), g.at(g.ada).to_array().map(f32::to_bits))
-                })
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(play(), play());
-    }
-
-    #[test]
-    fn a_player_who_leaves_takes_their_dash_along() {
-        let mut g = game(BUILT_IN);
-        g.press(1.0, false, true);
-        assert_eq!(g.app.world().non_send::<Volley>().live_tasks(), 2);
-        let ada = g.ada;
-        g.app.world_mut().despawn(ada);
-        assert_eq!(g.app.world().non_send::<Volley>().live_tasks(), 1);
-    }
-
-    #[test]
-    fn a_broken_file_does_not_stop_the_game_from_opening() {
-        let mut g = game("play module oops {");
-        g.wait(3);
-        assert!(matches!(&g.saved()[..], [Saved::Refused { .. }]));
-        assert!((g.jump().0 - 1.406).abs() < 0.003);
     }
 }

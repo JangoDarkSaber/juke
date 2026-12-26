@@ -263,6 +263,20 @@ fn the_hash_sees_what_a_waiting_task_is_in_the_middle_of() {
     assert_ne!(same, make("watch", 2), "another guard has the task");
 }
 
+/// Two worlds that look the same go different ways later if their limits or the values in their code differ.
+#[test]
+fn the_hash_sees_limits_and_values_that_nobody_uses_yet() {
+    let code = include_str!("../../../game/player.vol");
+    let faster = code.replace("7.5mps", "9mps");
+    assert_ne!(code, faster);
+    let hash = |src: &str, hz, tasks| World::new(src, hz, tasks).unwrap_or_else(|e| panic!("{}", e.message)).hash();
+    let same = hash(code, 60, 2);
+    assert_eq!(same, hash(code, 60, 2));
+    assert_ne!(same, hash(code, 60, 1), "room for fewer tasks");
+    assert_ne!(same, hash(code, 30, 2), "fewer ticks in a second");
+    assert_ne!(same, hash(&faster, 60, 2), "another default");
+}
+
 /// The door that stayed open forever when every argument counted as a need.
 #[test]
 fn handing_someone_to_a_task_does_not_tie_the_task_to_them() {

@@ -1,0 +1,11 @@
+[package]
+name = "juke_c"
+version = "0.1.0"
+edition = "2024"
+description = "The C interface of Juke: include/juke.h, and all of it under the old names of Volley."
+
+[lib]
+crate-type = ["cdylib", "staticlib", "rlib"]
+
+[dependencies]
+juke = { path = ".." }

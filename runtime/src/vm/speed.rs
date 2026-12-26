@@ -7,12 +7,12 @@
 //! If LUAU names a Luau program, it runs the same work too, with and without its own native code. It calculates with
 //! 64 bits, so a bounce can come a tick earlier or later. Of 600 values, 580 have to match in the first three digits.
 use super::*;
-use std::ffi::c_void;
-use std::time::Instant;
-use volley_native::{
+use juke::{
     self as native, Speed, Value,
     toolchain::{self, Folder, Library},
 };
+use std::ffi::c_void;
+use std::time::Instant;
 
 const TIMES: usize = 7;
 const HZ: u32 = 60;
@@ -85,7 +85,8 @@ fn luau(what: &str, src: &str, values: &[f32], ticks: usize, want: impl Fn(usize
     }
 }
 fn native_world(src: &str, undo: bool, speed: Speed) -> native::World {
-    let how = native::Options { hz: HZ, max_tasks: 1_000_000, speed, undo, ..Default::default() };
+    let how =
+        native::Options { hz: HZ, max_tasks: 1_000_000, max_objects: 1_000_000, speed, undo, ..Default::default() };
     native::World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
 }
 fn old_world(src: &str) -> World {
@@ -117,7 +118,7 @@ fn sparks(n: usize, ticks: usize) {
     const FIELDS: [&str; 6] = ["place.x", "place.y", "place.z", "velocity.x", "velocity.y", "velocity.z"];
     let (mut old, mut new) = (
         old_world(include_str!("../../../native/bench/sparks.vol")),
-        native_world(include_str!("../../../native/bench/sparks.volley"), true, Speed::Play),
+        native_world(include_str!("../../../native/bench/sparks.jk"), true, Speed::Play),
     );
     let (_folder, c) = by_hand("sparks", include_str!("../../../native/bench/sparks.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, f32) -> *mut c_void);
@@ -174,10 +175,8 @@ fn sparks(n: usize, ticks: usize) {
 }
 
 fn guards(n: usize, ticks: usize) {
-    let (mut old, src) = (
-        old_world(include_str!("../../../native/bench/guards.vol")),
-        include_str!("../../../native/bench/guards.volley"),
-    );
+    let (mut old, src) =
+        (old_world(include_str!("../../../native/bench/guards.vol")), include_str!("../../../native/bench/guards.jk"));
     let mut new = [(true, Speed::Play), (false, Speed::Play), (true, Speed::Edit)]
         .map(|(undo, speed)| native_world(src, undo, speed));
     let (_folder, c) = by_hand("guards", include_str!("../../../native/bench/guards.c"));
@@ -249,7 +248,7 @@ fn guards(n: usize, ticks: usize) {
 fn players(n: usize, ticks: usize) {
     let (mut old, mut new) = (
         old_world(include_str!("../../../game/player.vol")),
-        native_world(include_str!("../../../game/player.volley"), true, Speed::Play),
+        native_world(include_str!("../../../game/player.jk"), true, Speed::Play),
     );
     let (_folder, c) = by_hand("player", include_str!("../../../native/bench/player.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, i32) -> *mut c_void);
@@ -304,8 +303,8 @@ fn players(n: usize, ticks: usize) {
 
 /// From a changed text to the new code running.
 fn edits() {
-    let small = include_str!("../../../game/player.volley").to_string();
-    let guards = include_str!("../../../native/bench/guards.volley");
+    let small = include_str!("../../../game/player.jk").to_string();
+    let guards = include_str!("../../../native/bench/guards.jk");
     let many: Vec<_> = (0..40)
         .map(|i| ["Health", "Mage", "Guard"].iter().fold(guards.to_string(), |s, n| s.replace(n, &format!("{n}{i}"))))
         .collect();

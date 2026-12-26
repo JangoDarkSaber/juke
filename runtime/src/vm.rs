@@ -1227,6 +1227,14 @@ impl World {
             }
         }
         add(&self.tick_no.to_le_bytes());
+        // what decides about later ticks without being in any object yet
+        add(&self.hz.to_le_bytes());
+        add(&(self.max_tasks as u64).to_le_bytes());
+        for ((kind, name), v) in &self.defaults {
+            add(kind.as_bytes());
+            add(name.as_bytes());
+            val(v, &mut add)
+        }
         for p in &self.places {
             add(&p.generation.to_le_bytes());
             if let Some(o) = &p.obj {

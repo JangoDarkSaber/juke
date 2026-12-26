@@ -28,9 +28,9 @@ pub enum Tok {
     End,
 }
 const UNITS: [&str; 5] = ["m/s^2", "m/s", "ms", "s", "m"];
-const OPS: [&str; 24] = [
+const OPS: [&str; 26] = [
     "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "<", ">", "=", ".", ",", ":", "?", "(", ")",
-    "{", "}", "^",
+    "{", "}", "[", "]", "^",
 ];
 fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
     let mut out = vec![];
@@ -58,7 +58,7 @@ fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
                 if unit.is_none() && word(after) > 0 {
                     return fail(
                         format!(
-                            "there is no unit called {}. Volley knows m, s, ms, m/s and m/s^2",
+                            "there is no unit called {}. Juke knows m, s, ms, m/s and m/s^2",
                             &after[..word(after)]
                         ),
                         at,
@@ -105,6 +105,21 @@ pub enum Ex {
     Neg(Box<Expr>),
     Not(Box<Expr>),
     Bin(&'static str, Box<Expr>, Box<Expr>),
+    /// `make Gem(worth: 5) at place`: what, its first values, and where.
+    Make(Name, Vec<(Name, Expr)>, Option<Box<Expr>>),
+    /// `sprites[3]`
+    At(Box<Expr>, Box<Expr>),
+    /// `Sprite(image: 3)`: a part for a list, and its first values.
+    New(Name, Vec<(Name, Expr)>),
+}
+/// What a `for each` goes through.
+#[derive(Clone, Debug)]
+pub enum Over {
+    /// `1 to 5`, with both ends.
+    Count(Expr, Expr),
+    /// `all(Gem)`
+    All(Type),
+    List(Expr),
 }
 #[derive(Clone, Debug)]
 pub struct Stmt {
@@ -121,12 +136,19 @@ pub enum St {
     Start(Expr),
     Stop(Expr),
     Needs(Expr),
+    While(Expr, Vec<Stmt>),
+    Each(Name, Over, Vec<Stmt>),
+    Break,
+    Continue,
+    Destroy(Expr),
     Do(Expr),
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Type {
     pub name: Name,
     pub maybe: bool,
+    /// `list of Gem`
+    pub list: bool,
     pub at: At,
 }
 #[derive(Clone, Debug)]
@@ -258,7 +280,11 @@ impl Parser {
     }
     fn ty(&mut self) -> Res<Type> {
         let at = self.at();
-        Ok(Type { name: self.name()?, maybe: self.take("?"), at })
+        let list = self.is("list") && matches!(&self.toks[self.i + 1].0, Tok::Name(n) if &**n == "of");
+        if list {
+            self.i += 2
+        }
+        Ok(Type { name: self.name()?, maybe: self.take("?"), list, at })
     }
     fn thing(&mut self) -> Res<Thing> {
         let at = self.at();
@@ -311,13 +337,7 @@ impl Parser {
             let mut f = Field { name: self.name()?, ty: None, value: None, given: vec![], at };
             if self.take(":") {
                 f.ty = Some(self.ty()?);
-                if self.take("(") {
-                    f.given = self.list(")", |p| {
-                        let n = p.name()?;
-                        p.want(":")?;
-                        Ok((n, p.expr()?))
-                    })?
-                }
+                f.given = self.given()?;
                 if self.take("=") {
                     f.value = Some(self.expr()?)
                 }
@@ -328,6 +348,22 @@ impl Parser {
             t.fields.push(f);
             self.end_of_line()?
         }
+    }
+    /// Whether this is `(max: 60` or the like, and not `(60`.
+    fn names_values(&self) -> bool {
+        let mut next = self.toks[self.i + 1..].iter().map(|t| &t.0).skip_while(|t| **t == Tok::Line);
+        self.is("(") && matches!(next.next(), Some(Tok::Name(_))) && next.next() == Some(&Tok::Op(":"))
+    }
+    /// `(max: 60, speed: 3m/s)`, or nothing.
+    fn given(&mut self) -> Res<Vec<(Name, Expr)>> {
+        if !self.take("(") {
+            return Ok(vec![]);
+        }
+        self.list(")", |p| {
+            let n = p.name()?;
+            p.want(":")?;
+            Ok((n, p.expr()?))
+        })
     }
     fn end_of_line(&mut self) -> Res<()> {
         if matches!(self.tok(), Tok::Line | Tok::End) || self.is("}") {
@@ -388,6 +424,34 @@ impl Parser {
             St::Stop(self.expr()?)
         } else if self.take("needs") {
             St::Needs(self.expr()?)
+        } else if self.take("destroy") {
+            St::Destroy(self.expr()?)
+        } else if self.take("break") {
+            St::Break
+        } else if self.take("continue") {
+            St::Continue
+        } else if self.take("while") {
+            let c = self.expr()?;
+            St::While(c, self.block()?)
+        } else if self.take("for") {
+            self.want("each")?;
+            let n = self.name()?;
+            self.want("in")?;
+            let x = self.expr()?;
+            let over = if self.take("to") {
+                Over::Count(x, self.expr()?)
+            } else {
+                match &x.kind {
+                    Ex::Call(f, a) if matches!(&f.kind, Ex::Name(n) if &**n == "all") => {
+                        let [Expr { kind: Ex::Name(n), at }] = &a[..] else {
+                            return fail("all takes an object or a part, as in all(Gem)", x.at);
+                        };
+                        Over::All(Type { name: n.clone(), maybe: false, list: false, at: *at })
+                    }
+                    _ => Over::List(x),
+                }
+            };
+            St::Each(n, over, self.block()?)
         } else {
             let a = self.expr()?;
             match ["=", "+=", "-=", "*=", "/="].into_iter().find(|o| self.take(o)) {
@@ -452,6 +516,12 @@ impl Parser {
                 self.want(")")?;
                 x.kind
             }
+            Tok::Name(n) if &*n == "make" => {
+                let (what, given) = (self.name()?, self.given()?);
+                let place = if self.take("at") { Some(Box::new(self.expr()?)) } else { None };
+                self.depth -= 1;
+                return Ok(Expr { at, kind: Ex::Make(what, given, place) });
+            }
             Tok::Name(n) if !WORDS.contains(&&*n) => Ex::Name(n),
             _ => return fail(format!("{found} does not belong here"), at),
         };
@@ -460,6 +530,13 @@ impl Parser {
             let at = self.at();
             if self.take(".") {
                 x = Expr { at, kind: Ex::Dot(Box::new(x), self.any_name()?) }
+            } else if self.take("[") {
+                x = Expr { at, kind: Ex::At(Box::new(x), Box::new(self.expr()?)) };
+                self.want("]")?
+            } else if self.names_values()
+                && let Ex::Name(n) = &x.kind
+            {
+                x = Expr { at: x.at, kind: Ex::New(n.clone(), self.given()?) }
             } else if self.take("(") {
                 x = Expr { at, kind: Ex::Call(Box::new(x), self.list(")", |p| p.expr())?) }
             } else {
@@ -469,7 +546,7 @@ impl Parser {
         }
     }
 }
-const WORDS: [&str; 19] = [
+const WORDS: [&str; 23] = [
     "part", "object", "tuning", "task", "function", "let", "if", "else", "return", "wait", "start", "stop", "needs",
-    "and", "or", "not", "while", "for", "in",
+    "and", "or", "not", "while", "for", "in", "break", "continue", "make", "destroy",
 ];

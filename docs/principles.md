@@ -1,4 +1,4 @@
-# What Volley promises about time
+# What Juke promises about time
 
 These rules come before any syntax. A change to the language has to keep them, and `runtime/src/vm/tests.rs` checks the ones about tasks.
 

@@ -95,3 +95,78 @@ object Guard {
         enemy.hurt(damage / 3)
     }
 }
+// These make, meet and destroy each other, without any help from outside.
+object Pod {
+    tuning { brood = 12 }
+    body: Body(radius: 0.8m)
+    sparks: list of Spark
+    trail: list of Place
+    turn = 0.1
+    caught = 0
+
+    on update {
+        turn += 0.37
+        if turn > 11 { turn -= 11 }
+        if sparks.count < brood {
+            let way = vec(turn * turn / 3 - 1, 0, 2 - turn).normalized()
+            let spark = make Spark(home: self, heat: turn) at body.place + way * 1.3m
+            spark.body.velocity = way * 2m/s
+            sparks.add(spark)
+        }
+        let warmth = 0
+        for each spark in sparks {
+            if spark.heat < 0.3 {
+                destroy spark
+                continue
+            }
+            warmth += spark.heat / 7
+        }
+        body.velocity = vec(warmth - 1, 0, lerp(1, -1, turn / 11)) * 0.3m/s
+        if caught > 40 {
+            for each i in 1 to 3 {
+                let pod = make Pod(brood: 4 + i, turn: warmth) at body.place + vec(i * 2m, 0m, 1m)
+                if all(Pod).count > 5 { destroy pod }
+            }
+            destroy self
+        }
+        trail.add(body.place)
+        if trail.count > 30 { trail.clear() }
+    }
+    on touch(spark: Spark) {
+        caught += 1
+        spark.heat = spark.heat * 0.6
+        cue("caught")
+        // once in a while this goes wrong, and then nothing of it has happened
+        if spark.heat > 5 { spark.rest.start(spark.heat * 1s / (caught - caught)) }
+    }
+    on touch(pod: Pod) {
+        for each at in trail { body.place = lerp(body.place, at, 0.02) }
+    }
+}
+object Spark {
+    body: Body(radius: 0.25m)
+    home: Pod?
+    rest: Countdown
+    heat = 1
+
+    on update {
+        heat = heat * 0.985
+        if home and rest.finished() {
+            let back = (home.body.place - body.place) / 1m
+            body.velocity = lerp(body.velocity, back * 1.7m/s, 0.04)
+        }
+    }
+    on touch(other: Spark) {
+        // both are told, and the first of them ends it
+        if heat >= other.heat {
+            heat += other.heat / 3
+            rest.start(0.3s)
+            destroy other
+        }
+        while heat > 9 {
+            heat = heat / 2
+            make Spark(heat: heat) at body.place + vec(0m, 0m, heat * 0.2m)
+        }
+        cue("met")
+    }
+}

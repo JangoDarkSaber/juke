@@ -1,6 +1,6 @@
 //! A running game: the native world, and the versions of the code that it has been given.
 use crate::toolchain::{Folder, Library, Speed, compile};
-use crate::{c, check};
+use crate::{c, check, ir};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex};
 
@@ -29,6 +29,24 @@ pub struct Move {
     pub host_id: u64,
     pub d: [f32; 3],
     reserved: u32,
+}
+#[repr(C)]
+struct RawEvent {
+    what: u32,
+    reserved: u32,
+    object: Link,
+    host_id: u64,
+    text: *const c_char,
+}
+/// Something that the world outside has to know. It is only told once the step that did it is over and cannot fail.
+#[derive(Clone, PartialEq, Debug)]
+pub enum Event {
+    /// Gameplay code has made an object of this kind. Its fields can be read already.
+    Made { object: Link, kind: String },
+    /// Gameplay code has destroyed an object. `host_id` is what the world outside called it.
+    Gone { object: Link, host_id: u64 },
+    /// `cue("coin")`: a sound, some sparks, or whatever the world outside makes of it.
+    Cue { object: Link, host_id: u64, name: String },
 }
 #[repr(C)]
 struct RawMessage {
@@ -70,6 +88,8 @@ pub enum Value {
     Num(f32),
     Bool(bool),
     Link(Link),
+    /// A place, a direction or a velocity. Only lists give one back in one piece.
+    Vec([f32; 3]),
 }
 
 macro_rules! runtime {
@@ -78,7 +98,7 @@ macro_rules! runtime {
         struct Runtime { _library: Library, _folder: Folder, $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?),* }
         impl Runtime {
             fn load(library: Library, folder: Folder) -> Runtime {
-                // SAFETY: these are the functions of volley_rt.c, with the types that they have there.
+                // SAFETY: these are the functions of juke_rt.c, with the types that they have there.
                 unsafe { Runtime { $($name: std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(library.find(stringify!($name)))),*, _library: library, _folder: folder } }
             }
         }
@@ -86,18 +106,28 @@ macro_rules! runtime {
 }
 type Raw = *mut c_void;
 runtime! {
-    vr_new(c_int, c_int, c_int) -> Raw;
+    vr_new(c_int, c_int, c_int, c_int) -> Raw;
     vr_free(Raw);
     vr_adopt(Raw, *const c_void, *mut RawRefusal) -> c_int;
+    vr_needs(Raw, *const c_void) -> c_int;
+    vr_kept(Raw, *mut [c_int; 3]);
     vr_spawn(Raw, *const c_char, *const c_char, u64) -> Link;
     vr_despawn(Raw, Link) -> c_int;
     vr_tick(Raw, *const Input, usize) -> c_int;
     vr_moves(Raw, *mut usize) -> *const Move;
+    vr_events(Raw, *mut usize) -> *const RawEvent;
     vr_message(Raw, c_int, *mut RawMessage) -> c_int;
     vr_live_tasks(Raw) -> c_int;
     vr_exists(Raw, Link) -> c_int;
     vr_now(Raw) -> i64;
     vr_field(Raw, Link, *const c_char, *mut c_int) -> *mut c_void;
+    vr_list(Raw, Link, *const c_char, *mut c_int, *mut usize) -> *const c_void;
+    vr_set_list(Raw, Link, *const c_char, *const f32, usize) -> c_int;
+    vr_all(Raw, *const c_char, *mut Link, usize) -> usize;
+    vr_numbers(Raw, *const c_char, *const c_char, *mut usize) -> *const f32;
+    vr_places(Raw, *const c_char, *mut [*const f32; 3], *mut usize) -> c_int;
+    vr_radii(Raw, *const c_char, *mut usize) -> *const f32;
+    vr_host_id(Raw, Link) -> *mut u64;
     vr_get_tuning(Raw, Link, *const c_char, *mut f32, *mut c_int) -> c_int;
     vr_set_tuning(Raw, Link, *const c_char, *const f32) -> c_int;
     vr_hash(Raw) -> u64;
@@ -114,17 +144,37 @@ fn runtime() -> Result<Arc<Runtime>, String> {
         return Ok(r);
     }
     let folder = Folder::new()?;
-    let library = Library::open(&compile(&folder.0, "volley_rt", c::RUNTIME, Speed::Play)?)?;
+    let library = Library::open(&compile(&folder.0, "juke_rt", c::RUNTIME, Speed::Play)?)?;
     let r = Arc::new(Runtime::load(library, folder));
     *now = Arc::downgrade(&r);
     Ok(r)
 }
+/// A value that can be changed while the game runs, as it stands in the source.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tuning {
+    pub kind: String,
+    /// As `World::tune` takes it.
+    pub name: String,
+    pub ty: String,
+    pub first: f32,
+}
 /// A version of the game that is compiled and loaded.
 struct Code {
     src: String,
+    tuning: Vec<Tuning>,
     game: *const c_void,
     _library: Library,
     _folder: Folder,
+}
+/// How much a world keeps of all code that it has had. None of it grows with the number of edits.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Kept {
+    /// The newest one, and those that a task still runs in.
+    pub versions: usize,
+    /// Compiled code that is loaded: the versions, and one spare.
+    pub loaded: usize,
+    pub kinds: usize,
+    pub texts: usize,
 }
 fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
     let p = check::check(src).map_err(|e| Refusal {
@@ -138,10 +188,16 @@ fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
         let folder = Folder::new()?;
         let library = Library::open(&compile(&folder.0, "game", &c::write(&p, file), speed)?)?;
         // SAFETY: every game has this function, and it hands over a table that lives as long as the library.
-        let game = unsafe {
-            std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("volley_game"))
-        }();
-        Ok(Code { src: src.into(), game, _library: library, _folder: folder })
+        let game =
+            unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("juke_game")) }(
+            );
+        let tuning = p.kinds.iter().flat_map(|k| {
+            k.columns.iter().filter(|c| c.tuning).filter_map(|c| {
+                let ir::First::Num(first) = c.first else { return None };
+                Some(Tuning { kind: k.name.to_string(), name: c.name.clone(), ty: c.shown.clone(), first })
+            })
+        });
+        Ok(Code { src: src.into(), tuning: tuning.collect(), game, _library: library, _folder: folder })
     };
     make().map_err(|message| Refusal { code: true, message, ..Default::default() })
 }
@@ -149,13 +205,30 @@ fn text(raw: &[c_char]) -> String {
     // SAFETY: the runtime ends every text with a zero byte, inside of the array.
     unsafe { CStr::from_ptr(raw.as_ptr()) }.to_string_lossy().into_owned()
 }
-fn c_text(s: &str) -> CString {
-    CString::new(s.split('\0').next().unwrap_or_default()).expect("no zero byte")
+/// A name for the runtime. Almost all are short, and those need no memory of their own.
+struct CText {
+    short: [u8; 64],
+    long: Option<CString>,
+}
+impl CText {
+    fn as_ptr(&self) -> *const c_char {
+        self.long.as_ref().map_or(self.short.as_ptr().cast(), |l| l.as_ptr())
+    }
+}
+fn c_text(s: &str) -> CText {
+    let s = s.split('\0').next().unwrap_or_default();
+    let mut short = [0; 64];
+    let long = (s.len() >= short.len()).then(|| CString::new(s).expect("no zero byte"));
+    if long.is_none() {
+        short[..s.len()].copy_from_slice(s.as_bytes())
+    }
+    CText { short, long }
 }
 
 pub struct Options {
     pub hz: u32,
     pub max_tasks: u32,
+    pub max_objects: u32,
     pub speed: Speed,
     /// What the source is called in a debugger.
     pub file: String,
@@ -165,13 +238,17 @@ pub struct Options {
 }
 impl Default for Options {
     fn default() -> Options {
-        Options { hz: 60, max_tasks: 1024, speed: Speed::Edit, file: "game.volley".into(), undo: true }
+        Options { hz: 60, max_tasks: 1024, max_objects: 65536, speed: Speed::Edit, file: "game.jk".into(), undo: true }
     }
 }
 pub struct World {
     raw: Raw,
-    /// Every version: tasks that began in an older one finish in it.
+    /// The versions that something runs in. Tasks that began in an older one finish in it. Everything new begins in the
+    /// last one.
     code: Vec<Code>,
+    /// One more that nothing runs in, so that it need not be compiled again: the one before, in case an edit is taken
+    /// back, or one that has to wait for a task.
+    spare: Option<Code>,
     rt: Arc<Runtime>,
     how: Options,
 }
@@ -183,11 +260,16 @@ impl World {
         if !(1..=1000).contains(&how.hz) || !(1..=1_000_000).contains(&how.max_tasks) {
             return Err(wrong("a game has 1 to 1000 ticks in a second, and 1 to 1000000 tasks"));
         }
+        if !(1..=1 << 24).contains(&how.max_objects) {
+            return Err(wrong("a game has room for 1 to 16777216 objects"));
+        }
         let code = build(src, &how.file, how.speed)?;
         let rt = runtime().map_err(|e| wrong(&e))?;
         // SAFETY: see above.
-        let raw = unsafe { (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.undo as c_int) };
-        let mut w = World { raw, code: vec![], rt, how };
+        let raw = unsafe {
+            (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.max_objects as c_int, how.undo as c_int)
+        };
+        let mut w = World { raw, code: vec![], spare: None, rt, how };
         w.adopt(code.game)?;
         w.code.push(code);
         Ok(w)
@@ -211,14 +293,41 @@ impl World {
     }
     /// Replaces the code between two ticks. Code, state and tuning change together, or not at all.
     pub fn reload(&mut self, src: &str) -> Result<(), Refusal> {
-        // going back to what was there before needs no compiler
-        if let Some(game) = self.code.iter().find(|c| c.src == src).map(|c| c.game) {
-            return self.adopt(game);
-        }
-        let code = build(src, &self.how.file, self.how.speed)?;
-        self.adopt(code.game)?;
-        self.code.push(code);
+        let taken = if let Some(i) = self.code.iter().position(|c| c.src == src) {
+            self.adopt(self.code[i].game)?;
+            self.code.remove(i)
+        } else {
+            let code = match self.spare.take_if(|s| s.src == src) {
+                Some(spare) => spare,
+                None => build(src, &self.how.file, self.how.speed)?,
+            };
+            if let Err(why) = self.adopt(code.game) {
+                self.spare = Some(code);
+                return Err(why);
+            }
+            code
+        };
+        self.code.push(taken);
+        self.let_go();
         Ok(())
+    }
+    /// Unloads what no task runs in any more, except for one spare.
+    fn let_go(&mut self) {
+        let mut i = 0;
+        while i + 1 < self.code.len() {
+            if unsafe { (self.rt.vr_needs)(self.raw, self.code[i].game) } != 0 {
+                i += 1
+            } else {
+                self.spare = Some(self.code.remove(i))
+            }
+        }
+    }
+    pub fn kept(&self) -> Kept {
+        let mut n = [0; 3];
+        unsafe { (self.rt.vr_kept)(self.raw, &mut n) };
+        let [versions, kinds, texts] = n.map(|n| n as usize);
+        let loaded = self.code.len() + self.spare.is_some() as usize;
+        Kept { versions, loaded, kinds, texts }
     }
     pub fn spawn(&mut self, kind: &str, name: &str, host_id: u64) -> Option<Link> {
         let l = unsafe { (self.rt.vr_spawn)(self.raw, c_text(kind).as_ptr(), c_text(name).as_ptr(), host_id) };
@@ -229,13 +338,33 @@ impl World {
     }
     /// One fixed step. False, with nothing changed, if one of the inputs is for someone who is gone.
     pub fn tick(&mut self, inputs: &[Input]) -> bool {
-        unsafe { (self.rt.vr_tick)(self.raw, inputs.as_ptr(), inputs.len()) != 0 }
+        let done = unsafe { (self.rt.vr_tick)(self.raw, inputs.as_ptr(), inputs.len()) != 0 };
+        if self.code.len() > 1 {
+            self.let_go()
+        }
+        done
     }
     pub fn moves(&self) -> &[Move] {
         let mut n = 0;
         let at = unsafe { (self.rt.vr_moves)(self.raw, &mut n) };
         // SAFETY: the list stays until the next tick, and that needs `&mut self`.
         if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(at, n) } }
+    }
+    /// What happened in the last tick, in this order. Objects that the world outside spawns or despawns are not in here.
+    pub fn events(&self) -> Vec<Event> {
+        let mut n = 0;
+        let at = unsafe { (self.rt.vr_events)(self.raw, &mut n) };
+        // SAFETY: the list stays until the next tick, and its texts end in a zero byte.
+        let all = if n == 0 { &[] } else { unsafe { std::slice::from_raw_parts(at, n) } };
+        let one = |e: &RawEvent| {
+            let text = || unsafe { CStr::from_ptr(e.text) }.to_string_lossy().into_owned();
+            match e.what {
+                0 => Event::Made { object: e.object, kind: text() },
+                1 => Event::Gone { object: e.object, host_id: e.host_id },
+                _ => Event::Cue { object: e.object, host_id: e.host_id, name: text() },
+            }
+        };
+        all.iter().map(one).collect()
     }
     fn next(&mut self, endings: bool) -> Option<Message> {
         // SAFETY: a struct of numbers, for which zero is fine.
@@ -289,6 +418,79 @@ impl World {
         }
         true
     }
+    /// What is in a list, without those who are gone. For a list of parts, one of its fields, as in `sprites.tint`. In
+    /// there, a link to someone who is gone stays, and leads to nobody.
+    pub fn list(&self, who: Link, field: &str) -> Option<Vec<Value>> {
+        let (mut store, mut n) = (0, 0);
+        let at = unsafe { (self.rt.vr_list)(self.raw, who, c_text(field).as_ptr(), &mut store, &mut n) };
+        // SAFETY: the runtime says what is kept there, and how many of them.
+        let one = |i| unsafe {
+            match store {
+                0 | 5 => Value::Num(*at.cast::<f32>().add(i)),
+                1 => Value::Bool(*at.cast::<bool>().add(i)),
+                6 => Value::Vec(*at.cast::<[f32; 3]>().add(i)),
+                _ => Value::Link(*at.cast::<Link>().add(i)),
+            }
+        };
+        let is_there = |v: &Value| if let (Value::Link(l), 7) = (v, store) { self.exists(*l) } else { true };
+        (0..8).contains(&store).then(|| (0..n).map(one).filter(is_there).collect())
+    }
+    /// The numbers in a list, or in one field of a list of parts, without copying anything.
+    pub fn numbers_in(&self, who: Link, field: &str) -> Option<&[f32]> {
+        let (mut store, mut n) = (0, 0);
+        let at = unsafe { (self.rt.vr_list)(self.raw, who, c_text(field).as_ptr(), &mut store, &mut n) };
+        // SAFETY: as in `numbers`. An empty list has no address.
+        matches!(store, 0 | 5)
+            .then(|| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(at.cast(), n) } })
+    }
+    /// Gives such a list these numbers, and with them its length. In a list of parts, what is new begins with the first
+    /// values of its other fields.
+    pub fn set_numbers_in(&mut self, who: Link, field: &str, all: &[f32]) -> bool {
+        // SAFETY: the runtime reads as many as there are.
+        unsafe { (self.rt.vr_set_list)(self.raw, who, c_text(field).as_ptr(), all.as_ptr(), all.len()) != 0 }
+    }
+    /// Everyone of a kind, the oldest first.
+    pub fn all(&self, kind: &str) -> Vec<Link> {
+        let kind = c_text(kind);
+        let n = unsafe { (self.rt.vr_all)(self.raw, kind.as_ptr(), std::ptr::null_mut(), 0) };
+        let mut all = vec![Link(0); n];
+        unsafe { (self.rt.vr_all)(self.raw, kind.as_ptr(), all.as_mut_ptr(), n) };
+        all
+    }
+    /// One number of everyone of a kind, in the same order.
+    pub fn numbers(&self, kind: &str, field: &str) -> Option<&[f32]> {
+        let mut n = 0;
+        let at = unsafe { (self.rt.vr_numbers)(self.raw, c_text(kind).as_ptr(), c_text(field).as_ptr(), &mut n) };
+        // SAFETY: they stay where they are until the world changes, and that needs `&mut self`.
+        (!at.is_null()).then(|| unsafe { std::slice::from_raw_parts(at, n) })
+    }
+    /// Where everyone of a kind is, in the same order: all x, all y and all z. Nothing if this kind has no Body.
+    pub fn places(&self, kind: &str) -> Option<[&[f32]; 3]> {
+        let (mut at, mut n) = ([std::ptr::null(); 3], 0);
+        let found = unsafe { (self.rt.vr_places)(self.raw, c_text(kind).as_ptr(), &mut at, &mut n) } != 0;
+        // SAFETY: as in `numbers`.
+        found.then(|| at.map(|at| unsafe { std::slice::from_raw_parts(at, n) }))
+    }
+    /// The radius of everyone of a kind, in the same order: from the middle to the edge. Nothing if this kind has no Body.
+    pub fn radii(&self, kind: &str) -> Option<&[f32]> {
+        let mut n = 0;
+        let at = unsafe { (self.rt.vr_radii)(self.raw, c_text(kind).as_ptr(), &mut n) };
+        // SAFETY: as in `numbers`.
+        (!at.is_null()).then(|| unsafe { std::slice::from_raw_parts(at, n) })
+    }
+    /// What the world outside calls somebody. For someone whom gameplay code has made, that is 0 until it is set.
+    pub fn host_id(&self, who: Link) -> Option<u64> {
+        // SAFETY: nothing at all, or a number that is there until the next object comes.
+        unsafe { (self.rt.vr_host_id)(self.raw, who).as_ref() }.copied()
+    }
+    pub fn set_host_id(&mut self, who: Link, id: u64) -> bool {
+        // SAFETY: as above, and nobody else can look while we have `&mut self`.
+        unsafe { (self.rt.vr_host_id)(self.raw, who).as_mut() }.map(|at| *at = id).is_some()
+    }
+    /// All tuning in the source that everything new begins in.
+    pub fn tunings(&self) -> &[Tuning] {
+        self.code.last().map_or(&[], |c| &c.tuning)
+    }
     /// The value, and whether this object has one of its own.
     pub fn tuning(&self, who: Link, name: &str) -> Option<(f32, bool)> {
         let (mut v, mut own) = (0.0, 0);
@@ -301,8 +503,8 @@ impl World {
         unsafe { (self.rt.vr_set_tuning)(self.raw, who, c_text(name).as_ptr(), at) != 0 }
     }
     /// The state in one number. Two worlds with the same number go on in the same way, given the same inputs and edits:
-    /// it covers values, which tuning is an object's own, effects, the code, and what each waiting task is in the
-    /// middle of. It leaves out what makes no difference, such as names and places in memory.
+    /// it covers values, which tuning is an object's own, effects, the code, what each waiting task is in the middle
+    /// of, and the limits. It leaves out what makes no difference, such as names and places in memory.
     pub fn hash(&self) -> u64 {
         unsafe { (self.rt.vr_hash)(self.raw) }
     }
@@ -311,6 +513,7 @@ impl Drop for World {
     fn drop(&mut self) {
         unsafe { (self.rt.vr_free)(self.raw) }
         // the code goes after the world that points to it
-        self.code.clear()
+        self.code.clear();
+        self.spare = None
     }
 }

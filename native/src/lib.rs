@@ -1,4 +1,4 @@
-//! Volley as one language, compiled to native code.
+//! Juke as one language, compiled to native code.
 //!
 //! `syntax` reads the text, `check` gives every name a meaning and hands over the form in `ir`, which knows nothing
 //! about C. `c` writes that as C, `toolchain` has it compiled, and `world` runs it. The runtime that the compiled code

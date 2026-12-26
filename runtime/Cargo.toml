@@ -9,4 +9,4 @@ crate-type = ["cdylib", "staticlib", "rlib"]
 
 # Only for the comparison in src/vm/native.rs. The runtime itself uses nothing.
 [dev-dependencies]
-volley_native = { path = "../native" }
+juke = { path = "../native" }

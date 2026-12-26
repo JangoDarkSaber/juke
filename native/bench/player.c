@@ -1,4 +1,4 @@
-/* game/player.volley by hand, with the movement that Volley's library does for a body. */
+/* game/player.jk by hand, with the movement that Juke's library does for a body. */
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>

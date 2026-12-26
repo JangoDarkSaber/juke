@@ -1,4 +1,4 @@
-/* sparks.volley by hand: `structs` as most people would write it, `columns` with every value in an array of its own. */
+/* sparks.jk by hand: `structs` as most people would write it, `columns` with every value in an array of its own. */
 #include <stdlib.h>
 #define API __attribute__((visibility("default")))
 typedef struct { float place[3], velocity[3]; } Spark;

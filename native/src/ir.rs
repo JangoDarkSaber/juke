@@ -8,13 +8,44 @@ pub struct Program {
     pub kinds: Vec<Kind>,
     pub funs: Vec<Fun>,
     pub texts: Vec<Name>,
+    /// How every part is laid out that is kept in a list.
+    pub rows: Vec<Rows>,
 }
 impl Program {
     /// A number for this program: the same on every machine, and another one if anything but a comment, a space or the
     /// name of the file changes. Lines count, because messages name them.
     pub fn id(&self) -> u64 {
         let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x100000001b3);
-        format!("{self:?}").bytes().fold(0xcbf29ce484222325, mix)
+        // a program without lists of parts keeps the number that it had before there were any
+        let Program { kinds, funs, texts, rows } = self;
+        let mut all = format!("Program {{ kinds: {kinds:?}, funs: {funs:?}, texts: {texts:?} }}");
+        if !rows.is_empty() {
+            all += &format!("{rows:?}")
+        }
+        all.bytes().fold(0xcbf29ce484222325, mix)
+    }
+}
+/// A part as a list keeps it: every field in an array of its own, one array after the other. The widest come first, so
+/// that all of them begin where a processor wants them to.
+#[derive(Debug)]
+pub struct Rows {
+    pub name: Name,
+    pub fields: Vec<Field>,
+}
+#[derive(Clone, Debug)]
+pub struct Field {
+    /// As in `tint`, or `place.x`.
+    pub name: String,
+    /// A number, a yes or no, or a link.
+    pub store: Store,
+    pub first: First,
+    /// The type as people know it.
+    pub shown: String,
+}
+impl Rows {
+    /// Where the array of a field begins, for each item that there is room for. Behind the last one: how wide an item is.
+    pub fn offset(&self, field: usize) -> usize {
+        self.fields[..field].iter().map(|f| f.store.width()).sum()
     }
 }
 /// One kind of object, with the fields of its parts next to its own.
@@ -23,6 +54,8 @@ pub struct Kind {
     pub name: Name,
     pub columns: Vec<Column>,
     pub update: Option<usize>,
+    /// What it does when it begins to touch one of these kinds: the kinds, and the function.
+    pub touches: Vec<(Vec<usize>, usize)>,
     pub tasks: Vec<Task>,
 }
 #[derive(Debug)]
@@ -51,7 +84,23 @@ pub enum Store {
     /// The tick of a clock.
     Tick,
     /// Effects, or the tasks that hold a flag.
-    List,
+    Effects,
+    /// A list of numbers, of places and the like, or of links.
+    Nums,
+    Vecs,
+    Links,
+    /// A list of parts, and which of them.
+    Parts(usize),
+}
+impl Store {
+    /// How many bytes one value takes in a list of parts.
+    pub fn width(self) -> usize {
+        match self {
+            Store::Link => 8,
+            Store::Bool => 1,
+            _ => 4,
+        }
+    }
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum First {
@@ -70,6 +119,8 @@ pub enum Role {
     Push,
     /// Whether gameplay code moves this body at all.
     Moves,
+    Place,
+    Radius,
     Direction,
     Jump,
     Dash,
@@ -100,10 +151,11 @@ pub struct Fun {
     pub body: Vec<Stmt>,
     pub facts: Facts,
 }
+pub const ANY: usize = usize::MAX;
 /// What the compiler has worked out about a function and everything that it calls.
 #[derive(Clone, Debug, Default)]
 pub struct Facts {
-    /// Every column that it may read or change, as (kind, column).
+    /// Every column that it may read or change, as (kind, column). `ANY` stands for the kind as a whole.
     pub uses: std::collections::BTreeSet<(usize, usize)>,
     pub changes: std::collections::BTreeSet<(usize, usize)>,
     /// The same as `uses`, with everything that is used by tasks that it starts. A live edit has to leave these alone,
@@ -146,6 +198,75 @@ pub enum St {
     },
     /// Ends the task unless this leads to one of these kinds of object, now and from now on.
     Needs(Expr, Vec<usize>),
+    /// The condition can need statements of its own before it.
+    While(Vec<Stmt>, Expr, Vec<Stmt>),
+    /// Goes from one number to another, both included, in steps of one. The locals are the number that people see,
+    /// where it began, where it ends, and how many there were.
+    Count {
+        from: Expr,
+        to: Expr,
+        state: [usize; 4],
+        body: Vec<Stmt>,
+    },
+    /// Goes through a list as it was at the beginning, without those who are gone. For links, the kinds they can be.
+    Each {
+        item: usize,
+        list: Place,
+        kinds: Vec<usize>,
+        body: Vec<Stmt>,
+    },
+    /// Goes through a list of parts, as long as it was at the beginning, or as long as it still is. The local is where in
+    /// the list it has got to.
+    Items {
+        item: usize,
+        list: Place,
+        body: Vec<Stmt>,
+    },
+    /// Finds the item with this number, or fails if there is none. Where it is goes into a local.
+    Find {
+        into: usize,
+        list: Place,
+        index: Expr,
+    },
+    /// Reads one item or field into a local, or fails if it is not there any more.
+    Look(usize, Item),
+    SetItem(Item, Expr),
+    /// All three of a place or the like.
+    SetItemVec(Item, Expr),
+    /// A whole part, at this place in the list or, without one, at its end: each field, whether it is the first of
+    /// three, and its value.
+    PutItem {
+        list: Place,
+        at: Option<Expr>,
+        values: Vec<(usize, bool, Expr)>,
+    },
+    /// Everyone of these kinds who was there at the beginning.
+    All {
+        item: usize,
+        kinds: Vec<usize>,
+        body: Vec<Stmt>,
+    },
+    Break,
+    Continue,
+    /// A new object of this kind, with these columns set. The link to it goes into a local.
+    Make {
+        into: usize,
+        kind: usize,
+        /// The column, whether it is the first of three, and the value.
+        given: Vec<(usize, bool, Expr)>,
+    },
+}
+impl St {
+    /// The statements inside of this one.
+    pub fn inner(&self) -> Vec<&[Stmt]> {
+        match self {
+            St::If(_, a, b) | St::While(a, _, b) => vec![a, b],
+            St::Count { body, .. } | St::Each { body, .. } | St::All { body, .. } | St::Items { body, .. } => {
+                vec![body]
+            }
+            _ => vec![],
+        }
+    }
 }
 #[derive(Debug)]
 pub struct Call {
@@ -167,6 +288,14 @@ pub enum Act {
     /// The kind, and the place of the task in it.
     Start(Who, Vec<(usize, usize)>, Vec<Expr>),
     Stop(Who, Vec<(usize, usize)>),
+    Destroy(Expr),
+    /// Tells the world outside, once the step is certain to stay.
+    Cue(Expr),
+    Add(Place, Expr),
+    Remove(Place, Expr),
+    Empty(Place),
+    /// Makes a list so long. What is new begins with its first values.
+    Resize(Place, Expr),
 }
 #[derive(Clone, Debug)]
 pub enum Who {
@@ -179,6 +308,14 @@ pub enum Who {
 pub struct Place {
     pub who: Who,
     pub at: Vec<(usize, usize)>,
+}
+/// Something in a list. For a list of parts, the field is one of its fields. For a list of places, it is one of the three.
+#[derive(Clone, Debug)]
+pub struct Item {
+    pub list: Place,
+    /// A local that says where in the list.
+    pub at: Expr,
+    pub field: Option<usize>,
 }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Op {
@@ -225,11 +362,17 @@ pub enum Expr {
     LerpVec(Box<[Expr; 3]>),
     IsZero(Box<Expr>),
     Normalized(Box<Expr>),
+    /// How long a direction is, or how far a place is from the middle.
+    Far(Box<Expr>),
     /// Whether this leads to one of these kinds of object.
     Exists(Box<Expr>, Vec<usize>),
     Within(Place, Box<Expr>),
     Finished(Place),
     IsOn(Place),
+    /// How many are in a list, how many there are of these kinds, and whether something is in a list.
+    Length(Place),
+    HowMany(Vec<usize>),
+    Has(Place, Box<Expr>),
     Amount(Place),
 }
 impl Expr {

@@ -2,7 +2,7 @@
 //! language, gets the same inputs and edits, and has to give the same result after every tick, down to the last bit.
 //! `GAMES=1000 cargo test -p volley_runtime native --release` plays more of them.
 use super::*;
-use volley_native as native;
+use juke as native;
 
 struct Rng(u64);
 impl Rng {
@@ -214,7 +214,7 @@ impl Both {
             ),
             ("endings", self.old.endings.drain(..).collect(), std::iter::from_fn(|| self.new.next_ending()).collect()),
         ] {
-            // the dash is on another line in player.volley
+            // the dash is on another line in player.jk
             let same_line = |s: String| if s.starts_with("dash ") { s.replace("line 48:", "line 38:") } else { s };
             let a: Vec<_> = a.into_iter().map(|m| (m.fault, m.tick, same_line(m.text))).collect();
             let b: Vec<_> = b.into_iter().map(|m| (m.fault, m.tick, tidy(m.text))).collect();
@@ -229,7 +229,7 @@ impl Both {
     }
 }
 
-const PLAYER: [&str; 2] = [include_str!("../../../game/player.vol"), include_str!("../../../game/player.volley")];
+const PLAYER: [&str; 2] = [include_str!("../../../game/player.vol"), include_str!("../../../game/player.jk")];
 /// Edits that somebody could make while the jump lab runs, in both forms of the language.
 const EDITS: [[(&str, &str); 2]; 6] = [
     [("run_speed: Speed = 6mps", "run_speed: Speed = 9.5mps"), ("run_speed = 6m/s", "run_speed = 9.5m/s")],
@@ -783,7 +783,7 @@ fn games_that_nobody_would_write_play_the_same() {
         let fail = |why: String, v: usize| -> ! {
             let dir = std::env::temp_dir();
             let _ = std::fs::write(dir.join("volley-old.vol"), &versions[v].0);
-            let _ = std::fs::write(dir.join("volley-new.volley"), &versions[v].1);
+            let _ = std::fs::write(dir.join("juke-new.jk"), &versions[v].1);
             panic!("game {seed}, version {v}, written to {}: {why}", dir.display())
         };
         let mut g = Both::new(&versions[0].0, &versions[0].1, [60, 30][r.below(2)], seed % 2 == 0, native::Speed::Edit);

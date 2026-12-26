@@ -1,5 +1,5 @@
 [package]
-name = "volley_native"
+name = "juke"
 version = "0.1.0"
 edition = "2024"
-description = "Volley as one language, compiled to native code through C. Experimental: runtime/ is the reference."
+description = "The Juke language, compiled to native code through C, and the command `juke`. Experimental: runtime/ is the reference."
