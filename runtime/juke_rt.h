@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define JUKE_RT_ABI 2
+#define JUKE_RT_ABI 3
 #define V_NEVER_BACK __attribute__((noreturn))
 #ifdef _WIN32
 #define V_EXPORT __declspec(dllexport)
@@ -29,6 +29,7 @@ typedef struct VItems { void *at; int32_t count, room; } VItems;
  * step back puts the old memory back, so nothing that is written into the new one has to be written down before. */
 typedef struct VBlock {
     uint64_t new_in, count_kept_in; /* steps */
+    uint64_t all_here; /* for links: how many had left when it was last certain that nobody in here is one of them */
     size_t bytes;
     int64_t later; /* where the runtime has noted what becomes of it */
 } VBlock;
@@ -42,8 +43,10 @@ enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST, V_NUMS, V_VECS, V_LINKS, V_PARTS }
 enum { V_L_NUM, V_L_VEC, V_L_BOOL, V_L_TEXT, V_L_LINK, V_L_COUNT };
 enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_PLACE, V_RADIUS, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
 enum { V_DONE, V_LATER, V_OVER };
-/* How much one step may do, and how much all steps of a tick may do together: turns of loops, and calls of functions that
- * call themselves. It is counted and not timed, so that code stops at the same point on every machine. */
+/* How much one step may do, and how much all steps of a tick may do together: turns of loops, calls of functions that call
+ * themselves, and a little for work on a whole list. It is counted and not timed, so that code stops at the same point on
+ * every machine. Only what a game can see is counted. How much room a list has, who is gone from it, and effects that are
+ * over may cost time, but never a turn: they are not part of the state, so they must not decide anything. */
 enum { V_NEEDS = 4, V_DEPTH = 64, V_BUDGET = 1000000, V_TICK_BUDGET = 4000000 };
 
 /* One value that every object of a kind has. All of them stand next to each other. */
@@ -128,7 +131,7 @@ typedef struct VRt {
     void (*finish_step)(VWorld *);
     int (*holds)(VWorld *, uint64_t id);
     void (*add_effect)(VWorld *, VList *, VEffect);
-    float (*amount)(VWorld *, const VList *);
+    float (*amount)(VWorld *, VList *);
     void *(*start)(VWorld *, const VBound *, int task, VLink owner, int line);
     void (*stop)(VWorld *, const VBound *, int task, VLink owner);
     void (*need)(VWorld *, VLink, int line);
@@ -140,12 +143,14 @@ typedef struct VRt {
     void *(*copy)(VWorld *, const VItems *, size_t item);
     void (*remove)(VWorld *, VItems *, const void *item, int what);
     void (*empty)(VWorld *, VItems *);
-    int (*has)(VWorld *, const VItems *, const void *item, int what);
-    float (*length)(VWorld *, const VItems *); /* for links: how many of them still lead to somebody */
+    int (*has)(VWorld *, VItems *, const void *item, int what);
+    float (*length)(VWorld *, VItems *); /* for links: how many of them still lead to somebody */
     /* The first gives room for one more at the end, and says where. */
     int (*one_more)(VWorld *, VItems *, const VRows *);
     void (*resize)(VWorld *, VItems *, float count, const VRows *, int line);
     void (*no_item)(VWorld *, int line, int64_t at, int count) V_NEVER_BACK;
+    void (*tidy)(VWorld *, VItems *); /* takes out the links to those who are gone */
+    int (*still_on)(VWorld *, VList *);
 } VRt;
 
 struct VWorld {
@@ -158,6 +163,7 @@ struct VWorld {
     int64_t left;
     int32_t line; /* of the last turn of a loop */
     uint64_t born, step; /* the second one counts steps */
+    uint64_t departures; /* how many have left so far */
     /* Something has to be tidied up once this step is certain to stay. */
     int32_t unfinished;
     /* While a step can fail, what it changes is written down here first. */
@@ -265,6 +271,8 @@ static inline int v_one_more(VWorld *w, VItems *l, const VRows *r) {
     if (l->count < l->room && !v_keeps(w, l)) return l->count++;
     return w->rt->one_more(w, l, r);
 }
+/* Before anyone counts the links in a list, or goes through them. Nobody leaves within a step, so once is enough in each. */
+static inline void v_tidy(VWorld *w, VItems *l) { if (l->at && V_BLOCK(l)->all_here != w->departures) w->rt->tidy(w, l); }
 static inline int64_t v_ticks(VWorld *w, float d, int line) {
     if (!(d < 1e6f)) w->rt->fault(w, line, "This duration is too long");
     double t = ceil((double)d * (double)w->hz - 1e-3);
@@ -275,7 +283,7 @@ static inline void v_enter(VWorld *w, int line) {
     v_spend(w, line);
 }
 static inline int v_within(const VWorld *w, int64_t at, float d) { return at >= 0 && (double)(w->tick - at) <= (double)d * (double)w->hz + 0.5; }
-static inline int v_is_on(VWorld *w, const VList *l) { for (int64_t i = 0; i < l->count; i++) if (w->rt->holds(w, l->at[i].until)) return 1; return 0; }
+static inline int v_is_on(VWorld *w, VList *l) { return l->count && (w->rt->holds(w, l->at->until) || w->rt->still_on(w, l)); }
 
 /* One of two values, without a jump, so that many objects can be done at once. */
 static inline int64_t v_pick_whole(_Bool c, int64_t a, int64_t b) { int64_t m = -(int64_t)c; return (a & m) | (b & ~m); }

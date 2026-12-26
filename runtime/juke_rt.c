@@ -204,7 +204,7 @@ static void *list_memory(World *w, size_t bytes) {
     VBlock *b;
     if (best >= 0) b = w->spare[best].block, w->spare[best] = w->spare[--w->spare_count];
     else b = more(NULL, sizeof *b + bytes), b->bytes = bytes;
-    b->new_in = w->v.step, b->count_kept_in = 0, b->later = -1;
+    b->new_in = w->v.step, b->count_kept_in = 0, b->all_here = w->v.departures, b->later = -1;
     return b + 1;
 }
 static void drop_list(World *w, void *at) {
@@ -389,16 +389,33 @@ static int32_t strength(const VEffect *e) {
     return in_order(a < 1.0f ? 1.0f / a : a);
 }
 static int is_active(VWorld *v, const VEffect *e) { return e->is_task ? holds(v, e->until) : (uint64_t)v->tick < e->until; }
+/* Takes out those that are over. Nobody can see that. But this step may have ended a task, and that can still be undone. */
+static void still_active(World *w, VList *l) {
+    int64_t n = 0;
+    for (int64_t i = 0; i < l->count; i++) n += is_active(&w->v, &l->at[i]);
+    if (n == l->count) return;
+    VEffect *to = get((size_t)n * sizeof *to);
+    n = 0;
+    for (int64_t i = 0; i < l->count; i++) if (is_active(&w->v, &l->at[i])) to[n++] = l->at[i];
+    if (w->v.careful) later(w, l->at, to); else free(l->at);
+    KEEP(w, *l);
+    *l = (VList){ to, n };
+}
+static int still_on(VWorld *v, VList *l) {
+    still_active((World *)v, l);
+    return l->count > 0;
+}
 static void add_effect(VWorld *v, VList *l, VEffect new) {
     World *w = (World *)v;
     VEffect *to = get((size_t)(l->count + 1) * sizeof *to);
-    v->budget -= (int32_t)l->count;
     int64_t n = 0;
     for (int64_t i = 0; i < l->count; i++) {
         VEffect *e = &l->at[i];
+        if (!is_active(v, e)) continue;
+        v->budget--;
         int same_end = e->is_task == new.is_task && e->until == new.until;
         int replaced = e->name == new.name && (e->is_task || new.is_task ? same_end : e->until <= new.until && strength(e) <= strength(&new));
-        if (is_active(v, e) && !replaced) to[n++] = *e;
+        if (!replaced) to[n++] = *e;
     }
     to[n++] = new;
     if (v->careful) later(w, l->at, to); else free(l->at);
@@ -406,16 +423,17 @@ static void add_effect(VWorld *v, VList *l, VEffect new) {
     *l = (VList){ to, n };
 }
 /* Effects multiply. Of those with the same name only the strongest counts, for as long as it lasts. */
-static float amount(VWorld *v, const VList *l) {
+static float amount(VWorld *v, VList *l) {
     float all = 1;
+    still_active((World *)v, l);
     v->budget -= (int32_t)l->count;
     for (int64_t i = 0; i < l->count; i++) {
         const VEffect *e = &l->at[i], *best = e;
-        int first = is_active(v, e);
-        for (int64_t j = 0; j < i && first; j++) first = l->at[j].name != e->name || !is_active(v, &l->at[j]);
+        int first = 1;
+        for (int64_t j = 0; j < i && first; j++) first = l->at[j].name != e->name;
         if (!first) continue;
         for (int64_t j = i + 1; j < l->count; j++)
-            if (l->at[j].name == e->name && is_active(v, &l->at[j]) && strength(&l->at[j]) >= strength(best)) best = &l->at[j];
+            if (l->at[j].name == e->name && strength(&l->at[j]) >= strength(best)) best = &l->at[j];
         all *= best->amount;
     }
     return all;
@@ -534,6 +552,7 @@ static void leave(World *w, VLink who, int tell) {
     VPlace *p = &v->places[who >> 32];
     v->kinds[p->kind].alive--, w->objects--;
     p->kind = V_LEFT;
+    v->departures++;
 }
 static void drop_cell(World *w, const Col *c, int row) {
     void *at = c->store >= V_LIST ? *(void **)(void *)((char *)c->c.data + (size_t)row * WIDTH[c->store]) : NULL;
@@ -597,8 +616,32 @@ static int same_item(const void *a, const void *b, int what) {
     for (size_t i = 0; i < item_size(what) / sizeof(float); i++) if (!(x[i] == y[i])) return 0;
     return 1;
 }
-/* These take longer the longer the list is, so they count as more than nothing. */
+/* These take longer the longer the list is, so they count as more than nothing. Links have to be tidy before. */
 static void spend(VWorld *v, const VItems *l) { v->budget -= l->count >> 3; }
+static size_t wide(int store) { return store == V_VECS ? sizeof(VVec) : WIDTH[store]; }
+static char *array_of(const VItems *l, const VFieldInfo *f) { return (char *)l->at + (size_t)l->room * f->offset; }
+/* Other memory for a list, with everything that was in it. Links to those who are gone are left behind.
+ * This does not count as work, because another world with the same state can do without it. It comes at most once in a
+ * step for each list, or after the list has got twice as long. */
+static void move_list(World *w, VItems *l, const VRows *r, int room) {
+    VItems new = { list_memory(w, (size_t)room * r->size), l->count, room };
+    const size_t fits = V_BLOCK(&new)->bytes / r->size;
+    new.room = fits > (size_t)V_MOST_ITEMS ? (int)V_MOST_ITEMS : (int)fits;
+    if (r->fields->store == V_LINKS) {
+        new.count = 0;
+        for (int i = 0; i < l->count; i++) if (v_exists(&w->v, LINK(l, i))) ((VLink *)new.at)[new.count++] = LINK(l, i);
+    } else for (int i = 0; l->count && i < r->count; i++)
+        memcpy(array_of(&new, &r->fields[i]), array_of(l, &r->fields[i]), (size_t)l->count * wide(r->fields[i].store));
+    other_memory(w, l, new);
+}
+/* Whoever is gone is not in a list any more, even while the link is still kept there. This makes it true for the memory
+ * as well, once after somebody has left. So nobody has to go past the same dead links again and again. */
+static void tidy(VWorld *v, VItems *l) {
+    int here = 0;
+    for (int i = 0; i < l->count; i++) here += v_exists(v, LINK(l, i));
+    if (here < l->count) move_list((World *)v, l, &V_ROWS_OF_LINKS, l->room);
+    V_BLOCK(l)->all_here = v->departures;
+}
 /* The list as it is now, for a loop. What happens in the loop does not change what it goes through. */
 static void *copy(VWorld *v, const VItems *l, size_t item) {
     if (!l->count) return NULL;
@@ -610,16 +653,15 @@ static void *copy(VWorld *v, const VItems *l, size_t item) {
     w->later[w->later_count - 1].is_list = 1;
     return to;
 }
-/* Whoever is gone is no longer in a list, even while the link is still kept there. Nobody can look for someone who is
- * gone, so there is nothing to check here. */
 static int find_item(const VItems *l, const void *item, int what) {
     for (int i = 0; i < l->count; i++)
         if (same_item((char *)l->at + (size_t)i * item_size(what), item, what)) return i;
     return -1;
 }
 static void remove_item(VWorld *v, VItems *l, const void *item, int what) {
-    int i = find_item(l, item, what);
+    if (what == V_LINKS) v_tidy(v, l);
     spend(v, l);
+    const int i = find_item(l, item, what);
     if (i < 0) return;
     size_t size = item_size(what), n = (size_t)(l->count - i) * size;
     char *at = (char *)l->at + (size_t)i * size;
@@ -636,15 +678,15 @@ static void empty(VWorld *v, VItems *l) {
     if (v_keeps(v, l)) other_memory((World *)v, l, (VItems){ list_memory((World *)v, V_BLOCK(l)->bytes), 0, l->room });
     l->count = 0;
 }
-static int has(VWorld *v, const VItems *l, const void *item, int what) {
+static int has(VWorld *v, VItems *l, const void *item, int what) {
+    if (what == V_LINKS) v_tidy(v, l);
     spend(v, l);
     return find_item(l, item, what) >= 0;
 }
-static float length(VWorld *v, const VItems *l) {
+static float length(VWorld *v, VItems *l) {
+    v_tidy(v, l);
     spend(v, l);
-    int n = 0;
-    for (int i = 0; i < l->count; i++) n += v_exists(v, LINK(l, i));
-    return (float)n;
+    return (float)l->count;
 }
 
 /* --- parts in lists ------------------------------------------------------------------------------------------------ */
@@ -655,8 +697,6 @@ static V_NEVER_BACK void no_item(VWorld *v, int line, int64_t at, int count) {
     else snprintf(w->why_text, sizeof w->why_text, "There is no item %d in this list. It is empty", (int)at);
     fault(v, line, w->why_text);
 }
-static size_t wide(int store) { return store == V_VECS ? sizeof(VVec) : WIDTH[store]; }
-static char *array_of(const VItems *l, const VFieldInfo *f) { return (char *)l->at + (size_t)l->room * f->offset; }
 /* What these items begin with. */
 static void begin_with(const VItems *l, const VFieldInfo *f, int from, int to) {
     char *at = array_of(l, f);
@@ -664,22 +704,13 @@ static void begin_with(const VItems *l, const VFieldInfo *f, int from, int to) {
     else if (f->store == V_BOOL) memset(at + from, f->first != 0, (size_t)(to - from));
     else memset(at + (size_t)from * wide(f->store), 0, (size_t)(to - from) * wide(f->store));
 }
-/* More memory for a list, with everything that was in it. Links to those who are gone are left behind. */
-static void move_list(World *w, VItems *l, const VRows *r, int room) {
-    VItems new = { list_memory(w, (size_t)room * r->size), l->count, room };
-    const size_t fits = V_BLOCK(&new)->bytes / r->size;
-    new.room = fits > (size_t)V_MOST_ITEMS ? (int)V_MOST_ITEMS : (int)fits;
-    if (r->fields->store == V_LINKS) {
-        new.count = 0;
-        for (int i = 0; i < l->count; i++) if (v_exists(&w->v, LINK(l, i))) ((VLink *)new.at)[new.count++] = LINK(l, i);
-    } else for (int i = 0; l->count && i < r->count; i++)
-        memcpy(array_of(&new, &r->fields[i]), array_of(l, &r->fields[i]), (size_t)l->count * wide(r->fields[i].store));
-    spend(&w->v, l);
-    other_memory(w, l, new);
-}
 static int one_more(VWorld *v, VItems *l, const VRows *r) {
     World *w = (World *)v;
-    if (l->count == l->room) move_list(w, l, r, l->room ? l->room * 2 : 4);
+    if (l->count == l->room) {
+        if (r->fields->store == V_LINKS) v_tidy(v, l);
+        /* if half of them are gone, there is room enough */
+        if (l->count >= l->room / 2) move_list(w, l, r, l->room ? l->room * 2 : 4);
+    }
     if (v_keeps(v, l) && V_BLOCK(l)->count_kept_in != v->step) {
         KEEP(w, l->count);
         V_BLOCK(l)->count_kept_in = v->step;
@@ -708,7 +739,7 @@ static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
 }
 
 static const VRt RT = { fault, keep_more, finish_step, holds, add_effect, amount, start, stop, need, say,
-                        cue, make, destroy, copy, remove_item, empty, has, length, one_more, resize, no_item };
+                        cue, make, destroy, copy, remove_item, empty, has, length, one_more, resize, no_item, tidy, still_on };
 
 /* --- time ----------------------------------------------------------------------------------------------------- */
 static void clear_order(World *w) {
