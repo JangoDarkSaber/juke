@@ -1,38 +1,33 @@
 //! `cargo run --release -p engine_lab` measures every painter with 100,000 sprites, in four kinds of scenes. Every
-//! picture of every painter is compared with the right answer before it counts. `-- 10000` takes another number of
-//! sprites, and `-- 100000 painter.jk other.jk` other versions of the painter in Juke.
-use engine_lab::{Instance, Painter, Scene, answer, count, in_juke::*, in_rust::*};
+//! picture of every painter is compared with the right answer before it counts. The program starts itself seven times,
+//! because where the memory lies makes a difference, and says how far these runs are apart. `-- 10000` takes another
+//! number of sprites, `alone` in front of it lets each painter do all its pictures in a row instead of taking turns, and
+//! `-- 100000 painter.jk other.jk` measures other versions in Juke.
+use engine_lab::{Instance, Painter, Scene, answer, count, everyone, in_cpp::*, in_juke::*, in_rust::Columns};
+use std::process::Command;
 use std::time::Instant;
 
-/// How long a picture may take at 60 pictures a second, in nanoseconds.
-const PICTURE: f64 = 1e9 / 60.0;
+const RUNS: usize = 7;
 const PICTURES: usize = 240;
 /// These are not measured. By then, everyone has the memory that it needs.
 const WARM: usize = 10;
 
-struct Row {
-    name: String,
-    painter: Box<dyn Painter>,
-    draw: Vec<f64>,
-    rows: Vec<f64>,
+/// How a scene is called, which part of the sprites is seen, and how many images there are in each layer.
+const SCENES: [(&str, f32, u32); 4] =
+    [("All seen", 1.0, 16), ("Half seen", 0.5, 16), ("A tenth seen", 0.1, 16), ("All seen, 1,024 groups", 1.0, 256)];
+
+/// Every run writes down its values like this. The program that has started them collects them.
+fn found(table: &str, who: &str, what: &str, value: f64) {
+    println!("=\t{table}\t{who}\t{what}\t{value}")
 }
-fn everyone(sources: &[(String, String)]) -> Vec<Row> {
-    let row = |name: &str, painter: Box<dyn Painter>| Row { name: name.into(), painter, draw: vec![], rows: vec![] };
-    let mut all = vec![
-        row("Rust, plain", Box::new(Plain::default())),
-        row("Rust, tuned", Box::new(Tuned::default())),
-        row("Rust, Juke's layout", Box::new(Columns::default())),
-    ];
-    all.extend(sources.iter().map(|(name, text)| row(name, Box::new(InJuke::new(text, true)))));
-    all
-}
+/// In milliseconds.
 fn timed(f: impl FnOnce()) -> f64 {
     let start = Instant::now();
     f();
-    start.elapsed().as_nanos() as f64
+    start.elapsed().as_nanos() as f64 / 1e6
 }
 /// The one in the middle, and the one that only one in twenty is slower than.
-fn middle(all: &mut [f64]) -> (f64, f64) {
+fn middle(mut all: Vec<f64>) -> (f64, f64) {
     all.sort_by(f64::total_cmp);
     (all[all.len() / 2], all[all.len() * 95 / 100])
 }
@@ -40,77 +35,77 @@ fn same(a: &[Instance], b: &[Instance]) -> bool {
     a.len() == b.len() && a.iter().zip(b).all(|(a, b)| a.bits() == b.bits())
 }
 
-fn speed(title: &str, mut scene: Scene, sources: &[(String, String)]) {
-    let mut all = everyone(sources);
-    let (mut seen, mut orders) = (0, 0);
-    for picture in 0..WARM + PICTURES {
-        let (rows, draws) = answer(&scene.sprites, &scene.view);
-        (seen, orders) = (rows.len(), draws.len());
-        let n = all.len();
-        // another one goes first in every picture
-        for i in 0..n {
-            let r = &mut all[(picture + i) % n];
-            r.painter.load(&scene.sprites);
-            let draw = timed(|| r.painter.draw(&scene.view));
-            let mut got = &[][..];
-            let interleave = timed(|| got = r.painter.rows());
-            assert!(same(got, &rows), "{}: other instances in picture {picture}", r.name);
-            assert!(r.painter.draws() == draws, "{}: other orders in picture {picture}", r.name);
-            if picture >= WARM {
-                r.draw.push(draw);
-                r.rows.push(draw + interleave)
+const PARTS: [&str; 4] = ["Hand over", "Prepare", "Pack", "Everything"];
+fn speed((title, seen, images): (&str, f32, u32), count: usize, alone: bool, sources: &[(String, String)]) {
+    let mut all = everyone(sources, true);
+    let mut times = vec![<[Vec<f64>; 4]>::default(); all.len()];
+    // stands for memory that the graphics card reads
+    let mut card = vec![Instance::default(); count];
+    let turns: Vec<Vec<usize>> =
+        if alone { (0..all.len()).map(|i| vec![i]).collect() } else { vec![(0..all.len()).collect()] };
+    for turn in turns {
+        let mut scene = Scene::new(count, seen, images);
+        for picture in 0..WARM + PICTURES {
+            let (rows, draws) = answer(&scene.sprites, &scene.view);
+            // another one goes first in every picture
+            for i in 0..turn.len() {
+                let i = turn[(picture + i) % turn.len()];
+                let (name, painter) = &mut all[i];
+                let load = timed(|| painter.load(&scene.sprites));
+                let mut fine = false;
+                let draw = timed(|| fine = painter.draw(&scene.sprites, &scene.view));
+                let mut n = 0;
+                let pack = timed(|| n = painter.pack(&mut card));
+                assert!(fine && same(&card[..n], &rows), "{name}: other instances in picture {picture}");
+                assert!(painter.draws() == draws, "{name}: other orders in picture {picture}");
+                if picture >= WARM {
+                    for (to, t) in times[i].iter_mut().zip([load, draw, pack, load + draw + pack]) {
+                        to.push(t)
+                    }
+                }
             }
+            scene.next()
         }
-        scene.next()
     }
-    println!("\n### {title}: {} sprites, {seen} seen, {orders} orders\n", scene.sprites.len());
-    println!(
-        "| | Median | 95% are faster than | Of a picture | Against the faster Rust | In rows for the graphics card |"
-    );
-    println!("| --- | --- | --- | --- | --- | --- |");
-    let of: Vec<_> = all.iter_mut().map(|r| (r.name.clone(), middle(&mut r.draw), middle(&mut r.rows))).collect();
-    let best = of[1].1.0.min(of[2].1.0);
-    for (name, (m, slow), (rows, _)) in of {
-        println!(
-            "| {name} | {:.3} ms | {:.3} ms | {:.1}% | {:.2} | {:.3} ms |",
-            m / 1e6,
-            slow / 1e6,
-            m / PICTURE * 100.0,
-            m / best,
-            rows / 1e6
-        )
+    let times: Vec<[(f64, f64); 4]> = times.into_iter().map(|t| t.map(middle)).collect();
+    for part in [1, 3] {
+        let native = &times[..all.len() - sources.len()];
+        let best = native.iter().map(|t| t[part].0).fold(f64::MAX, f64::min);
+        for ((name, _), t) in all.iter().zip(&times) {
+            found(title, name, &format!("{} against the fastest", PARTS[part]), t[part].0 / best)
+        }
+    }
+    for ((name, _), t) in all.iter().zip(&times) {
+        for (part, (m, slow)) in PARTS.iter().zip(t) {
+            found(title, name, part, *m);
+            found(title, name, &format!("{part}, 95%"), *slow)
+        }
     }
 }
-/// What everyone holds and asks for, in the scene that needs the most.
+/// What everyone holds and asks for, in the scene that needs the most, in bytes for each sprite.
 fn memory(count: usize, sources: &[(String, String)]) {
     if !count::begin() {
-        return println!("\nMemory is only counted on Linux.");
+        return;
     }
     count::end();
-    println!("\n### Memory: {count} sprites, all seen, bytes for each sprite\n");
-    println!(
-        "| | The sprites | Everything else, after a picture | At most, during a picture | Asked for memory in the 11th picture and later |"
-    );
-    println!("| --- | --- | --- | --- | --- |");
-    for i in 0..everyone(sources).len() {
-        let mut r = everyone(sources).swap_remove(i);
+    for (name, painter) in &mut everyone(sources, true) {
         let mut scene = Scene::new(count, 1.0, 256);
         let each = |b: i64| b as f64 / count as f64;
         count::begin();
-        r.painter.load(&scene.sprites);
+        painter.load(&scene.sprites);
         let sprites = count::so_far().held;
         for _ in 0..WARM {
-            r.painter.load(&scene.sprites);
-            r.painter.draw(&scene.view);
+            painter.load(&scene.sprites);
+            assert!(painter.draw(&scene.sprites, &scene.view));
             count::end();
             scene.next();
             count::go_on();
         }
         let (mut calls, mut most) = (0, 0);
         for _ in 0..10 {
-            r.painter.load(&scene.sprites);
             count::again();
-            r.painter.draw(&scene.view);
+            painter.load(&scene.sprites);
+            assert!(painter.draw(&scene.sprites, &scene.view));
             let now = count::so_far();
             (calls, most) = (calls + now.calls, most.max(now.most));
             count::end();
@@ -119,103 +114,208 @@ fn memory(count: usize, sources: &[(String, String)]) {
         }
         let held = count::so_far().held;
         count::end();
-        println!(
-            "| {} | {:.0} | {:.0} | {:.0} | {:.1} times |",
-            r.name,
-            each(sprites),
-            each(held - sprites),
-            each(most - sprites),
-            calls as f64 / 10.0
-        )
+        found("Memory", name, "Own copy of the sprites", each(sprites));
+        found("Memory", name, "Everything else", each(held - sprites));
+        found("Memory", name, "Most in use", each(most));
+        found("Memory", name, "Requests in a picture", calls as f64 / 10.0)
     }
 }
-/// Where the time goes: the three steps one by one, with nothing else in between.
-fn steps(count: usize, seen: f32, sources: &[(String, String)]) {
-    let scene = Scene::new(count, seen, 16);
-    let each = |t: f64| t / count as f64;
-    println!("\n### The steps: {count} sprites, {:.0}% seen, nanoseconds for each sprite\n", seen * 100.0);
-    println!("| | Find | Count | Write | One array to rows |\n| --- | --- | --- | --- | --- |");
-    let line = |name: &str, one: &mut dyn FnMut() -> [f64; 4]| {
-        let mut all: [Vec<f64>; 4] = Default::default();
+/// Where the time goes with an array for each field, in nanoseconds for each sprite: finding who is seen, and writing them
+/// down. Nobody else runs in between.
+fn steps((title, seen, images): (&str, f32, u32), count: usize, sources: &[(String, String)]) {
+    let scene = Scene::new(count, seen, images);
+    let line = |name: &str, one: &mut dyn FnMut() -> [f64; 2]| {
+        let mut all: [Vec<f64>; 2] = Default::default();
         for _ in 0..60 {
             for (to, t) in all.iter_mut().zip(one()) {
-                to.push(t)
+                to.push(t * 1e6 / count as f64)
             }
         }
-        let [a, b, c, d] = all.map(|mut a| each(middle(&mut a).0));
-        println!("| {name} | {a:.2} | {b:.2} | {c:.2} | {d:.2} |")
+        for (what, all) in ["Find", "Write"].iter().zip(all) {
+            found(&format!("The steps: {title}"), name, what, middle(all).0)
+        }
     };
-    let mut p = Tuned::default();
-    p.load(&scene.sprites);
-    line("Rust, tuned", &mut || {
-        let find = timed(|| p.find(&scene.view));
-        let count = timed(|| p.count());
-        [find, count, timed(|| p.write()), 0.0]
-    });
     let mut p = Columns::default();
     p.load(&scene.sprites);
-    line("Rust, Juke's layout", &mut || {
-        let find = timed(|| p.find(&scene.view));
-        let count = timed(|| p.count());
-        let write = timed(|| p.write());
-        [find, count, write, timed(|| _ = p.rows())]
-    });
-    for (name, text) in sources {
-        // the same painter without its last step, and without its last two
-        let less = |n: usize| {
-            let short = ["        write()\n", "        count()\n"][..n].iter().fold(text.clone(), |s, line| {
-                assert_eq!(s.matches(line).count(), 1);
-                s.replace(line, "")
-            });
-            let mut p = InJuke::new(&short, true);
+    line("Rust, Juke's layout", &mut || [timed(|| _ = p.find(&scene.view)), timed(|| p.write())]);
+    const REST: &str = "        count()\n        write()\n";
+    for (name, text) in sources.iter().filter(|(_, text)| text.matches(REST).count() == 1) {
+        // the same painter with only its first step
+        let [mut find, mut all] = [text.replace(REST, ""), text.clone()].map(|text| {
+            let mut p = InJuke::new(&text, true);
             p.load(&scene.sprites);
             p.view(&scene.view);
             p
-        };
-        let (mut one, mut two, mut all) = (less(2), less(1), less(0));
-        line(name, &mut || {
-            let find = timed(|| one.tick());
-            let count = timed(|| two.tick()) - find;
-            let write = timed(|| all.tick()) - find - count;
-            [find, count, write, timed(|| _ = all.rows())]
         });
+        line(name, &mut || {
+            let first = timed(|| find.tick());
+            [first, timed(|| all.tick()) - first]
+        })
     }
 }
 /// What it costs to reach Juke through C, without any sprites in it.
 fn interface(source: &str) {
     let mut p = InJuke::new(source, true);
-    let scene = Scene::new(100_000, 1.0, 16);
+    let scene = Scene::new(10, 1.0, 16);
     let mut nothing = InJuke::new("object Painter {\n    n = 0\n}", true);
-    let each = |n: usize, f: &mut dyn FnMut()| {
-        f();
-        middle(&mut (0..101).map(|_| timed(|| (0..n).for_each(|_| f())) / n as f64).collect::<Vec<_>>()).0
+    let each = |what: &str, f: &mut dyn FnMut()| {
+        let all = (0..102).map(|_| timed(|| (0..1000).for_each(|_| f())) * 1e3).skip(1).collect();
+        found("The C interface", what, "Nanoseconds", middle(all).0)
     };
-    println!("\n### The C interface\n\n| | Time |\n| --- | --- |");
-    println!("| One tick in which nothing happens | {:.0} ns |", each(1000, &mut || nothing.tick()));
-    println!("| Setting the four edges of the view | {:.0} ns |", each(1000, &mut || p.view(&scene.view)));
-    println!("| Asking where one list is | {:.0} ns |", each(1000, &mut || _ = p.list("instances.x")));
-    let load = each(5, &mut || p.load(&scene.sprites));
-    println!("| Handing over 100,000 sprites, ten numbers each | {:.3} ms |", load / 1e6);
+    each("One tick in which nothing happens", &mut || nothing.tick());
+    each("Setting the four edges of the view", &mut || p.view(&scene.view));
+    each("Asking where one list is", &mut || _ = p.list("instances.x"))
+}
+/// From a change in the code to the next right picture, in milliseconds.
+fn edits(count: usize, source: &str) {
+    let scene = Scene::new(count, 0.5, 16);
+    let (rows, _) = answer(&scene.sprites, &scene.view);
+    let mut card = vec![Instance::default(); count];
+    let mut hold = |p: &mut dyn Painter| {
+        assert!(p.draw(&scene.sprites, &scene.view));
+        let n = p.pack(&mut card);
+        assert!(same(&card[..n], &rows))
+    };
+    let edit = "From a change to the next picture";
+    for (what, fast) in [("Juke, for editing", false), ("Juke, for playing", true)] {
+        let mut p = InJuke::new(source, fast);
+        p.load(&scene.sprites);
+        hold(&mut p);
+        let one = |i: usize| {
+            let text = format!("{source}\n// {i}");
+            timed(|| {
+                p.reload(&text);
+                hold(&mut p)
+            })
+        };
+        found(edit, what, "Milliseconds", middle((0..9).map(one).collect()).0)
+    }
+    for (what, fast) in [("C++, level 0, begins anew", false), ("C++, level 2, begins anew", true)] {
+        let mut one = || {
+            timed(|| {
+                if let Some(cpp) = Cpp::new(fast) {
+                    let mut p = cpp.painter(Which::Fast);
+                    p.load(&scene.sprites);
+                    hold(&mut p)
+                }
+            })
+        };
+        found(edit, what, "Milliseconds", middle((0..3).map(|_| one()).collect()).0)
+    }
 }
 
-fn main() {
-    if let Some(done) = count::start_again() {
-        std::process::exit(done.code().unwrap_or(1))
-    }
-    let mut args = std::env::args().skip(1);
+fn run(args: Vec<String>) {
+    let mut args = args.into_iter().peekable();
+    let alone = args.next_if_eq("alone").is_some();
     let sprites: usize = args.next().map_or(100_000, |n| n.parse().expect("how many sprites"));
     let mut sources: Vec<(String, String)> =
         args.map(|file| (file.clone(), std::fs::read_to_string(&file).expect("a file"))).collect();
     if sources.is_empty() {
-        sources.push(("Juke".into(), SOURCE.into()))
+        sources = vec![("Juke".into(), SOURCE.into()), ("Juke, data-oriented".into(), FAST.into())]
     }
-    println!("Nothing is measured well while something else runs. {PICTURES} pictures for each line.");
-    speed("All of them are seen", Scene::new(sprites, 1.0, 16), &sources);
-    speed("Half of them are seen", Scene::new(sprites, 0.5, 16), &sources);
-    speed("Most of them are left out", Scene::new(sprites, 0.1, 16), &sources);
-    speed("Another image or layer from sprite to sprite, 1,024 of them", Scene::new(sprites, 1.0, 256), &sources);
-    steps(sprites, 1.0, &sources);
-    steps(sprites, 0.1, &sources);
-    memory(sprites, &sources);
-    interface(&sources[0].1)
+    for scene in SCENES {
+        speed(scene, sprites, alone, &sources)
+    }
+    if !alone {
+        steps(SCENES[0], sprites, &sources);
+        steps(SCENES[2], sprites, &sources);
+        memory(sprites, &sources);
+        interface(&sources[0].1);
+        edits(sprites, &sources[0].1)
+    }
+}
+
+/// Everything about one table: who, what, and one value from each run.
+type Found = Vec<(String, String, Vec<f64>)>;
+fn collect(text: &str, all: &mut Vec<(String, Found)>) {
+    for line in text.lines().filter_map(|l| l.strip_prefix("=\t")) {
+        let [table, who, what, value] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("{line}") };
+        let at = all.iter().position(|t| t.0 == table).unwrap_or_else(|| {
+            all.push((table.into(), vec![]));
+            all.len() - 1
+        });
+        let (rows, value) = (&mut all[at].1, value.parse().unwrap());
+        match rows.iter_mut().find(|r| r.0 == who && r.1 == what) {
+            Some(r) => r.2.push(value),
+            None => rows.push((who.into(), what.into(), vec![value])),
+        }
+    }
+}
+/// The one in the middle of all runs, the smallest and the largest.
+fn of_all(rows: &Found, who: &str, what: &str) -> [String; 3] {
+    let mut all = rows.iter().find(|r| r.0 == who && r.1 == what).map_or(vec![], |r| r.2.clone());
+    all.sort_by(f64::total_cmp);
+    [all.get(all.len() / 2), all.first(), all.last()].map(|v| match v {
+        Some(v) if *v >= 100.0 => format!("{v:.0}"),
+        Some(v) if *v >= 10.0 => format!("{v:.1}"),
+        Some(v) => format!("{v:.2}"),
+        None => String::new(),
+    })
+}
+fn table(title: &str, columns: &[&str], names: &[&str], cell: impl Fn(&str, usize) -> String) {
+    println!("\n**{title}**\n\n| |{}", columns.iter().map(|c| format!(" {c} |")).collect::<String>());
+    println!("| --- |{}", " --- |".repeat(columns.len()));
+    for who in names {
+        println!("| {who} |{}", (0..columns.len()).map(|c| format!(" {} |", cell(who, c))).collect::<String>())
+    }
+}
+/// Everything that is there, once each, in the order in which it came.
+fn once<'a>(all: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
+    let mut out: Vec<&str> = vec![];
+    for s in all {
+        if !out.contains(&s.as_str()) {
+            out.push(s)
+        }
+    }
+    out
+}
+fn show(all: &[(String, Found)]) {
+    let (scenes, rest): (Vec<_>, Vec<_>) = all.iter().partition(|t| SCENES.iter().any(|s| s.0 == t.0));
+    let (columns, names) = (SCENES.map(|s| s.0), once(scenes[0].1.iter().map(|r| &r.0)));
+    for (part, what) in
+        [("Prepare", "Preparing the picture"), ("Everything", "From the engine's sprites to the graphics card")]
+    {
+        let title = format!("{what}, in milliseconds: the median, and what 95% of the pictures stay under");
+        table(&title, &columns, &names, |who, c| {
+            let [m, slow] =
+                [part.to_string(), format!("{part}, 95%")].map(|p| of_all(&scenes[c].1, who, &p)[0].clone());
+            format!("{m}, {slow}")
+        });
+        let title = format!("{what}, as a multiple of the fastest native version: the median, and all runs");
+        table(&title, &columns, &names, |who, c| {
+            let [m, least, most] = of_all(&scenes[c].1, who, &format!("{part} against the fastest"));
+            format!("{m} ({least} to {most})")
+        })
+    }
+    table("Handing over + preparing + packing, in milliseconds", &columns, &names, |who, c| {
+        PARTS[..3].iter().map(|p| of_all(&scenes[c].1, who, p)[0].clone()).collect::<Vec<_>>().join(" + ")
+    });
+    for (title, rows) in rest {
+        let columns = once(rows.iter().map(|r| &r.1));
+        table(title, &columns, &once(rows.iter().map(|r| &r.0)), |who, c| of_all(rows, who, columns[c])[0].clone())
+    }
+}
+
+fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if std::env::var("ENGINE_LAB_RUN").is_ok() {
+        return run(args);
+    }
+    let counting = count::Counting::new();
+    let version = |c: String| {
+        let out = Command::new(&c).arg("--version").output().unwrap().stdout;
+        String::from_utf8_lossy(&out).lines().next().unwrap_or_default().to_string()
+    };
+    println!("Juke's C: {}", version(juke::toolchain::compiler().unwrap().into()));
+    println!("C++: {}", compiler().map_or("no compiler was found, so it is left out".into(), version));
+    println!("{RUNS} runs of {PICTURES} pictures. Nothing is measured well while something else runs.");
+    let mut all = vec![];
+    for _ in 0..RUNS {
+        let mut run = Command::new(std::env::current_exe().unwrap());
+        counting.add_to(&mut run);
+        let out = run.args(&args).env("ENGINE_LAB_RUN", "1").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        collect(&String::from_utf8_lossy(&out.stdout), &mut all)
+    }
+    show(&all)
 }

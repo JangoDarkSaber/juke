@@ -1,12 +1,13 @@
 //! What a 2D engine does once for every picture: leave out what nobody can see, put the rest in order by layer and
-//! image, and write down what the graphics card needs. The same work in Rust and in Juke, on the same sprites, and with
-//! exactly one right answer.
+//! image, and write down what the graphics card needs. The same work in C++, in Rust and in Juke, on the same sprites,
+//! and with exactly one right answer.
 pub mod count;
+pub mod in_cpp;
 pub mod in_juke;
-
 pub mod in_rust;
 
 /// One picture that is to be drawn somewhere. All of it is in meters, except for the last six.
+#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Sprite {
     pub x: f32,
@@ -22,6 +23,7 @@ pub struct Sprite {
     pub tint: f32,
 }
 /// What the camera can see.
+#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct View {
     pub left: f32,
@@ -43,6 +45,7 @@ pub struct Instance {
     pub tint: f32,
 }
 /// One order to the graphics card: so many instances with this image, from there on.
+#[repr(C)]
 #[derive(Clone, Copy, PartialEq, Debug, Default)]
 pub struct Draw {
     pub layer: u32,
@@ -56,6 +59,10 @@ pub const LAYERS: u32 = 4;
 pub const GROUPS: usize = (LAYERS * IMAGES) as usize;
 
 impl Sprite {
+    /// It can be turned, so it reaches half its width and half its height in every direction.
+    pub fn reach(&self) -> f32 {
+        self.half_width + self.half_height
+    }
     pub fn group(&self) -> usize {
         (self.layer * IMAGES + self.image) as usize
     }
@@ -65,10 +72,9 @@ impl Sprite {
     }
 }
 impl View {
-    /// A sprite can be turned, so it reaches half its width and half its height in every direction. One whose place is
-    /// not a number is not seen.
+    /// One whose place is not a number is not seen.
     pub fn sees(&self, s: &Sprite) -> bool {
-        let reach = s.half_width + s.half_height;
+        let reach = s.reach();
         s.x + reach > self.left && s.x - reach < self.right && s.y + reach > self.bottom && s.y - reach < self.top
     }
 }
@@ -79,14 +85,42 @@ impl Instance {
     }
 }
 
-/// Somebody who prepares pictures. Only `draw` is measured.
+/// Somebody who prepares pictures. The sprites belong to the engine, and the oldest comes first.
 pub trait Painter {
-    /// These are the sprites now, the oldest first.
-    fn load(&mut self, sprites: &[Sprite]);
-    fn draw(&mut self, view: &View);
-    /// The instances as the graphics card reads them, one after the other. This is measured by itself.
-    fn rows(&mut self) -> &[Instance];
+    /// Hands them over. Whoever reads them where they are has nothing to do.
+    fn load(&mut self, _sprites: &[Sprite]) {}
+    /// Prepares a picture. Gives back whether that worked.
+    fn draw(&mut self, sprites: &[Sprite], view: &View) -> bool;
+    /// Copies the instances to where the graphics card reads them, one after the other, and says how many there are.
+    fn pack(&self, to: &mut [Instance]) -> usize;
     fn draws(&self) -> Vec<Draw>;
+}
+
+/// Everybody who takes part, with a name. The painters in Juke come last: each has a name and its code, and `fast` is how
+/// a game is compiled for playing.
+pub fn everyone(juke: &[(String, String)], fast: bool) -> Vec<(String, Box<dyn Painter>)> {
+    use {in_cpp::Which, in_rust::*};
+    let mut all: Vec<(String, Box<dyn Painter>)> = vec![];
+    if let Some(cpp) = in_cpp::Cpp::new(true) {
+        for (name, which) in [
+            ("C++, everyday", Which::Plain),
+            ("C++, everyday, sorting keys", Which::Keys),
+            ("C++, tuned", Which::Tuned),
+            ("C++, tuned, in blocks", Which::Blocks),
+            ("C++, data-oriented", Which::Fast),
+        ] {
+            all.push((name.into(), Box::new(cpp.painter(which))))
+        }
+    }
+    all.push(("Rust, everyday".into(), Box::new(InRust::<Plain>::default())));
+    all.push(("Rust, tuned".into(), Box::new(InRust::<Tuned>::default())));
+    all.push(("Rust, tuned, in blocks".into(), Box::new(InRust::<Blocks>::default())));
+    all.push(("Rust, data-oriented".into(), Box::new(InRust::<Fast>::default())));
+    all.push(("Rust, Juke's layout".into(), Box::new(Columns::default())));
+    for (name, code) in juke {
+        all.push((name.clone(), Box::new(in_juke::InJuke::new(code, fast))))
+    }
+    all
 }
 
 /// Whether this is the right answer. It goes by what is asked for, and not by how anybody gets there: everyone who is

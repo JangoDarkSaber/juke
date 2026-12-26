@@ -10,6 +10,9 @@ use juke::{
 use std::ffi::c_void;
 use std::time::Instant;
 
+#[path = "in_rust.rs"]
+mod in_rust;
+
 const TIMES: usize = 7;
 const HZ: u32 = 60;
 
@@ -40,27 +43,34 @@ pub type Invite<'a> = &'a dyn Fn(Start) -> Option<Guest>;
 struct Lane<'a> {
     name: &'static str,
     tick: Box<dyn FnMut(usize) + 'a>,
-    ns: Vec<f64>,
+    /// Nanoseconds: the mean of each round, and every single tick.
+    rounds: Vec<f64>,
+    ticks: Vec<f64>,
 }
 fn lane<'a>(name: &'static str, tick: impl FnMut(usize) + 'a) -> Lane<'a> {
-    Lane { name, tick: Box::new(tick), ns: vec![] }
+    Lane { name, tick: Box::new(tick), rounds: vec![], ticks: vec![] }
 }
 /// Everyone in turn, several times over, so that a busy moment of this computer does not hit only one of them.
-fn race(what: &str, objects: usize, ticks: usize, guest: &mut Option<Guest>, own: Vec<Lane>) {
+fn race(title: &str, (count, what): (usize, &str), ticks: usize, guest: &mut Option<Guest>, own: Vec<Lane>) {
     let mut all: Vec<Lane> = guest.iter_mut().map(|g| lane(g.name, &mut g.tick)).chain(own).collect();
     for round in 0..TIMES {
         for l in &mut all {
-            let from = Instant::now();
             for t in 0..ticks {
-                (l.tick)(round * ticks + t)
+                let from = Instant::now();
+                (l.tick)(round * ticks + t);
+                l.ticks.push(from.elapsed().as_nanos() as f64 / count as f64)
             }
-            l.ns.push(from.elapsed().as_nanos() as f64 / (ticks * objects) as f64)
+            l.rounds.push(l.ticks[round * ticks..].iter().sum::<f64>() / ticks as f64)
         }
     }
-    println!("\n{what}: {objects} objects, {TIMES} times {ticks} ticks, nanoseconds for one object in one tick");
+    println!("\n{title}: {count} {what}, {TIMES} times {ticks} ticks, nanoseconds for each in one tick");
+    println!("  {:<42} {:>7}   {:<16} 95% of the ticks", "", "median", "all rounds");
     for l in &mut all {
-        l.ns.sort_by(f64::total_cmp);
-        println!("  {:<38} {:>9.2}   ({:.2} to {:.2})", l.name, l.ns[TIMES / 2], l.ns[0], l.ns[TIMES - 1])
+        l.rounds.sort_by(f64::total_cmp);
+        l.ticks.sort_by(f64::total_cmp);
+        let range = format!("{:.2} to {:.2}", l.rounds[0], l.rounds[TIMES - 1]);
+        let slow = l.ticks[l.ticks.len() * 95 / 100];
+        println!("  {:<42} {:>7.2}   {range:<16} under {slow:.2}", l.name, l.rounds[TIMES / 2])
     }
 }
 fn by_hand(name: &str, src: &str) -> (Folder, Library) {
@@ -143,7 +153,11 @@ fn sparks(n: usize, ticks: usize, invite: Invite) {
     let get = c_fn!(c, "get", extern "C" fn(*mut c_void, i32, i32, i32) -> f32);
     let (structs, columns) =
         (c_fn!(c, "structs", extern "C" fn(*mut c_void)), c_fn!(c, "columns", extern "C" fn(*mut c_void)));
-    let hand = make(n as i32, (1.0 / HZ as f64) as f32);
+    let dt = (1.0 / HZ as f64) as f32;
+    let hand = make(n as i32, dt);
+    let one = |v: &[f32; 6]| in_rust::sparks::Spark { place: [v[0], v[1], v[2]], velocity: [v[3], v[4], v[5]] };
+    let mut in_structs: Vec<_> = start.iter().map(one).collect();
+    let mut in_columns: [Vec<f32>; 6] = std::array::from_fn(|i| start.iter().map(|v| v[i]).collect());
     let mut guest = invite(Start::Sparks(&start));
     let mut all = vec![];
     for (i, v) in start.iter().enumerate() {
@@ -156,20 +170,23 @@ fn sparks(n: usize, ticks: usize, invite: Invite) {
     }
     race(
         "Sparks, only arithmetic",
-        n,
+        (n, "objects"),
         ticks,
         &mut guest,
         vec![
             lane("Juke", |_| assert!(juke.tick(&[]))),
             lane("C by hand, structs", |_| structs(hand)),
             lane("C by hand, columns", |_| columns(hand)),
+            lane("Rust, structs", |_| in_rust::sparks::structs(&mut in_structs, dt)),
+            lane("Rust, columns", |_| in_rust::sparks::columns(&mut in_columns, dt)),
         ],
     );
     for (i, s) in all.iter().enumerate() {
         for (j, f) in FIELDS.iter().enumerate() {
             let want = num(juke.get(*s, f));
-            let hand = [0, 1].map(|c| get(hand, c, i as i32, j as i32).to_bits());
-            assert_eq!(hand, [want.to_bits(); 2], "{f} of {i}");
+            let [a, b] = [0, 1].map(|c| get(hand, c, i as i32, j as i32));
+            let c = if j < 3 { in_structs[i].place[j] } else { in_structs[i].velocity[j - 3] };
+            assert_eq!([a, b, c, in_columns[j][i]].map(f32::to_bits), [want.to_bits(); 4], "{f} of {i}");
             agrees(&guest, i, j, want)
         }
     }
@@ -190,7 +207,14 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
     let set = c_fn!(c, "set", extern "C" fn(*mut c_void, i32, i32, f32));
     let get = c_fn!(c, "get", extern "C" fn(*mut c_void, i32, i32) -> f32);
     let tick = c_fn!(c, "tick", extern "C" fn(*mut c_void));
-    let hand = make(n as i32, (1.0 / HZ as f64) as f32);
+    let safe_make = c_fn!(c, "safe_make", extern "C" fn(i32, f32) -> *mut c_void);
+    let safe_set = c_fn!(c, "safe_set", extern "C" fn(*mut c_void, i32, i32, f32));
+    let safe_get = c_fn!(c, "safe_get", extern "C" fn(*mut c_void, i32, i32) -> f32);
+    let safe_tick = c_fn!(c, "safe_tick", extern "C" fn(*mut c_void));
+    let safe_undo = c_fn!(c, "safe_undo", extern "C" fn(*mut c_void));
+    let dt = (1.0 / HZ as f64) as f32;
+    let (hand, safe) = (make(n as i32, dt), safe_make(n as i32, dt));
+    let mut rust = in_rust::guards::Game::new(&start, dt);
     let mut guest = invite(Start::Guards(&start));
     let mut all =
         |kind: &str| -> Vec<_> { (0..n).map(|_| juke.each_mut().map(|w| w.spawn(kind, "x", 0).unwrap())).collect() };
@@ -199,12 +223,13 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
         for (w, g) in juke.iter_mut().zip(g) {
             assert!(w.set(*g, "target", Value::Link(mages[*target][0])) && w.set(*g, "delay", Value::Num(*delay)));
         }
-        set(hand, i as i32, *target as i32, *delay)
+        set(hand, i as i32, *target as i32, *delay);
+        safe_set(safe, i as i32, *target as i32, *delay)
     }
     let [undo, plain, edit] = &mut juke;
     race(
         "Guards and mages, everyday gameplay",
-        2 * n,
+        (2 * n, "objects"),
         ticks,
         &mut guest,
         vec![
@@ -212,6 +237,8 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
             lane("Juke, if errors undid nothing", |_| assert!(plain.tick(&[]))),
             lane("Juke, compiled for editing", |_| assert!(edit.tick(&[]))),
             lane("C by hand", |_| tick(hand)),
+            lane("C by hand, with links and undoing", |_| safe_tick(safe)),
+            lane("Rust, with links and undoing", |_| rust.tick()),
         ],
     );
     let mut hits = 0.0;
@@ -222,6 +249,9 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
                 .enumerate()
         {
             let want = get(hand, i as i32, what as i32);
+            let (m, g) = (&rust.mages[i], &rust.guards[i]);
+            let same = [safe_get(safe, i as i32, what as i32), [m.amount, m.walked, g.hits, g.age][what]];
+            assert_eq!(same.map(f32::to_bits), [want.to_bits(); 2], "{f} of {i}");
             for (w, h) in juke.iter().zip(who) {
                 assert_eq!(num(w.get(*h, f)).to_bits(), want.to_bits(), "{f} of {i}")
             }
@@ -231,6 +261,14 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
             }
         }
     }
+    // the last step can still be undone, and that comes to the same in C and in Rust
+    let last = rust.guards[n - 1].age;
+    rust.undo();
+    safe_undo(safe);
+    let same = |(i, g): (usize, &in_rust::guards::Guard)| {
+        [g.age, g.hits, rust.mages[i].amount] == [3, 2, 0].map(|what| safe_get(safe, i as i32, what))
+    };
+    assert!(rust.guards.iter().enumerate().all(same) && rust.guards[n - 1].age <= last);
     println!("  every value is the same in all of these, after {hits} hits");
     let values: Vec<f32> = start.iter().flat_map(|(target, delay)| [*target as f32, *delay]).collect();
     luau("guards", include_str!("guards.luau"), &values, ticks, |i| {
@@ -269,7 +307,7 @@ fn players(n: usize, ticks: usize, invite: Invite) {
     let mut last = std::ptr::null();
     race(
         "Players of the jump lab, with input and movement",
-        n,
+        (n, "objects"),
         ticks,
         &mut guest,
         vec![
@@ -287,6 +325,116 @@ fn players(n: usize, ticks: usize, invite: Invite) {
         }
     }
     println!("  every move is the same in all of them");
+}
+
+/// Everybody looks at everybody. Nobody comes or goes, and nobody but Juke checks whether the others are still there.
+fn crowd(n: usize, ticks: usize) {
+    use in_rust::crowd::{Columns, Foe, Tower, structs as in_structs};
+    let mut some = some_numbers();
+    let wide = (n as f32).sqrt(); // so that about two others are close to everyone, however many there are
+    let mut place = || [some(0.0, wide), 0.0, some(0.0, wide)];
+    let foes: Vec<Foe> = (0..n).map(|_| Foe { place: place(), goal: place() }).collect();
+    let towers: Vec<Tower> = (0..n / 5).map(|_| Tower { place: place(), target: None, closest: 0.0 }).collect();
+    let dt = (1.0 / HZ as f64) as f32;
+    let mut juke = [Speed::Play, Speed::Edit].map(|speed| world(include_str!("crowd.jk"), true, speed));
+    let (_folder, c) = by_hand("crowd", include_str!("crowd.c"));
+    let make = c_fn!(c, "make", extern "C" fn(i32, i32, f32) -> *mut c_void);
+    let set_foe = c_fn!(c, "set_foe", extern "C" fn(*mut c_void, i32, *const f32));
+    let set_tower = c_fn!(c, "set_tower", extern "C" fn(*mut c_void, i32, *const f32));
+    let foe = c_fn!(c, "foe", extern "C" fn(*mut c_void, i32, i32) -> f32);
+    let tower = c_fn!(c, "tower", extern "C" fn(*mut c_void, i32, i32) -> f32);
+    let (structs, columns) =
+        (c_fn!(c, "structs", extern "C" fn(*mut c_void)), c_fn!(c, "columns", extern "C" fn(*mut c_void)));
+    let hand = [0, 1].map(|_| make(n as i32, towers.len() as i32, dt));
+    let (mut in_juke, mut towers_in_juke) = (vec![], vec![]);
+    for (i, f) in foes.iter().enumerate() {
+        let values = [f.place, f.goal].concat();
+        hand.iter().for_each(|h| set_foe(*h, i as i32, values.as_ptr()));
+        in_juke.push(juke.each_mut().map(|w| {
+            let link = w.spawn("Foe", "f", 0).unwrap();
+            for (name, v) in ["place.x", "place.y", "place.z", "goal.x", "goal.y", "goal.z"].iter().zip(&values) {
+                assert!(w.set(link, name, Value::Num(*v)))
+            }
+            link
+        }))
+    }
+    for (i, t) in towers.iter().enumerate() {
+        hand.iter().for_each(|h| set_tower(*h, i as i32, t.place.as_ptr()));
+        towers_in_juke.push(juke.each_mut().map(|w| {
+            let link = w.spawn("Tower", "t", 0).unwrap();
+            assert!(["place.x", "place.y", "place.z"].iter().zip(t.place).all(|(name, v)| w.set(
+                link,
+                name,
+                Value::Num(v)
+            )));
+            link
+        }))
+    }
+    let (mut a, mut towers_a) = (foes.clone(), towers.clone());
+    let (mut b, mut towers_b) = (Columns::new(&foes), towers.clone());
+    let [play, edit] = &mut juke;
+    race(
+        &format!("A crowd of {n} enemies and {} towers, everybody looks at every enemy", towers.len()),
+        (n * n + towers.len() * n, "looks"),
+        ticks,
+        &mut None,
+        vec![
+            lane("Juke", |_| assert!(play.tick(&[]))),
+            lane("Juke, compiled for editing", |_| assert!(edit.tick(&[]))),
+            lane("C by hand, structs", |_| structs(hand[0])),
+            lane("C by hand, columns, 64 at a time", |_| columns(hand[1])),
+            lane("Rust, structs", |_| in_structs(&mut a, &mut towers_a, dt)),
+            lane("Rust, columns, 64 at a time", |_| b.tick(&mut towers_b, dt)),
+        ],
+    );
+    for (i, links) in in_juke.iter().enumerate() {
+        for (axis, f) in ["place.x", "place.y", "place.z"].iter().enumerate() {
+            let want = foe(hand[0], i as i32, axis as i32).to_bits();
+            let native = [foe(hand[1], i as i32, axis as i32), a[i].place[axis], b.place(i)[axis]].map(f32::to_bits);
+            assert_eq!(native, [want; 3], "{f} of {i}");
+            for (w, l) in juke.iter().zip(links) {
+                assert_eq!(num(w.get(*l, f)).to_bits(), want, "{f} of {i}")
+            }
+        }
+    }
+    for (i, links) in towers_in_juke.iter().enumerate() {
+        let (closest, target) = (tower(hand[0], i as i32, 0), tower(hand[0], i as i32, 1) as usize);
+        assert_eq!([tower(hand[1], i as i32, 0), tower(hand[1], i as i32, 1)], [closest, target as f32]);
+        assert_eq!([&towers_a[i], &towers_b[i]].map(|t| (t.closest, t.target)), [(closest, Some(target)); 2]);
+        for (j, (w, l)) in juke.iter().zip(links).enumerate() {
+            assert_eq!(num(w.get(*l, "closest")).to_bits(), closest.to_bits());
+            assert_eq!(w.get(*l, "target"), Some(Value::Link(in_juke[target][j])))
+        }
+    }
+    println!("  every value is the same in all of these")
+}
+
+/// The small complete game in examples/gems, which somebody plays badly: runs in circles and uses everything there is.
+fn whole_game() {
+    println!("\nA whole game: examples/gems, microseconds for one tick with everything in it");
+    for speed in [Speed::Play, Speed::Edit] {
+        let mut w = world(include_str!("../../examples/gems/gems.jk"), true, speed);
+        let game = w.spawn("Game", "Game", 0).unwrap();
+        let (mut us, mut most, mut games) = (vec![], 0, 0);
+        for t in 0..20_000 {
+            let playing = w.get(game, "playing") == Some(Value::Bool(true));
+            let (y, x) = (t as f32 / 40.0).sin_cos();
+            let press = |every: usize| t % every == 0;
+            games += (!playing && press(60)) as u32;
+            let input = Input::new(game, x, y, true, if playing { press(90) } else { press(60) }, press(50));
+            let from = Instant::now();
+            assert!(w.tick(&[input]));
+            us.push(from.elapsed().as_nanos() as f64 / 1e3);
+            most = most.max(["Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"].iter().map(|k| w.all(k).len()).sum());
+        }
+        us.sort_by(f64::total_cmp);
+        println!(
+            "  Juke, {speed:?}: median {:.2}, 95% under {:.2}, all under {:.0}. {games} games, up to {most} objects",
+            us[us.len() / 2],
+            us[us.len() * 95 / 100],
+            us[us.len() - 1].ceil()
+        )
+    }
 }
 
 /// From a changed text to the new code running.
@@ -333,5 +481,8 @@ pub fn everything(invite: Invite) {
     guards(1_000, 300, invite);
     guards(10_000, 60, invite);
     players(1_000, 300, invite);
+    crowd(100, 300);
+    crowd(1_000, 20);
+    whole_game();
     edits();
 }

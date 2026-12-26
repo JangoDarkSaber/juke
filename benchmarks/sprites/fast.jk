@@ -1,0 +1,81 @@
+// The same work as in painter.jk, laid out for the job: what is looked at together lies together. Whoever hands the
+// sprites over works out how far each one reaches and which group it is in, so that nobody has to do it for every picture.
+
+/// Everything that decides whether somebody is seen, and where it belongs.
+part Spot {
+    x = 0m
+    y = 0m
+    reach = 0m
+    group = 0       // the layer * 256 + the image
+}
+/// What the graphics card reads for each sprite.
+part Instance {
+    x = 0m
+    y = 0m
+    half_width = 0m
+    half_height = 0m
+    turn = 0
+    cell_x = 0
+    cell_y = 0
+    tint = 0
+}
+/// One order to the graphics card: so many instances with this image, from there on.
+part Draw {
+    layer = 0
+    image = 0
+    first = 0
+    count = 0
+}
+/// What the camera can see.
+part View {
+    left = 0m
+    right = 0m
+    bottom = 0m
+    top = 0m
+
+    function sees(x: distance, y: distance, reach: distance) {
+        return x + reach > left and x - reach < right and y + reach > bottom and y - reach < top
+    }
+}
+
+object Painter {
+    view: View
+    spots: list of Spot             // the oldest first
+    sprites: list of Instance       // the same ones, in the same places
+    instances: list of Instance
+    draws: list of Draw
+    seen: list of number            // which of the sprites
+    starts: list of number          // where in the instances each group begins
+
+    on update {
+        seen.clear()
+        starts.clear()
+        starts.resize(4 * 256 + 1)
+        for each i in 0 to spots.count - 1 {
+            let spot = spots[i]
+            if view.sees(spot.x, spot.y, spot.reach) {
+                seen.add(i)
+                starts[spot.group + 1] += 1
+            }
+        }
+        // from how many there are of each group to where each group begins
+        draws.clear()
+        for each layer in 0 to 3 {
+            for each image in 0 to 255 {
+                let group = layer * 256 + image
+                let many = starts[group + 1]
+                if many > 0 {
+                    draws.add(Draw(layer: layer, image: image, first: starts[group], count: many))
+                }
+                starts[group + 1] += starts[group]
+            }
+        }
+        instances.clear()
+        instances.resize(seen.count)
+        for each i in seen {
+            let group = spots[i].group
+            instances[starts[group]] = sprites[i]
+            starts[group] += 1
+        }
+    }
+}

@@ -2259,6 +2259,7 @@ dependencies = [
 name = "engine_lab"
 version = "0.1.0"
 dependencies = [
+ "juke",
  "juke_c",
 ]
 

@@ -1,9 +1,11 @@
 //! The painter in Juke, reached through the C interface alone, like an engine would.
-use crate::{Draw, Instance, Painter, Sprite, View, in_rust::interleave};
+use crate::{Draw, Instance, Painter, Sprite, View, in_rust::*};
 use juke_c as _; // links the library
 use std::ffi::{c_char, c_void};
 
 pub const SOURCE: &str = include_str!("../painter.jk");
+/// The same with a layout for the job, as far as that can be said in Juke.
+pub const FAST: &str = include_str!("../fast.jk");
 
 #[repr(C)]
 #[derive(Clone, Copy, Default)]
@@ -62,6 +64,16 @@ unsafe extern "C" {
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(b.split(|b| *b == 0).next().unwrap_or_default()).into_owned()
 }
+const IN: [&str; 8] = [
+    "sprites.x",
+    "sprites.y",
+    "sprites.half_width",
+    "sprites.half_height",
+    "sprites.turn",
+    "sprites.cell_x",
+    "sprites.cell_y",
+    "sprites.tint",
+];
 const OUT: [&str; 8] = [
     "instances.x",
     "instances.y",
@@ -76,7 +88,10 @@ const OUT: [&str; 8] = [
 pub struct InJuke {
     world: *mut c_void,
     painter: Handle,
-    rows: Vec<Instance>,
+    /// Whether this one has a layout for the job, as in fast.jk.
+    has_spots: bool,
+    split: Split,
+    more: [Vec<f32>; 2],
 }
 impl InJuke {
     /// `fast` is how a game is compiled for playing.
@@ -93,7 +108,8 @@ impl InJuke {
             juke_spawn(world, kind.as_ptr().cast(), kind.len(), kind.as_ptr().cast(), kind.len(), 0, &mut painter)
         };
         assert_eq!(ok, 0);
-        InJuke { world, painter, rows: vec![] }
+        let has_spots = source.contains("part Spot");
+        InJuke { world, painter, has_spots, split: Default::default(), more: Default::default() }
     }
     fn set(&mut self, field: &str, v: f32) {
         // SAFETY: the world exists, and so does the text.
@@ -147,29 +163,41 @@ impl Drop for InJuke {
 }
 impl Painter for InJuke {
     fn load(&mut self, all: &[Sprite]) {
-        let mut put = |name: &str, what: fn(&Sprite) -> f32| {
-            self.set_list(&format!("sprites.{name}"), &all.iter().map(what).collect::<Vec<_>>())
-        };
-        put("x", |s| s.x);
-        put("y", |s| s.y);
-        put("half_width", |s| s.half_width);
-        put("half_height", |s| s.half_height);
-        put("turn", |s| s.turn);
-        put("layer", |s| s.layer as f32);
-        put("image", |s| s.image as f32);
-        put("cell_x", |s| s.cell_x);
-        put("cell_y", |s| s.cell_y);
-        put("tint", |s| s.tint)
+        // first an array for each field, and then all of them through the interface
+        let (mut fields, mut more) = (std::mem::take(&mut self.split), std::mem::take(&mut self.more));
+        split(all, &mut fields);
+        fn put([a, b]: &mut [Vec<f32>; 2], all: &[Sprite], one: impl Fn(&Sprite) -> f32, two: impl Fn(&Sprite) -> f32) {
+            a.clear();
+            a.extend(all.iter().map(one));
+            b.clear();
+            b.extend(all.iter().map(two))
+        }
+        match self.has_spots {
+            true => put(&mut more, all, |s| s.reach(), |s| s.group() as f32),
+            false => put(&mut more, all, |s| s.layer as f32, |s| s.image as f32),
+        }
+        for (name, all) in IN.iter().zip(&fields) {
+            self.set_list(name, all)
+        }
+        if self.has_spots {
+            self.set_list("spots.x", &fields[0]);
+            self.set_list("spots.y", &fields[1]);
+            self.set_list("spots.reach", &more[0]);
+            self.set_list("spots.group", &more[1])
+        } else {
+            self.set_list("sprites.layer", &more[0]);
+            self.set_list("sprites.image", &more[1])
+        }
+        (self.split, self.more) = (fields, more)
     }
-    fn draw(&mut self, view: &View) {
+    /// An error that comes again and again is told only once in a while, so this only sees the first one.
+    fn draw(&mut self, _: &[Sprite], view: &View) -> bool {
         self.view(view);
-        self.tick()
+        self.tick();
+        self.error().is_none()
     }
-    fn rows(&mut self) -> &[Instance] {
-        let mut rows = std::mem::take(&mut self.rows);
-        interleave(OUT.map(|name| self.list(name)), &mut rows);
-        self.rows = rows;
-        &self.rows
+    fn pack(&self, to: &mut [Instance]) -> usize {
+        interleave(OUT.map(|name| self.list(name)), to)
     }
     fn draws(&self) -> Vec<Draw> {
         let [layer, image, first, count] =

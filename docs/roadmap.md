@@ -6,7 +6,7 @@
 
 ## Next
 
-1. **Expanded benchmarks.** C++ next to Rust, each in an everyday version and in one that is laid out for the job. Measured by itself and end to end, with memory, and next to versions that give the same guarantee about errors. The first threshold is 1.5 times the time of the fastest native version. The longer aim is to be as fast.
+1. **The first optimization.** [The baseline](../benchmarks/README.md) is measured: Juke takes 1.4 to 7.4 times as long as the fastest native version. The first threshold is 1.5 times, and the longer aim is to be as fast. [What could make it faster](../benchmarks/leads.md) has experiments, and suggests to begin with loops: they could read objects by row, and test many at once.
 2. **Compiler optimization.** In the order that the benchmarks suggest: choosing the layout of data, less copying, using memory again, several values at once, functions written into their callers, leaving out checks that cannot fail, cheaper undoing, and compiling only what has changed, in the background. `juke_list` promises an array of its own for every field, so it has to be settled first how the two go together.
 3. **Modules and libraries**, as below.
 4. **Finer control over memory and hardware**, step by step, where measurements show the need.

@@ -1,6 +1,7 @@
-//! How often somebody asks for memory, and how much. count.c does the counting, for Rust and Juke alike, once this
-//! program has started itself again with it. Only on Linux.
-use std::path::Path;
+//! How often somebody asks for memory, and how much. count.c does the counting, for C++, Rust and Juke alike, in a program
+//! that was started with it. Only on Linux.
+use juke::toolchain::Folder;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
 #[derive(Clone, Copy, Default, Debug)]
@@ -61,21 +62,24 @@ mod c {
 }
 pub use c::{again, begin, end, go_on, so_far};
 
-/// Starts this program again with the counting in front of the C library, and waits for it. Gives back nothing if it
-/// is there already, or if it cannot be done here.
-pub fn start_again() -> Option<std::process::ExitStatus> {
-    if !cfg!(target_os = "linux") || std::env::var("LD_PRELOAD").is_ok() {
-        return None;
+/// The counting, compiled, for programs that are started with it in front of the C library. Does nothing where that
+/// cannot be done.
+pub struct Counting(Option<(Folder, PathBuf)>);
+impl Counting {
+    pub fn new() -> Counting {
+        let make = || {
+            let folder = Folder::new().ok()?;
+            let to = folder.0.join("count.so");
+            let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("count.c");
+            let mut cc = Command::new(juke::toolchain::compiler().ok()?);
+            let made = cc.args(["-O2", "-shared", "-fPIC", "-o"]).arg(&to).arg(source).arg("-ldl").status();
+            made.is_ok_and(|s| s.success()).then_some((folder, to))
+        };
+        Counting(if cfg!(target_os = "linux") { make() } else { None })
     }
-    let to = std::env::temp_dir().join(format!("juke-count-{}.so", std::process::id()));
-    let source = Path::new(env!("CARGO_MANIFEST_DIR")).join("count.c");
-    let cc = std::env::var("JUKE_CC").unwrap_or("cc".into());
-    let made = Command::new(cc).args(["-O2", "-shared", "-fPIC", "-o"]).arg(&to).arg(source).arg("-ldl").status();
-    if !made.is_ok_and(|s| s.success()) {
-        return None;
+    pub fn add_to(&self, run: &mut Command) {
+        if let Some((_, to)) = &self.0 {
+            run.env("LD_PRELOAD", to);
+        }
     }
-    let me = std::env::current_exe().ok()?;
-    let out = Command::new(me).args(std::env::args().skip(1)).env("LD_PRELOAD", &to).status().ok();
-    let _ = std::fs::remove_file(to);
-    out
 }
