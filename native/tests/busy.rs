@@ -116,7 +116,12 @@ impl Author<'_> {
             2 => "(0 - 1)".into(),
             3..5 => "n0".into(),
             5..8 => "1".into(),
-            20..120 => format!("({list}.count - 1)"),
+            // a number that a loop counts, or that was worked out before
+            8..30 if !self.numbers.is_empty() => {
+                let i = self.r.below(self.numbers.len());
+                format!("{}{}", self.numbers[i], self.r.pick(&["", " - 1", " * 1", " + 0"]))
+            }
+            30..120 => format!("({list}.count - 1)"),
             120..140 if self.functions > 0 => format!("min(max(f{}(1), 0), 0)", self.r.below(self.functions)),
             _ => "0".into(),
         }
@@ -240,7 +245,11 @@ impl Author<'_> {
         }
         self.left -= 1;
         let friend = self.friend();
-        match self.r.below(60) {
+        match self.r.below(62) {
+            60.. if !self.numbers.is_empty() => {
+                let (i, x, n) = (self.r.below(self.numbers.len()), self.truth(1), self.r.below(3));
+                self.line(format!("if {x} {{ {} = {n} }}", self.numbers[i]))
+            }
             48..50 => {
                 let new = self.new_thing();
                 self.line(format!("if things.count < 9 {{ things.add({new}) }}"))

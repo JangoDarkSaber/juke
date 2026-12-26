@@ -56,6 +56,7 @@ unsafe extern "C" {
         count: *mut usize,
     ) -> i32;
     fn juke_set_list(w: *mut c_void, h: Handle, field: *const c_char, n: usize, from: *const f32, count: usize) -> i32;
+    fn juke_reload(w: *mut c_void, s: *const c_char, n: usize, why: *mut Why) -> i32;
     fn juke_next_message(w: *mut c_void, out: *mut Message) -> u32;
 }
 fn text(b: &[u8]) -> String {
@@ -124,6 +125,13 @@ impl InJuke {
         {
             self.set(name, v)
         }
+    }
+    /// New code for the painter, between two pictures.
+    pub fn reload(&mut self, source: &str) {
+        let mut why = Why { line: 0, column: 0, message: [0; 256], rest: [0; 192] };
+        // SAFETY: as above.
+        let ok = unsafe { juke_reload(self.world, source.as_ptr().cast(), source.len(), &mut why) };
+        assert!(ok == 0, "line {}: {}", why.line, text(&why.message))
     }
     pub fn error(&mut self) -> Option<String> {
         let mut m = Message { is_fault: 0, was_undone: 0, tick: 0, text: [0; 256] };

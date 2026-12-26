@@ -436,3 +436,99 @@ fn mistakes_with_lists_of_parts_are_found_before_the_game_runs() {
         assert_eq!(message("", fields, "", "wait 1s"), want, "{fields}")
     }
 }
+
+/// The compiler asks many things only once for a whole loop: where a list is, where a field is, which numbers are whole.
+/// All of these loops change exactly that on their way.
+#[test]
+fn a_loop_can_change_what_it_works_with() {
+    let src = "
+part P { a = 1
+ function twice() { return a * 2 }
+ function pass(b: Boss) { b.ps.add(P(a: a + 1))
+ return a } }
+object Boss {
+    is_first = false
+    ns: list of number
+    ps: list of P
+    out = 0
+    n = 0
+    m = 0
+    test = 0
+    function change() { ns[1] = 10 }
+    function pick(i: number, other: number) {
+        if i == 1 { i = 2 }
+        for each j in 0 to 0 { other = 1 }
+        return ns[i] + ns[other]
+    }
+    function more() {
+        make Boss
+        m += 1
+    }
+    function gather() {
+        ps.add(P(a: ps.count))
+        return ps[ps.count - 1].twice()
+    }
+    on update {
+        if not is_first { return }
+        out = 0
+        ns.clear()
+        for each i in 1 to 3 { ns.add(i) }
+        ps.clear()
+        ps.add(P(a: 7))
+        BODY
+    }
+}";
+    for (at, (body, want)) in [
+        // a loop over a list of numbers goes through what was in it when it began
+        ("for each x in ns { ns[1] = 10\n out += x }", 6.0),
+        ("for each x in ns { change()\n out += x }", 6.0),
+        ("for each x in ns { ns.remove(x)\n out += x }", 6.0),
+        ("for each x in ns { ns.add(x)\n ns.add(x)\n ns.add(x)\n out = out * 10 + x }", 123.0),
+        ("for each x in ns { ns.clear()\n ns.resize(50)\n out += x }", 6.0),
+        ("for each x in ns { for each b in all(Boss) { b.ns[2] = 0 }\n out += x }", 6.0),
+        // and others see every change at once
+        ("for each i in 0 to 2 { ns[2] = 5\n out = out * 10 + ns[i] }", 125.0),
+        ("for each i in 0 to 60 { ps.add(P(a: i))\n out += ps[ps.count - 1].a }", 1830.0),
+        ("for each i in 0 to 60 { out += gather() }", 3782.0),
+        ("for each i in 0 to 3 { ps.resize(i + 1)\n ps[i].a = i\n out += ps[0].a + ps[i].twice() }", 12.0),
+        ("for each p in ps { p.a = 3\n ps[0].a += 1\n out = p.a }", 4.0),
+        (
+            "for each i in 1 to 40 { for each p in ps { p.a += 1 }\n if i < 30 { ps.add(P(a: 0)) } }\n for each p in ps { out += p.a }",
+            7.0 + 40.0 + 725.0,
+        ),
+        ("for each b in all(Boss) { out += b.ps[0].pass(self) }\n out += ps.count", 9.0),
+        // objects that are made move the fields of all others in memory
+        ("n = 0\n for each i in 1 to 100 { make Boss\n n += 1 }\n out = n", 100.0),
+        ("m = 0\n for each i in 1 to 100 { more() }\n out = m", 100.0),
+        (
+            "n = 0\n while n < 100 { let b = make Boss(n: n)\n n += 1\n if b.n != n - 1 { out = -1000 } }\n out += n",
+            100.0,
+        ),
+        // whole numbers, and some that only look like it
+        ("for each i in 0 to 2 { if i == 1 { i = 2 }\n out = out * 10 + ns[i] }", 133.0),
+        ("for each x in ns { if x == 1 { x = 2 }\n out = out * 10 + ns[x - 1] }", 223.0),
+        ("for each i in 0 to 2 { out = out * 10 + pick(i, 2) }", 355.0),
+        ("for each i in 0 to 2 { let g = 1\n if i == 2 { g = 0 }\n out = out * 10 + ns[g] }", 221.0),
+        ("for each i in 0 to 2 { let g = i\n g += 1\n g -= 1\n out = out * 10 + ns[g] }", 123.0),
+        ("for each i in 1 to 1 { out = ns[i * 4097 * 4097 - 16785408] }", 1.0),
+        ("for each i in -2 to 0 { out = out * 10 + ns[i + 2] }", 123.0),
+        ("for each i in 0.5 to 2 { out = out * 10 + ns[i + 0.5] }", 23.0),
+        ("for each i in 0 to 2 { for each j in 0 to i { out += ns[i - j] * ns[j] } }", 1.0 + 4.0 + 10.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let speed = if at % 2 == 0 { Speed::Edit } else { Speed::Play };
+        let mut w = World::new(&src.replace("BODY", body), Options { speed, ..Default::default() })
+            .unwrap_or_else(|e| panic!("{body}: {}", e.message));
+        let b = w.spawn("Boss", "b", 0).unwrap();
+        assert!(w.set(b, "is_first", Value::Bool(true)));
+        for tick in 0..2 {
+            run(&mut w, 1);
+            assert_eq!(said(&mut w), [""; 0], "{body}");
+            if tick == 0 || !body.contains("all(Boss)") {
+                assert_eq!(num(&w, b, "out"), want, "{body}")
+            }
+        }
+    }
+}

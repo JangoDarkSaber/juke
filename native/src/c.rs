@@ -201,6 +201,7 @@ const MOST_WHOLE: i64 = 1 << 24;
 fn set_in(b: &[Stmt], i: usize) -> usize {
     let one = |s: &Stmt| match &s.kind {
         St::Let(to, _) | St::Look(to, _) | St::Call(Some(to), _) => (*to == i) as usize,
+        St::Each { item: to, .. } | St::Count { state: [to, ..], .. } => (*to == i) as usize,
         _ => 0,
     };
     b.iter().map(|s| one(s) + s.kind.inner().into_iter().map(|b| set_in(b, i)).sum::<usize>()).sum()
@@ -600,6 +601,7 @@ impl C<'_> {
         match &s.kind {
             St::Let(i, x) => {
                 if self.fun().locals[*i].1 == Ty::Num
+                    && *i >= self.fun().params
                     && set_in(&self.fun().body, *i) == 1
                     && let Some(whole) = self.whole(x)
                 {

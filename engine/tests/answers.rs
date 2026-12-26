@@ -103,3 +103,60 @@ fn a_wrong_answer_is_noticed() {
     assert!(!changed(&|_, d| d.truncate(draws.len() - 1)));
     assert!(!changed(&|_, d| d.push(draws[0])));
 }
+
+/// An error in the middle of a picture leaves the picture before as it was, and the one after is right again.
+#[test]
+fn an_error_in_the_middle_of_a_picture_leaves_the_last_one() {
+    // the last sprites have an image that is not there, so their group has no place in `starts`
+    let mut p = in_juke::InJuke::new(in_juke::SOURCE, true);
+    let mut s = Scene::new(3000, 0.7, 16);
+    for round in 0..4 {
+        hold("before", &mut p, &s.sprites, &s.view);
+        let (rows, draws) = (p.rows().to_vec(), p.draws());
+        let mut wrong = s.sprites.clone();
+        let seen = wrong.iter().rposition(|x| s.view.sees(x)).unwrap();
+        wrong[seen].layer = 9;
+        p.load(&wrong);
+        p.draw(&s.view);
+        let why = p.error();
+        if round == 0 {
+            let why = why.expect("an error");
+            assert!(why.contains("There is no item 2") && why.contains("It has 1025"), "{why}")
+        }
+        assert!(p.rows() == rows && p.draws() == draws, "half of a picture was left");
+        s.next();
+        (0..70).for_each(|_| p.tick()) // so that the next error is news again, and spare memory is given back
+    }
+    hold("after", &mut p, &s.sprites, &s.view)
+}
+/// The painter can be changed between two pictures, together with what it writes for each sprite.
+#[test]
+fn the_painter_can_be_changed_between_two_pictures() {
+    let mut p = in_juke::InJuke::new(in_juke::SOURCE, true);
+    let mut s = Scene::new(2000, 0.5, 16);
+    hold("before", &mut p, &s.sprites, &s.view);
+    let other = in_juke::SOURCE
+        .replacen("part Instance {", "part Instance {\n    glow = 0.5", 1)
+        .replace("tint: sprite.tint", "tint: sprite.tint\n                glow: sprite.tint / 2");
+    p.reload(&other);
+    s.next();
+    hold("changed", &mut p, &s.sprites, &s.view);
+    let (tint, glow) = (p.list("instances.tint"), p.list("instances.glow"));
+    assert!(!tint.is_empty() && tint.iter().zip(glow).all(|(t, g)| t / 2.0 == *g));
+    p.reload(in_juke::SOURCE);
+    s.next();
+    hold("changed back", &mut p, &s.sprites, &s.view)
+}
+/// As many as the measurements use, and where the limit is: a step may have a million turns of loops, and a picture
+/// takes two for each sprite that is seen.
+#[test]
+fn a_hundred_thousand_fit_into_one_step() {
+    let s = Scene::new(100_000, 1.0, 256);
+    let mut p = in_juke::InJuke::new(in_juke::SOURCE, true);
+    hold("Juke", &mut p, &s.sprites, &s.view);
+    let many = Scene::new(520_000, 1.0, 16);
+    p.load(&many.sprites);
+    p.draw(&many.view);
+    assert_eq!(p.error().unwrap(), "Painter.update stopped at line 95: This ran too long and was stopped");
+    assert_eq!(p.rows().len(), 100_000)
+}
