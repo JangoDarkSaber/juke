@@ -965,7 +965,7 @@ impl Model {
         let body = |m: &Self, id: Id| {
             let o = m.obj(id);
             let get = |c: usize| if let Cell::Num(v) = o.cells[c] { v } else { panic!("a number") };
-            let (place, size) = (m.role(o.kind, Role::Place)?, m.role(o.kind, Role::Size)?);
+            let (place, size) = (m.role(o.kind, Role::Place)?, m.role(o.kind, Role::Radius)?);
             Some(([get(place), get(place + 1), get(place + 2)], get(size)))
         };
         let mut now = vec![];

@@ -32,7 +32,7 @@ Objects, parts, tuning, links, tasks with `wait`, `start`, `stop` and `needs`, f
 
 ```
 object Nest {
-    body: Body(size: 1m)
+    body: Body(radius: 1m)
     birds: list of Bird
 
     on update {
@@ -55,7 +55,7 @@ object Nest {
 | `list of number`, `list of Place`, `list of Bird` | `add`, `remove`, `has`, `clear` and `count`. Whoever is gone is no longer in it |
 | `make Bird(age: 2) at place` | Can be linked to and changed at once. Its own first turn is in the next tick |
 | `destroy bird` | Gone for everyone as soon as this step is over |
-| `on touch(bird: Bird)` | Once, when two bodies that both have a `size` begin to touch. Bodies are balls |
+| `on touch(bird: Bird)` | Once, when two bodies that both have a `radius` begin to touch. Bodies are balls, and they touch when their middles are not further apart than both radii together |
 | `cue("coin")` | For sounds and the like. The world outside hears of it only if the step does not fail |
 
 Beyond that:
@@ -88,7 +88,7 @@ Beyond that:
 | --- | --- |
 | Its tests pass | 21 of its 22 tests of tasks and the library are in `tests/reference.rs`. The other one plays random games, and the next row does that with both at once. The Bevy plugin of `bevy_host/` runs on native code without a change, and `bevy_native/tests/jump_lab.rs` has its tests. `c_host/misuse.c` makes the same wrong calls to both |
 | It behaves the same when things go wrong | `runtime/src/vm/native.rs` writes random games in both forms, plays them with random inputs, edits, overrides and departures, and compares every value after every tick, bit for bit. `GAMES=1000` plays more. What the reference does not have, such as loops, lists and making objects, is compared in the same way with a second, much simpler implementation in `tests/model`, which copies the whole world before every step |
-| A small complete game runs on it | `game/gems.volley`, 286 lines without comments and empty ones: waves of two kinds of enemies, health, gems, a dash, a blast, winning, losing and starting over. Simple players win and lose it in `tests/gems.rs`, also while it is being changed. A host in Rust, one in plain C and one in Bevy come to the same recorded hashes |
+| A small complete game runs on it | `game/gems.volley`, 322 lines without comments and empty ones: waves of two kinds of enemies, health, gems, a dash, a blast, winning, losing and starting over. Simple players win and lose it in `tests/gems.rs`, also while it is being changed, and nothing goes on after the end. A host in Rust, one in plain C and one in Bevy come to the same recorded hashes |
 
 Whether it goes, and when, is not decided here.
 

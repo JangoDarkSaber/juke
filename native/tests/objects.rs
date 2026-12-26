@@ -239,7 +239,7 @@ object Nest {
 }
 object Bird {
     tuning { speed = 1m/s }
-    body: Body(size: 0.5m)
+    body: Body(radius: 0.5m)
     age = 0
     songs = 0
     height = 0m
@@ -398,7 +398,7 @@ object Tree {
         }
     }
     on touch(tree: Tree) { }
-    body: Body(size: 1m)
+    body: Body(radius: 1m)
     on_its_way = false
 }
 object Bird {
@@ -470,7 +470,7 @@ object Maker {
     }
 }
 object Ball {
-    body: Body(size: 1m)
+    body: Body(radius: 1m)
     worth = 0
     friends: list of Ball
     glow: Boost
@@ -636,7 +636,7 @@ object Worker {
 
 const GROUND: &str = "
 object Player {
-    body: Body(size: 0.5m)
+    body: Body(radius: 0.5m)
     gems = 0
     log = 0
     vx = 0m/s
@@ -650,14 +650,14 @@ object Player {
     on touch(wall: Wall) { wall.bumps += 1 }
 }
 object Gem {
-    body: Body(size: 0.5m)
+    body: Body(radius: 0.5m)
     worth = 1
     touched = 0
     on touch(p: Player) { touched += 1 }
     on touch(g: Gem) { touched += 100 }
 }
 object Wall {
-    body: Body(size: 1m)
+    body: Body(radius: 1m)
     bumps = 0
 }";
 fn put(w: &mut World, kind: &str, x: f32, id: u64) -> Link {
@@ -684,6 +684,49 @@ fn a_touch_is_told_once_when_it_begins() {
     set(&mut w, p, "body.place.x", 3.0);
     run(&mut w, 2);
     assert_eq!(num(&w, wall, "bumps"), 2.0, "again, because they were apart in between");
+}
+
+/// A radius goes from the middle to the edge. Two bodies touch when their middles are exactly as far apart as both radii
+/// together, and not when they are the smallest possible bit further apart. From every side, and whoever is asked.
+#[test]
+fn bodies_touch_exactly_where_their_edges_meet() {
+    let src = "
+object A { body: Body(radius: 0.5m)
+    met = 0
+    on touch(b: B) { met += 1 } }
+object B { body: Body(radius: 1.5m)
+    met = 0
+    on touch(a: A) { met += 1 } }";
+    // all of these are exact in binary, also when they are squared: sides of 3, 4 and 5, and the like
+    let ways =
+        [[2.0, 0.0, 0.0], [0.0, 2.0, 0.0], [0.0, 0.0, 2.0], [-2.0, 0.0, 0.0], [0.0, -2.0, 0.0], [0.0, 0.0, -2.0]];
+    let met = |ra: f32, rb: f32, at: [f32; 3]| {
+        let mut w = world(src);
+        let (a, b) = (w.spawn("A", "a", 1).unwrap(), w.spawn("B", "b", 2).unwrap());
+        for (l, r) in [(a, ra), (b, rb)] {
+            set(&mut w, l, "body.radius", r)
+        }
+        for (x, n) in at.into_iter().zip(["body.place.x", "body.place.y", "body.place.z"]) {
+            set(&mut w, b, n, x)
+        }
+        run(&mut w, 1);
+        let both = (num(&w, a, "met"), num(&w, b, "met"));
+        assert_eq!(both.0, both.1, "either both touch or nobody does");
+        both.0 == 1.0
+    };
+    for way in ways {
+        assert!(met(0.5, 1.5, way), "{way:?}");
+        assert!(met(1.5, 0.5, way) && met(1.0, 1.0, way), "only the sum counts: {way:?}");
+        let further = way.map(|x: f32| if x == 0.0 { x } else { x.signum() * x.abs().next_up() });
+        assert!(!met(0.5, 1.5, further) && !met(1.0, 1.0, further), "{further:?}");
+        // what "from one side to the other" would have meant
+        assert!(met(0.5, 1.5, way.map(|x| x * 0.75)), "well inside: {way:?}");
+    }
+    assert!(met(2.0, 3.0, [3.0, 0.0, 4.0]) && !met(2.0, 3.0, [3.0, 0.0, 4.0f32.next_up()]));
+    // the example with one meter: two bodies of one meter from the middle to the edge meet at two meters
+    assert!(met(1.0, 1.0, [2.0, 0.0, 0.0]) && !met(1.0, 1.0, [2.001, 0.0, 0.0]));
+    // whoever has no radius touches nobody, not even in the same place
+    assert!(!met(0.0, 1.0, [0.0; 3]) && !met(1.0, 0.0, [0.0; 3]) && !met(-1.0, 3.0, [0.0; 3]));
 }
 
 /// Two players reach the same gem in the same tick, and one player reaches three gems at once.
@@ -737,7 +780,7 @@ fn a_busy_level_goes_the_same_way_wherever_it_is_kept() {
     let src = "
 object Hunter {
     tuning { reach = 20m }
-    body: Body(size: 0.6m)
+    body: Body(radius: 0.6m)
     prey: Rabbit?
     met: list of Rabbit
     best: Rabbit?
@@ -772,7 +815,7 @@ object Hunter {
     on touch(h: Hunter) { if h.met.count > met.count { met.clear() } }
 }
 object Rabbit {
-    body: Body(size: 0.4m)
+    body: Body(radius: 0.4m)
     lives = 2
     turn = 0
     on update {
@@ -949,5 +992,5 @@ part P { x = 1 }
     assert_eq!(object("body: Body\n on touch(b: B) { }\n on touch(c: B) { }"), "C already has an event like this");
     assert_eq!(object("xs: list of B?"), "whoever is gone is no longer in a list, so write list of B");
     assert_eq!(object("xs: list of bool"), "a list cannot hold yes or no");
-    assert_eq!(object("body: Body(weight: 5)"), "a Body can be given its size and its gravity, but not weight");
+    assert_eq!(object("body: Body(weight: 5)"), "a Body can be given its radius and its gravity, but not weight");
 }

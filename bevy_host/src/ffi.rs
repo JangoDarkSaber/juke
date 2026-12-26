@@ -39,9 +39,18 @@ pub struct Move {
 #[repr(C)]
 struct RawMessage {
     is_fault: u32,
-    reserved: u32,
+    /// Reserved in version 1 of the interface, where it is always 0. Native Volley sets it.
+    was_undone: u32,
     tick: u64,
     text: [u8; 256],
+}
+/// Something for whoever makes the game.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Told {
+    pub fault: bool,
+    /// The step that said it has failed later, so what it tells about has not happened.
+    pub undone: bool,
+    pub text: String,
 }
 #[repr(C)]
 struct RawTuning {
@@ -225,19 +234,19 @@ impl Volley {
             }
         }) == OK
     }
-    /// Messages from gameplay code: (is it a fault, text).
-    pub fn messages(&mut self) -> Vec<(bool, String)> {
+    /// Messages from gameplay code.
+    pub fn messages(&mut self) -> Vec<Told> {
         self.all(volley_next_message)
     }
-    /// Tasks that something ended early, and why: (was it a fault, text).
-    pub fn endings(&mut self) -> Vec<(bool, String)> {
+    /// Tasks that something ended early, and why.
+    pub fn endings(&mut self) -> Vec<Told> {
         self.all(volley_next_ending)
     }
-    fn all(&mut self, next: unsafe extern "C" fn(*mut RawWorld, *mut RawMessage) -> u32) -> Vec<(bool, String)> {
+    fn all(&mut self, next: unsafe extern "C" fn(*mut RawWorld, *mut RawMessage) -> u32) -> Vec<Told> {
         let mut out = vec![];
-        let mut m = RawMessage { is_fault: 0, reserved: 0, tick: 0, text: [0; 256] };
+        let mut m = RawMessage { is_fault: 0, was_undone: 0, tick: 0, text: [0; 256] };
         while unsafe { next(self.raw.as_ptr(), &mut m) } != 0 {
-            out.push((m.is_fault != 0, text(&m.text)))
+            out.push(Told { fault: m.is_fault != 0, undone: m.was_undone != 0, text: text(&m.text) })
         }
         out
     }

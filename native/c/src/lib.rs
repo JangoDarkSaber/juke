@@ -192,7 +192,7 @@ unsafe extern "C" fn volley_open(
         let (how, usual) = (how.as_ref().copied().unwrap_or_default(), Options::default());
         let or = |n: u32, usual: u32| if n == 0 { usual } else { n };
         let (hz, max_tasks) = (or(how.hz, usual.hz), or(how.max_tasks, usual.max_tasks));
-        if out.is_null() || hz > 1000 || max_tasks > 1_000_000 || how.max_objects > i32::MAX as u32 {
+        if out.is_null() || hz > 1000 || max_tasks > 1_000_000 || how.max_objects > 1 << 24 {
             return Status::BadArgument;
         }
         let speed = if how.fast != 0 { Speed::Play } else { Speed::Edit };
@@ -359,6 +359,20 @@ unsafe extern "C" fn volley_places(
         let Some(at) = w.places(k) else { return Status::BadArgument };
         (*out, *count) = (at.map(|a| a.as_ptr()), at[0].len());
         Status::Ok
+    })
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn volley_radii(
+    w: *const VWorld,
+    kind: *const c_char,
+    len: usize,
+    out: *mut *const f32,
+    count: *mut usize,
+) -> Status {
+    let Some(k) = (unsafe { text(kind, len) }) else { return Status::BadArgument };
+    look(w, Status::BadArgument, |w| match w.radii(k) {
+        Some(list) => unsafe { give(list, out, count) },
+        None => Status::BadArgument,
     })
 }
 #[unsafe(no_mangle)]

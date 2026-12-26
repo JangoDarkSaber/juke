@@ -322,7 +322,7 @@ pub fn check(src: &str) -> Res<ir::Program> {
                     FunKind::On if &*f.name == "touch" => {
                         let ty = c.ty(&f.params[0].1)?;
                         let kinds = c.kinds_of(&ty);
-                        if !c.out.kinds[seat.kind].columns.iter().any(|c| c.role == Role::Size) {
+                        if !c.out.kinds[seat.kind].columns.iter().any(|c| c.role == Role::Radius) {
                             return fail(format!("{} has no Body, so it cannot touch anyone", t.name), f.at);
                         }
                         c.out.kinds[seat.kind].touches.push((kinds, id))
@@ -497,9 +497,9 @@ impl<'a> Checker<'a> {
                     let (got, v) = constant(x, &tuning)?;
                     let ir::Expr::Num(first) = v else { return fail("a number is needed here", x.at) };
                     let (role, want) = match &**n {
-                        "size" => (Role::Size, Ty::Num(1, 0)),
+                        "radius" => (Role::Radius, Ty::Num(1, 0)),
                         "gravity" => (Role::Gravity, Ty::Num(1, -2)),
-                        _ => return fail(format!("a Body can be given its size and its gravity, but not {n}"), x.at),
+                        _ => return fail(format!("a Body can be given its radius and its gravity, but not {n}"), x.at),
                     };
                     if got != want {
                         return fail(format!("{n} is {}, but this is {}", want.show(), got.show()), x.at);
@@ -575,7 +575,7 @@ impl<'a> Checker<'a> {
                 (".push", Ty::Vec(1, 0), zero, Role::Push),
                 (".moves", Ty::Bool, no, Role::Moves),
                 (".place", Ty::Vec(1, 0), zero, Role::Place),
-                (".size", Ty::Num(1, 0), zero, Role::Size),
+                (".radius", Ty::Num(1, 0), zero, Role::Radius),
             ],
             "Input" => &[
                 (".direction", Ty::Vec(0, 0), zero, Role::Direction),
@@ -1900,7 +1900,7 @@ fn how_to_use(l: &str) -> &'static str {
         "Countdown" => "start(...) and finished()",
         "Button" => "pressed",
         "Input" => "direction, jump and dash",
-        _ => "run(...), slide(...), place, size, velocity, gravity and on_ground",
+        _ => "run(...), slide(...), place, radius, velocity, gravity and on_ground",
     }
 }
 /// An object can have several events of one name, as in `on touch(gem: Gem)` and `on touch(wolf: Wolf)`.

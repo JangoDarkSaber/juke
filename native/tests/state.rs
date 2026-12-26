@@ -303,3 +303,44 @@ object Bell {
     run(&mut w, 1);
     assert_eq!(said(&mut w), [is("before", false, false), is("after", false, false)]);
 }
+
+/// A limit decides nothing until it is reached. From then on, two worlds that looked the same go different ways, so the
+/// hash has to tell them apart before that.
+#[test]
+fn limits_count_before_they_are_reached() {
+    let src = "
+object Nest {
+    body: Body
+    order = 0
+    task sing() { wait 1s }
+    task call() { wait 1s }
+    on update {
+        if order == 1 { make Bird at body.place }
+        if order == 2 {
+            start sing()
+            start call()
+        }
+        order = 0
+    }
+}
+object Bird { body: Body }";
+    let nest = |max_objects, max_tasks| {
+        let how = Options { max_objects, max_tasks, ..Default::default() };
+        let mut w = World::new(src, how).unwrap_or_else(|e| panic!("{}", e.message));
+        let nest = w.spawn("Nest", "N", 0).unwrap();
+        run(&mut w, 3);
+        (w, nest)
+    };
+    for (order, a, b) in [(1.0, (1, 5), (2, 5)), (2.0, (5, 1), (5, 2))] {
+        let ((mut one, n), (mut two, m)) = (nest(a.0, a.1), nest(b.0, b.1));
+        assert_ne!(one.hash(), two.hash(), "{a:?} and {b:?}");
+        assert_eq!(one.hash(), nest(a.0, a.1).0.hash());
+        // and they really do go different ways
+        for (w, n) in [(&mut one, n), (&mut two, m)] {
+            assert!(w.set(n, "order", Value::Num(order)));
+            run(w, 1);
+        }
+        let look = |w: &World| (w.all("Bird").len(), w.live_tasks());
+        assert_ne!(look(&one), look(&two));
+    }
+}

@@ -5,6 +5,7 @@
 #[path = "../../bevy_host/src/ffi.rs"]
 pub mod ffi;
 mod game;
+pub mod gems;
 #[path = "../../bevy_host/src/plugin.rs"]
 mod jump_lab;
 pub mod objects;

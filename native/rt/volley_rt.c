@@ -27,7 +27,7 @@ typedef struct Kind {
     Col **cols;
     int role[V_ROLES]; /* the first column with that role, or -1 */
 } Kind;
-typedef struct Version { struct Version *next; VBound b; int task_count; } Version;
+typedef struct Version { struct Version *next; VBound b; } Version;
 typedef struct VMessage { uint32_t is_fault, was_undone; uint64_t tick; char text[256]; } VMessage;
 typedef struct Ring { VMessage *at; int first, count; } Ring;
 typedef struct VInput { VLink object; float x, y; uint32_t flags, reserved; } VInput;
@@ -44,8 +44,6 @@ typedef struct World {
     VWorld v;
     Kind *kinds;
     int place_room, first_free; /* no place before this one is free */
-    Col **gone; /* columns that no code uses any more, but older code still points to */
-    int gone_count;
     Version *versions; /* the newest first */
     int max_tasks, alive;
     int max_objects, objects;
@@ -63,7 +61,7 @@ typedef struct World {
     /* Every task in the order in which it was started. Those that are gone are skipped, and cleared out now and then. */
     uint64_t *order;
     int order_count, order_room;
-    char **texts;
+    char **texts; /* some are free, and NULL */
     int text_count;
     Ring messages, endings, new_endings;
     int said; /* messages of the step that is running */
@@ -686,12 +684,14 @@ static Col *role(const World *w, int kind, int which, int i) {
 static void move_bodies(World *w) {
     VWorld *v = &w->v;
     float dt = v->dt;
+    const VBound *b = &w->versions->b;
     w->move_count = 0;
     if (w->move_room < v->place_count) {
         w->move_room = v->place_count;
         w->moves = more(w->moves, (size_t)w->move_room * sizeof(VMove));
     }
-    for (int k = 0; k < v->kind_count; k++) {
+    for (int n = 0; n < b->game->kind_count; n++) { /* in the order of the file, whatever was there before an edit */
+        const int k = b->rows[n];
         if (!role(w, k, V_MOVES, 0)) continue;
         float *velocity[3], *push[3], *at[3], *gravity = role(w, k, V_GRAVITY, 0)->c.data;
         const _Bool *moves = role(w, k, V_MOVES, 0)->c.data, *ground = role(w, k, V_GROUND, 0)->c.data;
@@ -748,8 +748,8 @@ static void run_touch(World *w, const Touch *t) {
     info->touches[t->which].run(&w->v, b, v_row(&w->v, t->a), t->b);
     finish(w);
 }
-/* Two bodies touch if they are closer to each other than their sizes together. All who begin to touch in this tick are
- * found first, and then they have their turns: by who is told, kind by kind and the oldest first, and then by whom it
+/* A body is a ball, and its radius goes from the middle to the edge. Two of them touch when their middles are not further
+ * apart than both radii together. All who begin to touch in this tick are found first, and then they have their turns: by who is told, kind by kind and the oldest first, and then by whom it
  * touches, in the same order. If one of the two is gone by then, there is nobody left to touch. */
 static void touch(World *w) {
     VWorld *v = &w->v;
@@ -766,17 +766,17 @@ static void touch(World *w) {
         if (!info->touch_count) continue;
         for (int row = 0; row < v->kinds[mine].acting; row++) {
             const int place = v->kinds[mine].place[row];
-            const float size = NUM(role(w, mine, V_SIZE, 0), row);
-            if (v->places[place].kind < 0 || !(size > 0)) continue;
+            const float radius = NUM(role(w, mine, V_RADIUS, 0), row);
+            if (v->places[place].kind < 0 || !(radius > 0)) continue;
             const float x = NUM(role(w, mine, V_PLACE, 0), row), y = NUM(role(w, mine, V_PLACE, 1), row), z = NUM(role(w, mine, V_PLACE, 2), row);
             for (int t = 0; t < info->touch_count; t++) for (const int *o = info->touches[t].kinds; *o >= 0; o++) {
                 const int other = b->rows[*o];
-                if (!role(w, other, V_SIZE, 0)) continue;
-                const float *sizes = role(w, other, V_SIZE, 0)->c.data, *xs = role(w, other, V_PLACE, 0)->c.data;
+                if (!role(w, other, V_RADIUS, 0)) continue;
+                const float *radii = role(w, other, V_RADIUS, 0)->c.data, *xs = role(w, other, V_PLACE, 0)->c.data;
                 const float *ys = role(w, other, V_PLACE, 1)->c.data, *zs = role(w, other, V_PLACE, 2)->c.data;
                 for (int i = 0; i < v->kinds[other].acting; i++) {
-                    const float dx = xs[i] - x, dy = ys[i] - y, dz = zs[i] - z, far = sizes[i] + size;
-                    if (!(dx * dx + dy * dy + dz * dz <= far * far) || !(sizes[i] > 0) || (other == mine && i == row)) continue;
+                    const float dx = xs[i] - x, dy = ys[i] - y, dz = zs[i] - z, far = radii[i] + radius;
+                    if (!(dx * dx + dy * dy + dz * dz <= far * far) || !(radii[i] > 0) || (other == mine && i == row)) continue;
                     const int at = v->kinds[other].place[i];
                     if (v->places[at].kind < 0) continue;
                     ROOM(w->touching, w->touch_count, w->touch_room);
@@ -792,6 +792,8 @@ static void touch(World *w) {
         if (v_exists(v, t->a) && v_exists(v, t->b)) run_touch(w, t);
     }
 }
+static void own_events(World *w);
+static void let_go(World *w);
 V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
     VWorld *v = &w->v;
     for (size_t i = 0; i < count; i++) if (!v_exists(v, in[i].object)) return 0;
@@ -831,16 +833,76 @@ V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
     touch(w);
     sweep(w);
     clear_order(w);
+    if (w->versions->next) own_events(w), let_go(w);
     return 1;
 }
 
 /* --- live edits ----------------------------------------------------------------------------------------------- */
 static int64_t text_id(World *w, const char *text) {
-    for (int i = 0; i < w->text_count; i++) if (!strcmp(w->texts[i], text)) return i;
-    w->texts = more(w->texts, (size_t)(w->text_count + 1) * sizeof(char *));
+    int at = w->text_count;
+    for (int i = w->text_count - 1; i >= 0; i--) {
+        if (!w->texts[i]) at = i;
+        else if (!strcmp(w->texts[i], text)) return i;
+    }
+    if (at == w->text_count) w->texts = more(w->texts, (size_t)++w->text_count * sizeof(char *));
     size_t n = strlen(text) + 1;
-    memcpy(w->texts[w->text_count] = get(n), text, n);
-    return w->text_count++;
+    memcpy(w->texts[at] = get(n), text, n);
+    return at;
+}
+/* What the world outside has not asked for yet must not lead into code or names that go away. */
+static void own_events(World *w) {
+    for (int i = 0; i < w->event_count; i++) {
+        const int64_t t = text_id(w, w->events[i].text); /* this can move the list of texts */
+        w->events[i].text = w->texts[t];
+    }
+}
+static int runs(const World *w, const VBound *b) {
+    for (int i = 0; i < w->order_count; i++) {
+        const VTask *t = task(w, w->order[i]);
+        if (t && t->bound == b) return 1;
+    }
+    return 0;
+}
+static void free_version(Version *o) {
+    for (int i = 0; i < o->b.game->kind_count; i++) free((void *)o->b.at[i]);
+    free((void *)o->b.at), free((void *)o->b.kind_of), free((void *)o->b.rows), free((void *)o->b.texts), free(o);
+}
+/* An older version of the code stays for as long as a task runs in it. After that it goes, and so do the texts that only
+ * it knew. Without this, every save would leave something behind. Events have to be owned before. */
+static void let_go(World *w) {
+    for (Version **at = &w->versions->next; *at;) {
+        Version *o = *at;
+        if (runs(w, &o->b)) { at = &o->next; continue; }
+        *at = o->next;
+        free_version(o);
+    }
+    char *used = get((size_t)w->text_count);
+    for (int i = 0; i < w->event_count; i++) used[text_id(w, w->events[i].text)] = 1;
+    for (const Version *o = w->versions; o; o = o->next) for (int i = 0; i < o->b.game->text_count; i++) used[o->b.texts[i]] = 1;
+    for (int k = 0; k < w->v.kind_count; k++) for (int i = 0; i < w->kinds[k].count; i++) {
+        const Col *c = w->kinds[k].cols[i];
+        for (int row = 0; c->store == V_LIST && row < w->v.kinds[k].rows; row++) {
+            const VList *l = &((const VList *)c->c.data)[row];
+            for (int64_t e = 0; e < l->count; e++) if (l->at[e].name >= 0) used[l->at[e].name] = 1;
+        }
+    }
+    for (int i = 0; i < w->text_count; i++) if (!used[i]) free(w->texts[i]), w->texts[i] = NULL;
+    free(used);
+}
+/* Where a kind can go that is new in this version: where one was that no code knows any more, or at the end. */
+static int place_for_kind(World *w) {
+    VWorld *v = &w->v;
+    for (int k = 0; k < v->kind_count; k++) {
+        int known = w->kinds[k].live || v->kinds[k].rows;
+        for (const Version *o = w->versions; o && !known; o = o->next)
+            for (int i = 0; i < o->b.game->kind_count; i++) known |= o->b.rows[i] == k;
+        if (!known) return k;
+    }
+    w->kinds = more(w->kinds, (size_t)(v->kind_count + 1) * sizeof(Kind));
+    v->kinds = more(v->kinds, (size_t)(v->kind_count + 1) * sizeof(VKind));
+    memset(&w->kinds[v->kind_count], 0, sizeof(Kind));
+    memset(&v->kinds[v->kind_count], 0, sizeof(VKind));
+    return v->kind_count++;
 }
 /* The first task that can still touch this column, or, without one, anything of this kind. */
 static VTask *who_uses(const World *w, int kind, const Col *c) {
@@ -933,14 +995,22 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
         }
     }
     memset(why, 0, sizeof *why);
+    own_events(w);
+    /* Whoever was here before keeps its place, or gets it back. Only then do new kinds look for one, because they take the
+     * places that nobody claims. */
+    for (int i = 0; i < g->kind_count; i++) {
+        const int k = find_kind(w, g->kinds[i].name);
+        if (k < 0 || w->kinds[k].live) continue;
+        w->kinds[k].live = 1;
+        w->kinds[k].made = 0;
+    }
     for (int i = 0; i < g->kind_count; i++) {
         if (find_kind(w, g->kinds[i].name) >= 0) continue;
-        int k = v->kind_count++;
-        w->kinds = more(w->kinds, (size_t)v->kind_count * sizeof(Kind));
-        v->kinds = more(v->kinds, (size_t)v->kind_count * sizeof(VKind));
-        memset(&w->kinds[k], 0, sizeof(Kind));
-        memset(&v->kinds[k], 0, sizeof(VKind));
-        COPY(w->kinds[k].name, g->kinds[i].name);
+        const int k = place_for_kind(w); /* this can move them all */
+        Kind *kind = &w->kinds[k];
+        COPY(kind->name, g->kinds[i].name);
+        kind->made = 0;
+        kind->live = 1;
     }
     Version *new = get(sizeof *new);
     int *kind_of = get((size_t)v->kind_count * sizeof(int)), *rows = get((size_t)g->kind_count * sizeof(int));
@@ -955,12 +1025,9 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
         for (int i = 0; i < old->count; i++) {
             const VColumnInfo *x = info ? column_info(info, old->cols[i]->name) : NULL;
             if (x) { cols[x - info->columns] = old->cols[i]; continue; }
-            /* No code that can still run looks at this column. What compiled code points to stays, and is empty. */
-            Col *c = old->cols[i];
-            drop_col(c, v->kinds[k].rows);
-            c->c = (VColumn){ 0 };
-            w->gone = more(w->gone, (size_t)(w->gone_count + 1) * sizeof(Col *));
-            w->gone[w->gone_count++] = c;
+            /* older versions still point to it, but no code that can still run looks there */
+            drop_col(old->cols[i], v->kinds[k].rows);
+            free(old->cols[i]);
         }
         for (int r = 0; r < V_ROLES; r++) old->role[r] = -1;
         for (int i = 0; i < n; i++) {
@@ -997,7 +1064,20 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
     new->next = w->versions;
     w->versions = new;
     w->fault_count = 0; /* what goes wrong after an edit is news */
+    let_go(w);
     return 1;
+}
+/* Whether this code is still needed: it is the newest, or a task runs in it. */
+V_EXPORT int vr_needs(const World *w, const VGame *g) {
+    for (const Version *o = w->versions; o; o = o->next) if (o->b.game == g) return 1;
+    return 0;
+}
+/* How much is kept of all code that this world has had: versions, kinds and texts. */
+V_EXPORT void vr_kept(const World *w, int out[3]) {
+    out[0] = out[2] = 0;
+    for (const Version *o = w->versions; o; o = o->next) out[0]++;
+    out[1] = w->v.kind_count;
+    for (int i = 0; i < w->text_count; i++) out[2] += w->texts[i] != NULL;
 }
 
 /* --- everything else ------------------------------------------------------------------------------------------ */
@@ -1021,17 +1101,15 @@ V_EXPORT void vr_free(World *w) {
         free(w->kinds[k].cols);
         free(v->kinds[k].place);
     }
-    for (int i = 0; i < w->gone_count; i++) free(w->gone[i]);
     for (int i = 0; i <= w->max_tasks; i++) free(v->tasks[i].locals);
     for (int i = 0; i < v->place_count; i++) free(v->places[i].name);
     for (int i = 0; i < w->text_count; i++) free(w->texts[i]);
     for (Version *o = w->versions, *next; o; o = next) {
         next = o->next;
-        for (int i = 0; i < o->b.game->kind_count; i++) free((void *)o->b.at[i]);
-        free((void *)o->b.at), free((void *)o->b.kind_of), free((void *)o->b.rows), free((void *)o->b.texts), free(o);
+        free_version(o);
     }
     free(w->kinds), free(v->kinds), free(v->tasks), free(v->places), free(v->log), free(w->free_slots), free(w->order), free(w->texts);
-    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->gone), free(w->doomed), free(w->made), free(w->events), free(w->touching), free(w->before), free(w);
+    free(w->messages.at), free(w->endings.at), free(w->new_endings.at), free(w->faults), free(w->moves), free(w->later), free(w->doomed), free(w->made), free(w->events), free(w->touching), free(w->before), free(w);
 }
 V_EXPORT const VMove *vr_moves(const World *w, size_t *count) { *count = (size_t)w->move_count; return w->moves; }
 /* What the world outside has to know about the last tick: who was made, who is gone, and cues. */
@@ -1092,6 +1170,14 @@ V_EXPORT int vr_places(const World *w, const char *kind, const float *out[3], si
     for (int i = 0; i < 3; i++) out[i] = role(w, k, V_PLACE, i)->c.data ? role(w, k, V_PLACE, i)->c.data : &none;
     return 1;
 }
+/* Their radii, in the same order: from the middle to the edge. NULL if this kind has no body. */
+V_EXPORT const float *vr_radii(const World *w, const char *kind, size_t *count) {
+    int k = find_kind(w, kind);
+    if (k < 0 || !role(w, k, V_RADIUS, 0)) return NULL;
+    static const float none;
+    *count = (size_t)w->v.kinds[k].rows;
+    return role(w, k, V_RADIUS, 0)->c.data ? role(w, k, V_RADIUS, 0)->c.data : &none;
+}
 /* What the world outside calls somebody. NULL if that one is gone. */
 V_EXPORT uint64_t *vr_host_id(World *w, VLink who) { return v_exists(&w->v, who) ? &w->v.places[who >> 32].host_id : NULL; }
 V_EXPORT int vr_get_tuning(const World *w, VLink who, const char *name, float *value, int *is_own) {
@@ -1112,8 +1198,8 @@ V_EXPORT int vr_set_tuning(World *w, VLink who, const char *name, const float *v
 }
 /* --- the state in one number ---------------------------------------------------------------------------------- */
 /* Two worlds with the same hash go on in the same way, given the same inputs and edits. So everything that can make a
- * difference later is in here: besides the values, which of them are an object's own, which code is running, and what
- * every waiting task is in the middle of. Left out is what makes no difference: where something is kept in memory,
+ * difference later is in here: besides the values, which of them are an object's own, which code is running, what every
+ * waiting task is in the middle of, and the limits that a later step can run into. Left out is what makes no difference: where something is kept in memory,
  * effects that are over, this tick's input, messages, and what the world outside calls somebody. */
 static uint64_t mix(uint64_t h, const void *at, size_t n) {
     for (size_t i = 0; i < n; i++) h = (h ^ ((const unsigned char *)at)[i]) * 0x100000001b3u;
@@ -1184,7 +1270,7 @@ V_EXPORT uint64_t vr_hash(World *w) {
     const VWorld *v = &w->v;
     const VGame *g = w->versions->b.game;
     uint64_t h = mix_whole(mix_whole(0xcbf29ce484222325u, v->tick), (int64_t)g->code);
-    h = mix_whole(mix_whole(mix_whole(h, v->hz), w->max_tasks), w->undo);
+    h = mix_whole(mix_whole(mix_whole(mix_whole(h, v->hz), w->max_tasks), w->max_objects), w->undo);
     for (int i = 0; i < g->kind_count; i++) {
         const int at = w->versions->b.rows[i];
         const Kind *k = &w->kinds[at];

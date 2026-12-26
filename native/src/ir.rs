@@ -77,7 +77,7 @@ pub enum Role {
     /// Whether gameplay code moves this body at all.
     Moves,
     Place,
-    Size,
+    Radius,
     Direction,
     Jump,
     Dash,

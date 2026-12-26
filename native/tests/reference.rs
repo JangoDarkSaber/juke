@@ -305,7 +305,7 @@ fn mistakes_with_the_library_are_refused_and_explained() {
         (
             "body = 1",
             "",
-            "body is a Body. Use it with run(...), slide(...), place, size, velocity, gravity and on_ground",
+            "body is a Body. Use it with run(...), slide(...), place, radius, velocity, gravity and on_ground",
         ),
     ] {
         let e = check(&code(update, more)).expect_err(update);

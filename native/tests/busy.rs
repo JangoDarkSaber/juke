@@ -420,7 +420,7 @@ wait 0.1s
     for kind in 0..3 {
         let friend = KINDS[(kind + 1) % 3];
         out += &format!(
-            "object {} {{\ntuning {{ t0 = {:?} }}\nbody: Body(size: {:?}m)\nlife: Life(most: {})\nn0 = 0\nn1 = 1\nn2 = 2.5\nv: Direction\nflag = false\nclock: Stopwatch\npause: Countdown\nother: {friend}?\nxs: list of number\nspots: list of Place\nfriends: list of {friend}\n",
+            "object {} {{\ntuning {{ t0 = {:?} }}\nbody: Body(radius: {:?}m)\nlife: Life(most: {})\nn0 = 0\nn1 = 1\nn2 = 2.5\nv: Direction\nflag = false\nclock: Stopwatch\npause: Countdown\nother: {friend}?\nxs: list of number\nspots: list of Place\nfriends: list of {friend}\n",
             KINDS[kind],
             r.below(50) as f32 / 8.0,
             (1 + r.below(8)) as f32 / 10.0,

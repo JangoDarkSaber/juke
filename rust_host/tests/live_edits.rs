@@ -93,7 +93,7 @@ impl Version for VolleyGame {
         out
     }
     fn messages(&mut self) -> Vec<String> {
-        self.0.messages().into_iter().map(|m| m.1).collect()
+        self.0.messages().into_iter().map(|m| m.text).collect()
     }
 }
 

@@ -20,11 +20,12 @@ pub struct Object {
     pub kind: String,
     pub handle: Handle,
 }
-/// Where it is, now and one tick ago, in meters.
+/// Where it is, now and one tick ago, and its radius, from the middle to the edge, in meters.
 #[derive(Component, Clone, Copy, Default, Debug)]
 pub struct Place {
     pub now: Vec3,
     pub was: Vec3,
+    pub radius: f32,
 }
 /// `cue("coin")`, and where it happened.
 #[derive(Message, Clone)]
@@ -77,7 +78,7 @@ fn step(
     let flags = if controls.jump { ffi::JUMP } else { 0 } | if controls.dash { ffi::DASH } else { 0 };
     let way = controls.direction;
     if volley.tick(&[ffi::Input { object: first.0, move_x: way.x, move_y: way.y, flags }]).is_none() {
-        notes.write(Note { fault: true, text: "Volley could not run this tick".into() });
+        notes.write(Note { fault: true, undone: false, text: "Volley could not run this tick".into() });
         return;
     }
     let entity = |host_id| Entity::try_from_bits(host_id).filter(|_| host_id != 0);
@@ -106,18 +107,18 @@ fn step(
         }
     }
     for kind in &kinds.0 {
-        let Some(now) = volley.places(kind) else { continue };
-        for (o, now) in volley.objects(kind).into_iter().zip(now) {
+        let (Some(now), Some(radii)) = (volley.places(kind), volley.radii(kind)) else { continue };
+        for ((o, now), radius) in volley.objects(kind).into_iter().zip(now).zip(radii) {
             let (Some(e), now) = (entity(o.host_id), Vec3::from(now)) else { continue };
             match places.get_mut(e) {
-                Ok(mut p) => *p = Place { now, was: p.now },
+                Ok(mut p) => *p = Place { now, was: p.now, radius },
                 Err(_) => {
-                    commands.entity(e).insert(Place { now, was: now });
+                    commands.entity(e).insert(Place { now, was: now, radius });
                 }
             }
         }
     }
-    for (fault, text) in volley.messages() {
-        notes.write(Note { fault, text });
+    for m in volley.messages() {
+        notes.write(Note { fault: m.fault, undone: m.undone, text: m.text });
     }
 }
