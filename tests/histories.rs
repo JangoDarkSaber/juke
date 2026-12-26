@@ -425,6 +425,168 @@ object Helper {
     }
 }
 
+/// What a step changes is written down, in case that it fails, and there is a limit to it. It is about the fields of
+/// objects. Whether a list had to get other memory on the way does not count.
+#[test]
+fn how_much_a_step_can_change_does_not_depend_on_memory() {
+    let set_all =
+        |to: &str, n: usize| (0..n).map(|i| format!("{}\n", to.replace('#', &i.to_string()))).collect::<String>();
+    let src = format!(
+        "
+object Writer {{
+    once = 0
+    order = 0
+    n = 0
+    values: list of number
+    more: list of number
+    {}
+    on update {{
+        if once > 0 {{
+            values.resize(once)
+            more.resize(once)
+            values.clear()
+            more.clear()
+            once = 0
+        }}
+        if order == 1 {{
+            values.resize(870000)
+            for each i in 0 to 869999 {{ {} }}
+        }}
+        if order >= 2 {{
+            if order == 2 {{
+                for each i in 1 to 9 {{
+                    values.add(i)           // moves, if there is no room
+                    more.add(i)
+                }}
+            }}
+            for each i in 1 to 932067 {{ {} }}
+            for each i in 1 to n {{ x0 = i }}   // a little more
+        }}
+    }}
+}}",
+        set_all("x# = 0", 12),
+        set_all("values[i] = #", 13),
+        set_all("x# = i", 12)
+    );
+    for speed in [Speed::Edit, Speed::Play] {
+        let make = |once: f32| {
+            let mut w = world(&src, speed);
+            let one = w.spawn("Writer", "one", 1).unwrap();
+            set(&mut w, one, "once", once);
+            w.tick(&[]);
+            assert!(said(&mut w).is_empty());
+            (w, one)
+        };
+        let ((mut a, one), (mut b, _)) = (make(0.0), make(900_000.0));
+        // 256 MB have room for 11,184,810 numbers, each with where it belongs. 12 times 932,067 are 6 less. In order 3 it
+        // is the same without the lists, and it must not have more room because of what came before
+        let line = line_of(&src, "// a little more");
+        let why = format!("Writer.update stopped at line {line}: This changed too much at once and was stopped");
+        let mut long = 0;
+        for (order, n, fits) in [(2, 5.0, true), (2, 6.0, true), (3, 6.0, true), (3, 7.0, false), (2, 7.0, false)] {
+            let text = do_it("fields", &mut a, &mut b, one, order, n);
+            long += if order == 2 && fits { 9 } else { 0 };
+            assert_eq!(a.list(one, "values").unwrap().len(), long, "{speed:?}, order {order}, {n}");
+            // the same error is told once
+            assert_eq!(
+                text,
+                if !fits && order == 3 { vec![why.clone()] } else { vec![] },
+                "{speed:?}, order {order}, {n}"
+            );
+        }
+        for w in [&mut a, &mut b] {
+            assert!(w.set_numbers_in(one, "values", &[]))
+        }
+        // more than eleven million values in a list, which is not limited
+        assert!(do_it("a list", &mut a, &mut b, one, 1, 0.0).is_empty());
+        assert_eq!(a.list(one, "values").unwrap().len(), 870_000);
+    }
+}
+
+/// So much is changed in lists that the runtime does not write down every value any more, but keeps whole lists. After
+/// an error, everything has to be as if nothing had happened.
+#[test]
+fn a_step_that_has_changed_very_much_in_lists_is_undone_as_well() {
+    let src = "
+part Cell {
+    heat = 0
+    wall = false
+    next: Grid?
+    way: Direction
+}
+object Grid {
+    order = 0
+    n = 0
+    cells: list of Cell
+    some: list of number
+    spots: list of Direction
+    on update {
+        if n > 0 {
+            for each i in 1 to n { spots.add(vec(i, 0, 0)) }
+            n = 0
+        }
+        if order >= 1 {
+            some[3] = 1000
+            cells[2].heat = 1000
+            for each cell in cells {
+                cell.heat += 1
+                cell.wall = not cell.wall
+                cell.next = self
+                cell.way = vec(cell.heat, 1, 2)
+            }
+            for each i in 0 to some.count - 1 { some[i] = some[i] * 2 }
+            for each i in 0 to spots.count - 1 { spots[i].y = i }
+        }
+        if order >= 2 {
+            for each cell in cells { cell.heat = 0 - cell.heat }        // again, in the same lists
+            some.add(5)
+            some.remove(8)
+            for each i in 0 to some.count - 1 { some[i] += 1 }
+        }
+        if order >= 3 {
+            cells.add(Cell(heat: 7))                                    // and now in other memory
+            for each cell in cells { cell.heat = 3 }
+            cells.resize(5)
+            cells.resize(50)
+            spots.clear()
+        }
+        if order < 9 and order > 0 { some[some.count] = 1 }
+    }
+}";
+    for speed in [Speed::Edit, Speed::Play] {
+        let make = || {
+            let mut w = world(src, speed);
+            let one = w.spawn("Grid", "one", 1).unwrap();
+            let numbers = Vec::from_iter((0..40_000).map(|i| i as f32 / 4.0));
+            assert!(w.set_numbers_in(one, "cells.heat", &numbers) && w.set_numbers_in(one, "some", &numbers));
+            assert!(w.set_numbers_in(one, "cells.way.z", &numbers));
+            set(&mut w, one, "n", 30_000.0);
+            w.tick(&[]);
+            assert!(said(&mut w).is_empty());
+            (w, one)
+        };
+        let ((mut a, one), (mut b, _)) = (make(), make());
+        for order in [1.0, 2.0, 3.0] {
+            set(&mut a, one, "order", order);
+            assert!(a.tick(&[]) && b.tick(&[]));
+            let text = said(&mut a);
+            assert!(text.len() == 1 && text[0].contains("There is no item 40000 in this list"), "{text:?}");
+            set(&mut a, one, "order", 0.0);
+            assert_eq!(a.hash(), b.hash(), "{speed:?}, order {order}: as if nothing had happened");
+            // it can be told again
+            (0..70).for_each(|_| assert!(a.tick(&[]) && b.tick(&[])));
+            assert_eq!(a.hash(), b.hash());
+        }
+        set(&mut a, one, "order", 9.0);
+        a.tick(&[]);
+        assert!(said(&mut a).is_empty(), "the same without the error");
+        let (cells, some) = (a.numbers_in(one, "cells.heat").unwrap(), a.numbers_in(one, "some").unwrap());
+        assert_eq!((cells.len(), cells[0], cells[49]), (50, 3.0, 0.0));
+        assert_eq!((some.len(), some[3], some[15], some[16], some[39_999]), (40_000, 2001.0, 8.5, 9.5, 6.0));
+        assert_eq!(a.list(one, "spots").unwrap().len(), 0);
+    }
+}
+
 /// Links to those who are gone do not count, so nobody may have to go past them again and again. Otherwise a step could
 /// take very long without ever using up its turns.
 #[test]

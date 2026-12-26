@@ -24,7 +24,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 ## What it makes of a game
 
 - **Memory.** Every field has an array of its own, for all objects of a kind, the oldest first. A list of parts is laid out in the same way: one piece of memory, with an array for each field.
-- **Undoing.** In a step that can fail, an old value is written down before it changes, and after an error everything is put back from the end. A list that a step fills again gets other memory, so there is nothing to write down for it. If the compiler can see that nothing can fail, it leaves all of this out.
+- **Undoing.** In a step that can fail, an old value is written down before it changes, and after an error everything is put back from the end. A list that a step fills again gets other memory, so there is nothing to write down for it. If very many values in lists change, the runtime keeps a copy of the whole list instead of every single value. If the compiler can see that nothing can fail, it leaves all of this out.
 - **Many at once.** If an update only calculates with its own object, the C compiler can do several objects at a time. Nobody has to ask for it, and it changes no result.
 - **Loops ask once.** Where a list or a field is, how long the list is, and whether a number is whole is asked once for a loop, if the compiler can see that the loop does not change it.
 - **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.

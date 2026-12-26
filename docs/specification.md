@@ -541,6 +541,7 @@ A message says who, where and why, as in "Wolf.update stopped at line 12: This d
 | A time that is not a number, or 1,000,000 seconds and more | In `wait`, `start`, `add` and `slide` |
 | More than 64 calls inside of each other | |
 | A step with more than 1,000,000 turns, or a tick with more than 4,000,000 | See below |
+| A step that changes fields of objects about 11 million times | The old values have to be kept until it is over, and there are 256 MB for them. What it changes in lists does not count |
 | Too many tasks or objects | 1024 and 65,536, unless the world outside asks for other numbers |
 | A task that needs more than four others | |
 

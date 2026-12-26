@@ -883,7 +883,7 @@ impl C<'_> {
                         let ((list, keeps), at) = (self.list(list, line), self.expr(at, line));
                         let then = then.replace(" l_,", &format!(" &{list},"));
                         format!(
-                            "{{ {first}const int64_t i_ = v_at(w, {list}.count, {at}, {line}); const int keeps_ = {keeps}; (void)keeps_;{then} }}"
+                            "{{ {first}const int64_t i_ = v_at(w, {list}.count, {at}, {line}); VBlock *const keeps_ = {keeps}; (void)keeps_;{then} }}"
                         )
                     }
                     None => {
