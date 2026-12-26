@@ -36,6 +36,9 @@ struct C<'a> {
     lent: Vec<Option<BTreeSet<usize>>>,
     /// While the places of the object's fields are known: those that have been asked for.
     fields: Option<BTreeSet<usize>>,
+    /// Locals that are certain to be whole numbers here: how C can work them out without fractions, and how far from
+    /// zero they can be at most.
+    whole: BTreeMap<usize, (String, i64)>,
 }
 /// More fields than this are not handed over.
 const FEW: usize = 8;
@@ -68,6 +71,7 @@ pub fn write(p: &Program, file: &str) -> String {
         in_loop: vec![false; p.funs.len()],
         lent: vec![Some(BTreeSet::new()); p.funs.len()],
         fields: None,
+        whole: BTreeMap::new(),
     };
     loop {
         let shapes: Vec<_> = p.funs.iter().map(|f| c.reshaped(&f.body)).collect();
@@ -191,6 +195,16 @@ fn code(s: Store) -> u8 {
         Store::Parts(_) => 8,
     }
 }
+/// Up to here, every whole number is a number of its own.
+const MOST_WHOLE: i64 = 1 << 24;
+/// In how many places this local gets a value.
+fn set_in(b: &[Stmt], i: usize) -> usize {
+    let one = |s: &Stmt| match &s.kind {
+        St::Let(to, _) | St::Look(to, _) | St::Call(Some(to), _) => (*to == i) as usize,
+        _ => 0,
+    };
+    b.iter().map(|s| one(s) + s.kind.inner().into_iter().map(|b| set_in(b, i)).sum::<usize>()).sum()
+}
 fn waits(b: &[Stmt]) -> bool {
     let one = |s: &Stmt| matches!(s.kind, St::Wait(_) | St::Slide { .. });
     b.iter().any(|s| one(s) || s.kind.inner().into_iter().any(waits))
@@ -280,6 +294,7 @@ impl C<'_> {
         let mine = self.list_of(self.f).filter(|l| !self.shapes[self.f].contains(l));
         self.held = mine.into_iter().map(|l| (l, "(*l_)".to_string())).collect();
         self.fields = self.takes_fields(self.f).then(BTreeSet::new);
+        self.whole.clear();
         self.block(&p.funs[self.f].body);
         if let Some(all) = self.fields.take() {
             self.lent[self.f] = (all.len() <= FEW).then_some(all)
@@ -444,6 +459,25 @@ impl C<'_> {
             }
         }
     }
+    /// Works this out in whole numbers, if all of it is certain to be whole and small enough to come out the same.
+    fn whole(&self, x: &Expr) -> Option<(String, i64)> {
+        let fits = |x: (String, i64)| (x.1 <= MOST_WHOLE).then_some(x);
+        match x {
+            Expr::Num(v) if v.fract() == 0.0 && v.abs() <= MOST_WHOLE as f32 => {
+                Some((format!("{}", *v as i64), v.abs() as i64))
+            }
+            Expr::Local(i) => self.whole.get(i).cloned(),
+            Expr::Bin(op @ (Op::Add | Op::Sub | Op::Mul), a, b) => {
+                let ((a, m), (b, n)) = (self.whole(a)?, self.whole(b)?);
+                fits(match op {
+                    Op::Add => (format!("({a} + {b})"), m + n),
+                    Op::Sub => (format!("({a} - {b})"), m + n),
+                    _ => (format!("({a} * {b})"), m * n),
+                })
+            }
+            _ => None,
+        }
+    }
     /// The inside of something that is one loop in C as well.
     fn inside(&mut self, b: &[Stmt]) {
         self.out_of.push(None);
@@ -565,6 +599,12 @@ impl C<'_> {
         let line = s.line;
         match &s.kind {
             St::Let(i, x) => {
+                if self.fun().locals[*i].1 == Ty::Num
+                    && set_in(&self.fun().body, *i) == 1
+                    && let Some(whole) = self.whole(x)
+                {
+                    self.whole.insert(*i, whole);
+                }
                 let x = self.expr(x, line);
                 self.line(line, &format!("{} = {x};", self.local(*i)))
             }
@@ -700,6 +740,15 @@ impl C<'_> {
                 self.put("}")
             }
             St::Count { from, to, state, body } => {
+                if let (Expr::Num(v), 0) = (from, set_in(body, state[0]))
+                    && v.fract() == 0.0
+                    && v.abs() < 1e6
+                {
+                    // no step has more turns than this, and most loops say themselves how far they go
+                    let most = if let Expr::Num(to) = to { to.abs().min(1e6) as i64 + 1 } else { 1_000_000 };
+                    let how = format!("({} + {})", *v as i64, self.local(state[3]));
+                    self.whole.insert(state[0], (how, v.abs() as i64 + most));
+                }
                 let (from, to) = (self.expr(from, line), self.expr(to, line));
                 let [i, first, last, n] = state.map(|i| self.local(i));
                 self.line(
@@ -777,8 +826,12 @@ impl C<'_> {
                 self.put("} }")
             }
             St::Find { into, list, index } => {
-                let (list, index) = (self.list(list, line).0, self.expr(index, line));
-                self.line(line, &format!("{} = v_find(w, {list}.count, {index}, {line});", self.local(*into)))
+                let list = self.list(list, line).0;
+                let (how, index) = match self.whole(index) {
+                    Some((index, _)) => ("v_at", index),
+                    None => ("v_find", self.expr(index, line)),
+                };
+                self.line(line, &format!("{} = {how}(w, {list}.count, {index}, {line});", self.local(*into)))
             }
             St::Look(i, item) => {
                 let what = if self.fun().locals[*i].1 == Ty::Vec {

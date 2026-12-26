@@ -650,6 +650,7 @@ static float length(VWorld *v, const VItems *l) {
 /* --- parts in lists ------------------------------------------------------------------------------------------------ */
 static V_NEVER_BACK void no_item(VWorld *v, int line, int64_t at, int count) {
     World *w = (World *)v;
+    if (at < 0) fault(v, line, V_NO_NUMBER);
     if (count) snprintf(w->why_text, sizeof w->why_text, "There is no item %d in this list. It has %d, and the first one is 0", (int)at, count);
     else snprintf(w->why_text, sizeof w->why_text, "There is no item %d in this list. It is empty", (int)at);
     fault(v, line, w->why_text);

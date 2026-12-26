@@ -245,9 +245,10 @@ static inline int64_t v_at(VWorld *w, int count, int64_t i, int line) {
     if ((uint64_t)i >= (uint64_t)count) w->rt->no_item(w, line, i, count);
     return i;
 }
+#define V_NO_NUMBER "An item is found by a whole number from 0 on"
 #define V_MOST_ITEMS 16777216.0f /* up to here, every whole number has a float of its own */
 static inline int64_t v_find(VWorld *w, int count, float at, int line) {
-    if (!(at >= 0 && at < V_MOST_ITEMS) || (float)(int32_t)at != at) w->rt->fault(w, line, "An item is found by a whole number from 0 on");
+    if (!(at >= 0 && at < V_MOST_ITEMS) || (float)(int32_t)at != at) w->rt->fault(w, line, V_NO_NUMBER);
     return v_at(w, count, (int32_t)at, line);
 }
 /* Whether a change to an item has to be written down first. */
