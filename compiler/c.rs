@@ -767,7 +767,7 @@ impl C<'_> {
                 // the loop goes through the list as it is now, and needs a copy only if that can change
                 let changed = self.rewritten(body);
                 let copy = list.at.iter().any(|l| changed.contains(l));
-                let (list, item) = (self.place(list, 0, line), self.local(*item));
+                let (mut list, item) = (self.place(list, 0, line), self.local(*item));
                 self.states += 1;
                 let n = self.states;
                 let (t, skip) = match store {
@@ -775,10 +775,16 @@ impl C<'_> {
                     Store::Vecs => ("VVec", String::new()),
                     _ => ("VLink", format!("\nif (!{}) continue;", self.is_one(kinds, &item))),
                 };
+                if store == Store::Links {
+                    self.line(line, &format!("{{ VItems *const p{n}_ = &{list}; v_tidy(w, p{n}_);"));
+                    list = format!("*p{n}_")
+                } else {
+                    self.put("{")
+                }
                 self.line(
                     line,
                     &format!(
-                        "{{ const VItems l{n}_ = {list}; const {t} *const at{n}_ = {};\n\
+                        "const VItems l{n}_ = {list}; const {t} *const at{n}_ = {};\n\
                          for (int i{n}_ = 0; i{n}_ < l{n}_.count; i{n}_++) {{\nv_spend(w, {line});\n{item} = at{n}_[i{n}_];{skip}",
                         if copy { format!("w->rt->copy(w, &l{n}_, sizeof({t}))") } else { format!("l{n}_.at") }
                     ),
@@ -877,13 +883,13 @@ impl C<'_> {
                         let ((list, keeps), at) = (self.list(list, line), self.expr(at, line));
                         let then = then.replace(" l_,", &format!(" &{list},"));
                         format!(
-                            "{{ {first}const int64_t i_ = v_at(w, {list}.count, {at}, {line}); const int keeps_ = {keeps}; (void)keeps_;{then} }}"
+                            "{{ {first}const int64_t i_ = v_at(w, {list}.count, {at}, {line}); VBlock *const keeps_ = {keeps}; (void)keeps_;{then} }}"
                         )
                     }
                     None => {
                         let list = self.place(list, 0, line);
                         format!(
-                            "{{ {first}VItems *const l_ = &{list}; const int i_ = v_one_more(w, l_, &rows{r});{then} }}"
+                            "{{ {first}VItems *const l_ = &{list}; const int i_ = v_one_more(w, l_, &rows{r}, {line});{then} }}"
                         )
                     }
                 };
@@ -982,7 +988,7 @@ impl C<'_> {
                 let (t, rows) = (self.item(p).0, self.rows(p));
                 let (p, x) = (self.place(p, 0, line), self.expr(x, line));
                 format!(
-                    "{{ const {t} n_ = {x}; VItems *const l_ = &{p}; const int i_ = v_one_more(w, l_, &{rows}); (({t} *)l_->at)[i_] = n_; }}"
+                    "{{ const {t} n_ = {x}; VItems *const l_ = &{p}; const int i_ = v_one_more(w, l_, &{rows}, {line}); (({t} *)l_->at)[i_] = n_; }}"
                 )
             }
             Act::Remove(p, x) => {

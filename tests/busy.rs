@@ -1,11 +1,12 @@
 //! Random games with everything in them: loops in loops, lists, objects that make and destroy each other, touching,
 //! tasks, effects and errors. Compiled code and the simple model in model/mod.rs play them side by side, and after
-//! every tick everything has to be the same, bit for bit. `GAMES=1000 cargo test -p juke --test busy` plays
+//! every tick everything has to be the same, bit for bit. In some ticks the turns are nearly used up when the games begin,
+//! so that they stop in the middle, and both have to stop at the same turn. `GAMES=1000 cargo test -p juke --test busy` plays
 //! more of them, and `FROM=500` begins at another one.
 #[path = "model/mod.rs"]
 mod model;
 use juke::{Link, Options, Speed, Value, World, check::check, ir};
-use model::{Cell, Event, Id, Model};
+use model::{Cell, Event, Id, Model, TURNS};
 
 struct Rng(u64);
 impl Rng {
@@ -567,7 +568,7 @@ return worth
     for kind in 0..3 {
         let friend = KINDS[(kind + 1) % 3];
         out += &format!(
-            "object {} {{\ntuning {{ t0 = {:?} }}\nbody: Body(radius: {:?}m)\nlife: Life(most: {})\nn0 = 0\nn1 = 1\nn2 = 2.5\nv: Direction\nflag = false\nclock: Stopwatch\npause: Countdown\nother: {friend}?\nxs: list of number\nspots: list of Place\nfriends: list of {friend}\nthings: list of Thing\n",
+            "object {} {{\ntuning {{ t0 = {:?} }}\nbody: Body(radius: {:?}m)\nlife: Life(most: {})\nspend = 0\nn0 = 0\nn1 = 1\nn2 = 2.5\nv: Direction\nflag = false\nclock: Stopwatch\npause: Countdown\nother: {friend}?\nxs: list of number\nspots: list of Place\nfriends: list of {friend}\nthings: list of Thing\n",
             KINDS[kind],
             r.below(50) as f32 / 8.0,
             (1 + r.below(8)) as f32 / 10.0,
@@ -621,7 +622,7 @@ return worth
             (a.place, a.left) = (if item.is_some() { Where::Touch } else { Where::Update }, 10);
             a.here = item.into_iter().collect();
             // so that every single turn can be seen from outside
-            a.line(format!("on {event} {{\ncue(\"a turn\")\nif xs.count < 1 {{ xs.add(2) }}\nif spots.count < 1 {{ spots.add(body.place) }}\nif things.count < 1 {{ things.add(Thing()) }}"));
+            a.line(format!("on {event} {{\nif spend > 0 {{ for each turn in 1 to spend {{ }} }}\ncue(\"a turn\")\nif xs.count < 1 {{ xs.add(2) }}\nif spots.count < 1 {{ spots.add(body.place) }}\nif things.count < 1 {{ things.add(Thing()) }}"));
             a.block(2);
             a.out.pop();
             a.block(2)
@@ -772,10 +773,11 @@ impl Pair {
 fn busy_games_go_the_same_way_as_in_the_simple_model() {
     let number = |name: &str, usual: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
     let (from, games) = (number("FROM", 0), number("GAMES", 25));
-    let (mut ticks, mut turns, mut made, mut gone, mut tasks, mut said, mut refused, mut long) =
-        (0, 0, 0, 0, 0, 0, 0, 0);
+    let (mut ticks, mut turns, mut made, mut gone, mut tasks, mut said, mut refused, mut long, mut all_long) =
+        (0, 0, 0, 0, 0, 0, 0, 0, 0);
     for seed in from..from + games {
         let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let mut near = Rng((seed + 1).wrapping_mul(0xd1b5_4a32_d192_ed03));
         let src = write_game(&mut r);
         let program = match check(&src) {
             Ok(p) => p,
@@ -833,20 +835,32 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
                 }
                 _ => {}
             }
+            // some have few turns left, and sometimes three use up so many that the whole tick has few
+            let all = g.all();
+            let few = near.one_in(4);
+            let greedy = if few && near.one_in(2) { 3 } else { 0 };
+            for (i, (a, b)) in all.into_iter().enumerate() {
+                let spend = match few && (i <= greedy || near.one_in(3)) {
+                    true if i < greedy => TURNS as f32,
+                    true => (TURNS - near.below(300) as i64) as f32,
+                    false => 0.0,
+                };
+                let kind = g.model.objects().iter().find(|o| o.id == a).unwrap().kind;
+                let c = g.model.column(kind, "spend");
+                g.model.obj_mut(a).cells[c] = Cell::Num(spend);
+                assert!(g.world.set(b, "spend", Value::Num(spend)))
+            }
             g.model.tick();
             assert!(g.world.tick(&[]));
             ticks += 1;
             turns += g.model.objects().len();
             tasks += g.model.live_tasks();
             said += g.model.messages.iter().filter(|m| m.contains(" stopped at line ")).count();
+            long += g.model.messages.iter().filter(|m| m.contains("This ran too long")).count();
+            all_long += g.model.messages.iter().filter(|m| m.contains("together ran too long")).count();
             made += g.model.events().iter().filter(|e| matches!(e, Event::Made(_))).count();
             gone += g.model.events().iter().filter(|e| matches!(e, Event::Gone(_))).count();
             if let Err(e) = g.compare() {
-                // the model has all the time in the world, so a list that grows and grows ends a game early
-                if std::iter::from_fn(|| g.world.next_message()).any(|m| m.text.contains("ran too long")) {
-                    long += 1;
-                    break;
-                }
                 let file = std::env::temp_dir().join("juke-busy.jk");
                 let _ = std::fs::write(&file, &src);
                 panic!("game {seed}, tick {t}, written to {}: {e}", file.display())
@@ -854,7 +868,8 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
         }
     }
     println!(
-        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {refused} games refused, {long} grew too long"
+        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {long} steps and {all_long} more ran too long, {refused} games refused"
     );
-    assert!(refused * 5 <= games && long * 5 <= games, "{refused} of {games} were not right, and {long} grew too long");
+    assert!(refused * 5 <= games, "{refused} of {games} were not right");
+    assert!(games < 25 || long > 100 && all_long > 100, "{long} and {all_long}");
 }
