@@ -205,8 +205,24 @@ fn text(raw: &[c_char]) -> String {
     // SAFETY: the runtime ends every text with a zero byte, inside of the array.
     unsafe { CStr::from_ptr(raw.as_ptr()) }.to_string_lossy().into_owned()
 }
-fn c_text(s: &str) -> CString {
-    CString::new(s.split('\0').next().unwrap_or_default()).expect("no zero byte")
+/// A name for the runtime. Almost all are short, and those need no memory of their own.
+struct CText {
+    short: [u8; 64],
+    long: Option<CString>,
+}
+impl CText {
+    fn as_ptr(&self) -> *const c_char {
+        self.long.as_ref().map_or(self.short.as_ptr().cast(), |l| l.as_ptr())
+    }
+}
+fn c_text(s: &str) -> CText {
+    let s = s.split('\0').next().unwrap_or_default();
+    let mut short = [0; 64];
+    let long = (s.len() >= short.len()).then(|| CString::new(s).expect("no zero byte"));
+    if long.is_none() {
+        short[..s.len()].copy_from_slice(s.as_bytes())
+    }
+    CText { short, long }
 }
 
 pub struct Options {
