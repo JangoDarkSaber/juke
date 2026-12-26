@@ -27,7 +27,18 @@ struct C<'a> {
     shapes: Vec<Lists>,
     /// Lists of the object whose turn it is that stay as long as they are around here, and what they are called in C.
     held: Vec<((usize, usize), String)>,
+    /// For each function, the kinds of objects that can be made in it, or in whatever it calls. That can move the fields
+    /// of everyone of that kind in memory.
+    makes: Vec<BTreeSet<usize>>,
+    /// Which functions are called in a loop.
+    in_loop: Vec<bool>,
+    /// For those, the fields of the object that the loop tells them the place of. Nothing if there are too many.
+    lent: Vec<Option<BTreeSet<usize>>>,
+    /// While the places of the object's fields are known: those that have been asked for.
+    fields: Option<BTreeSet<usize>>,
 }
+/// More fields than this are not handed over.
+const FEW: usize = 8;
 /// By kind and column.
 type Lists = BTreeSet<(usize, usize)>;
 
@@ -53,18 +64,35 @@ pub fn write(p: &Program, file: &str) -> String {
         many: false,
         shapes: vec![Lists::new(); p.funs.len()],
         held: vec![],
+        makes: vec![BTreeSet::new(); p.funs.len()],
+        in_loop: vec![false; p.funs.len()],
+        lent: vec![Some(BTreeSet::new()); p.funs.len()],
+        fields: None,
     };
     loop {
-        let all: Vec<_> = p.funs.iter().map(|f| c.reshaped(&f.body)).collect();
-        if all == c.shapes {
+        let shapes: Vec<_> = p.funs.iter().map(|f| c.reshaped(&f.body)).collect();
+        let makes: Vec<_> = p.funs.iter().map(|f| c.made(&f.body)).collect();
+        let before = c.in_loop.clone();
+        for f in 0..p.funs.len() {
+            c.mark_loops(&p.funs[f].body, before[f])
+        }
+        if (&shapes, &makes, &before) == (&c.shapes, &c.makes, &c.in_loop) {
             break;
         }
-        c.shapes = all
+        (c.shapes, c.makes) = (shapes, makes)
     }
-    for f in 0..p.funs.len() {
-        c.f = f;
-        if !is_simple(p, f) {
-            c.function()
+    // which fields a function asks for is known once it is written, and then whoever calls it has to be written again
+    loop {
+        (c.out, c.helpers, c.reach) = (String::new(), String::new(), BTreeMap::new());
+        let before = c.lent.clone();
+        for f in 0..p.funs.len() {
+            c.f = f;
+            if !is_simple(p, f) {
+                c.function()
+            }
+        }
+        if c.lent == before {
+            break;
         }
     }
     for (k, kind) in p.kinds.iter().enumerate() {
@@ -163,6 +191,10 @@ fn code(s: Store) -> u8 {
         Store::Parts(_) => 8,
     }
 }
+fn waits(b: &[Stmt]) -> bool {
+    let one = |s: &Stmt| matches!(s.kind, St::Wait(_) | St::Slide { .. });
+    b.iter().any(|s| one(s) || s.kind.inner().into_iter().any(waits))
+}
 fn local(f: &Fun, i: usize) -> String {
     format!("{}_{i}", f.locals[i].0)
 }
@@ -211,6 +243,9 @@ impl C<'_> {
         if self.list_of(i).is_some() {
             s += ", const VHeld *l_"
         }
+        for c in self.lent_to(i) {
+            let _ = write!(s, ", {} *const f{c}_", stored(self.p.kinds[f.kind.expect("kind")].columns[c].store));
+        }
         for l in 0..f.params {
             let _ = write!(s, ", {} {}", c_type(f.locals[l].1), local(f, l));
         }
@@ -244,7 +279,11 @@ impl C<'_> {
         let p = self.p;
         let mine = self.list_of(self.f).filter(|l| !self.shapes[self.f].contains(l));
         self.held = mine.into_iter().map(|l| (l, "(*l_)".to_string())).collect();
+        self.fields = self.takes_fields(self.f).then(BTreeSet::new);
         self.block(&p.funs[self.f].body);
+        if let Some(all) = self.fields.take() {
+            self.lent[self.f] = (all.len() <= FEW).then_some(all)
+        }
         if is_task {
             self.put("}")
         }
@@ -294,6 +333,38 @@ impl C<'_> {
         let (list, _) = self.p.funs[i].name.split_once("[].")?;
         let list = list.strip_prefix(&*self.p.kinds[kind].name)?.strip_prefix('.')?;
         Some((kind, self.p.kinds[kind].columns.iter().position(|c| c.name == list)?))
+    }
+    /// Whether whoever calls this tells it where the object's fields are, and which.
+    fn takes_fields(&self, i: usize) -> bool {
+        let f = &self.p.funs[i];
+        let stay = f.kind.is_some_and(|k| !self.makes[i].contains(&k));
+        self.in_loop[i] && stay && !f.is_task && !f.facts.calls_itself && self.lent[i].is_some()
+    }
+    fn lent_to(&self, i: usize) -> Vec<usize> {
+        let all = if self.takes_fields(i) { self.lent[i].as_ref() } else { None };
+        all.into_iter().flatten().copied().collect()
+    }
+    fn mark_loops(&mut self, b: &[Stmt], inside: bool) {
+        for s in b {
+            if let St::Call(_, c) = &s.kind {
+                c.funs.iter().for_each(|f| self.in_loop[f.1] |= inside)
+            }
+            let inside = inside || !matches!(s.kind, St::If(..));
+            s.kind.inner().into_iter().for_each(|b| self.mark_loops(b, inside))
+        }
+    }
+    /// The kinds of objects that can be made in here.
+    fn made(&self, b: &[Stmt]) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        for s in b {
+            match &s.kind {
+                St::Make { kind, .. } => _ = out.insert(*kind),
+                St::Call(_, c) => c.funs.iter().for_each(|f| out.extend(self.makes[f.1].iter().copied())),
+                _ => {}
+            }
+            s.kind.inner().into_iter().for_each(|b| out.extend(self.made(b)))
+        }
+        out
     }
     /// The lists that can become longer or shorter in here, whoever has them.
     fn reshaped(&self, b: &[Stmt]) -> Lists {
@@ -350,14 +421,7 @@ impl C<'_> {
     /// Asks once where the lists are that a loop looks into, and how long they are. Only for those that the loop cannot
     /// make longer or shorter, and not in a loop that waits.
     fn hold(&mut self, s: &Stmt) {
-        fn waits(b: &[Stmt]) -> bool {
-            let one = |s: &Stmt| matches!(s.kind, St::Wait(_) | St::Slide { .. });
-            b.iter().any(|s| one(s) || s.kind.inner().into_iter().any(waits))
-        }
         let all = std::slice::from_ref(s);
-        if waits(all) {
-            return;
-        }
         let mut lists = Lists::new();
         self.looked_into(all, &mut lists);
         let changed = self.reshaped(all);
@@ -392,13 +456,32 @@ impl C<'_> {
                 self.stmt(s);
                 continue;
             }
-            // a loop
+            // a loop. One that waits begins again somewhere else, and knows nothing from before
+            let all = std::slice::from_ref(s);
+            if waits(all) {
+                self.stmt(s);
+                continue;
+            }
+            let kind = self.fun().kind.expect("kind");
+            let find_fields = self.fields.is_none() && !self.made(all).contains(&kind);
+            if find_fields {
+                self.fields = Some(BTreeSet::new())
+            }
             let before = self.held.len();
             self.put("{");
+            let start = self.out.len();
             self.hold(s);
             self.stmt(s);
             self.put("}");
-            self.held.truncate(before)
+            self.held.truncate(before);
+            if find_fields {
+                let one = |c: usize| {
+                    let t = stored(self.p.kinds[kind].columns[c].store);
+                    format!("{t} *const f{c}_ = &V_AT({t}, {kind}, {c})[row_];\n")
+                };
+                let all: String = self.fields.take().into_iter().flatten().map(one).collect();
+                self.out.insert_str(start, &all)
+            }
         }
     }
     /// An `if` that only decides which value is kept becomes just that, so that a processor can do many at once.
@@ -523,11 +606,24 @@ impl C<'_> {
                     },
                     None => String::new(),
                 };
+                // and code that is called in a loop, where the fields are that it asks for
+                let fields = |c: &mut Self, f: usize, row: &str| -> String {
+                    let k = c.p.funs[f].kind.expect("kind");
+                    let all = c.lent_to(f);
+                    let one = |i: usize| match &mut c.fields {
+                        Some(known) if row == "row_" => {
+                            known.insert(i);
+                            format!(", f{i}_")
+                        }
+                        _ => format!(", &V_AT({}, {k}, {i})[{row}]", stored(c.p.kinds[k].columns[i].store)),
+                    };
+                    all.into_iter().map(one).collect()
+                };
                 let into = into.map(|i| format!("{} = ", self.local(i))).unwrap_or_default();
                 match &c.who {
                     Who::Me => {
                         let f = c.funs[0].1;
-                        let list = list(self, f, "row_");
+                        let list = list(self, f, "row_") + &fields(self, f, "row_");
                         self.line(line, &format!("{into}{}(w, b, row_{list}{args});", self.name(f)))
                     }
                     Who::Link(l) => {
@@ -536,7 +632,8 @@ impl C<'_> {
                             .funs
                             .iter()
                             .map(|(k, f)| {
-                                let list = list(self, *f, &format!("v_row(w, {l})"));
+                                let row = format!("v_row(w, {l})");
+                                let list = list(self, *f, &row) + &fields(self, *f, &row);
                                 format!(
                                     "case {}: {into}{}(w, b, v_row(w, {l}){list}{args}); break; ",
                                     k.expect("kind"),
@@ -936,6 +1033,10 @@ impl C<'_> {
                 let (k, c) = p.at[0];
                 if self.many {
                     return format!("c{}_[row_]", c + axis);
+                }
+                if let Some(known) = &mut self.fields {
+                    known.insert(c + axis);
+                    return format!("(*f{}_)", c + axis);
                 }
                 format!("V_AT({}, {k}, {})[row_]", stored(self.p.kinds[k].columns[c].store), c + axis)
             }

@@ -129,11 +129,11 @@ fn memory(count: usize, sources: &[(String, String)]) {
         )
     }
 }
-/// Where the time goes, for the scene in which everybody is seen: the three steps one by one.
-fn steps(count: usize, sources: &[(String, String)]) {
-    let scene = Scene::new(count, 1.0, 16);
+/// Where the time goes: the three steps one by one, with nothing else in between.
+fn steps(count: usize, seen: f32, sources: &[(String, String)]) {
+    let scene = Scene::new(count, seen, 16);
     let each = |t: f64| t / count as f64;
-    println!("\n### The steps: {count} sprites, all seen, nanoseconds for each sprite\n");
+    println!("\n### The steps: {count} sprites, {:.0}% seen, nanoseconds for each sprite\n", seen * 100.0);
     println!("| | Find | Count | Write | One array to rows |\n| --- | --- | --- | --- | --- |");
     let line = |name: &str, one: &mut dyn FnMut() -> [f64; 4]| {
         let mut all: [Vec<f64>; 4] = Default::default();
@@ -214,7 +214,8 @@ fn main() {
     speed("Half of them are seen", Scene::new(sprites, 0.5, 16), &sources);
     speed("Most of them are left out", Scene::new(sprites, 0.1, 16), &sources);
     speed("Another image or layer from sprite to sprite, 1,024 of them", Scene::new(sprites, 1.0, 256), &sources);
-    steps(sprites, &sources);
+    steps(sprites, 1.0, &sources);
+    steps(sprites, 0.1, &sources);
     memory(sprites, &sources);
     interface(&sources[0].1)
 }
