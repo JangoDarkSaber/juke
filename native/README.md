@@ -90,6 +90,8 @@ object Shop {
 }
 ```
 
+A list of parts owns them, and a list of objects only leads to them. [Rule 2](../docs/rules.md) has the difference, and [rule 4](../docs/rules.md) says what a name such as `first` means when the list becomes longer or shorter, or is cleared or filled again.
+
 What a list lends cannot be kept: it cannot be given back by a function, and after a `wait` it has to be looked up again. The compiler refuses the rest. Every field has an array of its own, all of them in one piece of memory.
 
 Beyond that:

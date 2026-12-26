@@ -532,3 +532,138 @@ object Boss {
         }
     }
 }
+
+/// A part is owned by the list that it is in, and an object by nobody: every list of objects only leads to them.
+#[test]
+fn a_list_owns_its_parts_and_only_leads_to_objects() {
+    let src = "
+part Coin { worth = 1 }
+object Dog { age = 1 }
+object Home {
+    step = 0
+    mine: list of Coin
+    yours: list of Coin
+    dogs: list of Dog
+    same_dogs: list of Dog
+    other: Home?
+    seen = 0
+    on update {
+        step += 1
+        if step == 1 {
+            mine.add(Coin(worth: 5))
+            yours.add(mine[0])              // a second coin
+            mine[0].worth = 9
+            for each dog in all(Dog) {
+                dogs.add(dog)
+                same_dogs.add(dog)          // the same dog
+            }
+            for each dog in dogs { dog.age += 10 }
+        }
+        if step == 2 {
+            for each dog in same_dogs { if dog.age > 20 { destroy dog } }
+            mine.clear()
+        }
+        seen = 0
+        for each dog in same_dogs { seen += dog.age }
+    }
+}";
+    let mut w = world(src);
+    let (home, dogs) = (w.spawn("Home", "h", 0).unwrap(), [1.0, 20.0].map(|_| w.spawn("Dog", "d", 0).unwrap()));
+    set(&mut w, dogs[1], "age", 20.0);
+    run(&mut w, 1);
+    assert_eq!((nums(&w, home, "mine.worth"), nums(&w, home, "yours.worth")), (vec![9.0], vec![5.0]), "two coins");
+    assert_eq!((num(&w, dogs[0], "age"), num(&w, dogs[1], "age")), (11.0, 30.0), "one dog, whoever asks");
+    assert_eq!(num(&w, home, "seen"), 41.0);
+    run(&mut w, 2);
+    // whoever is destroyed is gone from every list, and a list that lets go of a part destroys only its own
+    assert_eq!((w.list(home, "dogs").unwrap().len(), w.list(home, "same_dogs").unwrap().len()), (1, 1));
+    assert_eq!((nums(&w, home, "mine.worth"), nums(&w, home, "yours.worth")), (vec![], vec![5.0]));
+    assert!(!w.exists(dogs[1]) && num(&w, home, "seen") == 11.0);
+    // when the owner goes, its parts go with it, and the dogs stay
+    w.despawn(home);
+    assert!(w.exists(dogs[0]) && w.numbers_in(home, "yours.worth").is_none())
+}
+
+/// `let coin = coins[1]` is a name for that place in the list. It follows the list to other memory, it never leads to
+/// memory that is gone, and it never brings back what was there before.
+#[test]
+fn a_borrowed_part_is_a_place_in_its_list() {
+    let src = "
+part Coin { worth = 1
+    function twice() { return worth * 2 }
+    function empty(home: Home) { home.coins.clear()
+        return worth }
+    function grow(home: Home) { home.coins.resize(500)
+        return worth }
+}
+object Home {
+    coins: list of Coin
+    out = 0
+    function wipe() { coins.clear() }
+    on update {
+        coins.clear()
+        for each i in 1 to 3 { coins.add(Coin(worth: i * 10)) }
+        let coin = coins[1]
+        CODE
+    }
+}";
+    let gone = |has: &str| Err(format!("There is no item 1 in this list. {has}"));
+    let (one, none) = ("It has 1, and the first one is 0", "It is empty");
+    for (at, (code, want)) in [
+        // longer: it is still there, although the list has got other memory
+        ("coins.resize(500)\n out = coin.worth", Ok(20.0)),
+        ("coins.resize(500)\n coin.worth = 7\n out = coins[1].worth", Ok(7.0)),
+        ("for each i in 1 to 200 { coins.add(coin) }\n out = coin.worth + coins[202].worth", Ok(40.0)),
+        ("out = coin.grow(self)", Ok(20.0)),
+        // shorter: it stays as long as its place is in the list
+        ("coins.resize(2)\n out = coin.worth", Ok(20.0)),
+        ("coins.resize(1)\n out = coin.worth", gone(one)),
+        ("coins.resize(1)\n coin.worth = 5", gone(one)),
+        ("coins.resize(1)\n coin.worth += 5", gone(one)),
+        ("coins.resize(1)\n out = coin.twice()", gone(one)),
+        ("coins.resize(1)\n coins.add(coin)", gone(one)),
+        // emptied, here, in a function and by the part itself
+        ("coins.clear()\n out = coin.worth", gone(none)),
+        ("wipe()\n out = coin.worth", gone(none)),
+        ("out = coin.empty(self)", gone(none)),
+        // a place that is filled again has what is in it now, and nothing of what was
+        ("coins.resize(1)\n coins.resize(3)\n out = coin.worth", Ok(1.0)),
+        ("coins.clear()\n coins.add(Coin())\n coins.add(Coin(worth: 99))\n out = coin.worth", Ok(99.0)),
+        // replaced
+        ("coins[1] = Coin(worth: 77)\n out = coin.worth", Ok(77.0)),
+        ("coins[1] = coins[2]\n out = coin.worth\n coins[2].worth = 0", Ok(30.0)),
+        ("coins[1] = coin\n out = coin.worth", Ok(20.0)),
+        // two names for one place
+        ("let same = coin\n same.worth = 3\n out = coin.worth", Ok(3.0)),
+        // the same in loops
+        ("out = 0\n for each c in coins { coins.resize(400)\n out += c.worth }", Ok(60.0)),
+        ("out = 0\n for each c in coins { coins.resize(1)\n out += c.worth }", Ok(10.0)),
+        ("out = 0\n for each c in coins { coins.clear()\n out += 1 }", Ok(1.0)),
+        ("for each c in coins { coins.resize(1)\n coins.clear()\n coins.resize(1)\n out = c.worth }", Ok(1.0)),
+        ("for each c in coins { if c.worth == 20 { coins.resize(1)\n out = c.worth } }", gone(one)),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let speed = if at % 2 == 0 { Speed::Edit } else { Speed::Play };
+        let mut w = World::new(&src.replace("CODE", code), Options { speed, ..Default::default() })
+            .unwrap_or_else(|e| panic!("{code}: {}", e.message));
+        let h = w.spawn("Home", "h", 0).unwrap();
+        assert!(w.set_numbers_in(h, "coins.worth", &[4.0, 5.0]));
+        run(&mut w, 1);
+        let said = said(&mut w);
+        match want {
+            Ok(v) => assert_eq!((num(&w, h, "out"), &said[..]), (v, &[][..]), "{code}"),
+            Err(why) => {
+                assert!(matches!(&said[..], [one] if one.ends_with(&why)), "{code}: {said:?}");
+                assert_eq!((nums(&w, h, "coins.worth"), num(&w, h, "out")), (vec![4.0, 5.0], 0.0), "{code}: put back")
+            }
+        }
+    }
+    // a name for a place cannot be given another part. The place can
+    let refused = check(&src.replace("CODE", "coin = Coin()")).expect_err("refused").message;
+    assert_eq!(
+        refused,
+        "coin stands for something in a list. Change its fields, or write to its place, as in sprites[3] ="
+    );
+}
