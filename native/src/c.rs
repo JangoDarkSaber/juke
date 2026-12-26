@@ -554,14 +554,15 @@ impl C<'_> {
             }
             St::SetItem(item, x) => {
                 let (x, to) = (self.expr(x, line), self.item_at(item, 0, line));
-                let store = self.item_store(item);
-                self.line(line, &format!("{{ const {} n_ = {x}; {} }}", stored(store), self.set(store, &to, "n_")))
+                let (t, list) = (stored(self.item_store(item)), self.place(&item.list, 0, line));
+                self.line(line, &format!("{{ const {t} n_ = {x}; {} }}", self.set_in(&list, &to, "n_")))
             }
             St::SetItemVec(item, x) => {
                 let x = self.expr(x, line);
                 let all = [0, 1, 2].map(|a| self.item_at(item, a, line));
+                let list = self.place(&item.list, 0, line);
                 let sets: String =
-                    (0..3).map(|i| self.set(Store::Num, &all[i], ["n_.x", "n_.y", "n_.z"][i]) + " ").collect();
+                    (0..3).map(|i| self.set_in(&list, &all[i], ["n_.x", "n_.y", "n_.z"][i]) + " ").collect();
                 self.line(line, &format!("{{ const VVec n_ = {x}; {sets}}}"))
             }
             St::PutItem { list, at, values } => {
@@ -575,18 +576,14 @@ impl C<'_> {
                         let to = format!("V_FIELD({t}, l_, {})[i_]", rows.offset(f + j));
                         let v = if *vec { format!("a{i}_.{axis}") } else { format!("a{i}_") };
                         // nobody has seen what is new, so there is nothing to put back
-                        let set = if at.is_some() {
-                            self.set(rows.fields[*f].store, &to, &v)
-                        } else {
-                            format!("{to} = {v};")
-                        };
+                        let set = if at.is_some() { self.set_in("*l_", &to, &v) } else { format!("{to} = {v};") };
                         let _ = write!(then, " {set}");
                     }
                 }
                 let list = self.place(list, 0, line);
                 let i = match at {
                     Some(at) => format!("v_at(w, l_, {}, {line})", self.expr(at, line)),
-                    None => format!("w->rt->one_more(w, l_, &rows{r})"),
+                    None => format!("v_one_more(w, l_, &rows{r})"),
                 };
                 self.line(line, &format!("{{ {first}VItems *const l_ = &{list}; const int64_t i_ = {i};{then} }}"))
             }
@@ -679,19 +676,21 @@ impl C<'_> {
                 format!("w->rt->cue(w, {me}, {});", self.expr(t, line))
             }
             Act::Destroy(x) => format!("w->rt->destroy(w, {});", self.expr(x, line)),
-            Act::Add(p, x) | Act::Remove(p, x) => {
+            Act::Add(p, x) => {
+                let (t, rows) = (self.item(p).0, self.rows(p));
+                let (p, x) = (self.place(p, 0, line), self.expr(x, line));
+                format!(
+                    "{{ const {t} n_ = {x}; VItems *const l_ = &{p}; const int i_ = v_one_more(w, l_, &{rows}); (({t} *)l_->at)[i_] = n_; }}"
+                )
+            }
+            Act::Remove(p, x) => {
                 let (t, kind) = self.item(p);
                 let (p, x) = (self.place(p, 0, line), self.expr(x, line));
-                let what = if matches!(a, Act::Add(..)) { "add" } else { "remove" };
-                format!("{{ const {t} n_ = {x}; w->rt->{what}(w, &{p}, &n_, {kind}); }}")
+                format!("{{ const {t} n_ = {x}; w->rt->remove(w, &{p}, &n_, {kind}); }}")
             }
             Act::Empty(p) => format!("w->rt->empty(w, &{});", self.place(p, 0, line)),
             Act::Resize(p, n) => {
-                let rows = match self.p.kinds[p.at[0].0].columns[p.at[0].1].store {
-                    Store::Parts(r) => format!("rows{r}"),
-                    Store::Nums => "V_ROWS_OF_NUMBERS".into(),
-                    _ => "V_ROWS_OF_VECTORS".into(),
-                };
+                let rows = self.rows(p);
                 let (n, p) = (self.expr(n, line), self.place(p, 0, line));
                 format!("w->rt->resize(w, &{p}, {n}, &{rows}, {line});")
             }
@@ -746,6 +745,19 @@ impl C<'_> {
             Store::Vecs => ("VVec", "V_VECS"),
             _ => ("VLink", "V_LINKS"),
         }
+    }
+    fn rows(&self, p: &Place) -> String {
+        match self.p.kinds[p.at[0].0].columns[p.at[0].1].store {
+            Store::Parts(r) => format!("rows{r}"),
+            Store::Nums => "V_ROWS_OF_NUMBERS".into(),
+            Store::Vecs => "V_ROWS_OF_VECTORS".into(),
+            _ => "V_ROWS_OF_LINKS".into(),
+        }
+    }
+    /// Changes something in a list, and writes down what it was if this can be part of a step that fails, and if the
+    /// step has not got the memory for this list itself.
+    fn set_in(&self, list: &str, to: &str, v: &str) -> String {
+        if self.fun().facts.undo { format!("V_PUT(w, &{list}, {to}, {v});") } else { format!("{to} = {v};") }
     }
     fn item_store(&self, i: &Item) -> Store {
         match (self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store, i.field) {

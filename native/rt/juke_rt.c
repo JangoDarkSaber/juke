@@ -39,7 +39,10 @@ typedef struct VEvent { uint32_t what, reserved; VLink object; uint64_t host_id;
 /* Who touches whom, for those who want to know. */
 typedef struct Touch { VLink a, b; int kind, which; } Touch;
 typedef struct VRefusal { int32_t line; char message[512], field[192], task[96], owner[64]; } VRefusal;
-typedef struct Later { void *if_kept, *if_undone; } Later;
+typedef struct Later { void *if_kept, *if_undone; int is_list; } Later;
+/* Memory of a list that nobody needs at the moment. The next list that needs some gets it. */
+typedef struct Spare { VBlock *block; int64_t since; } Spare;
+enum { MOST_SPARE = 64, SPARE_BYTES = 256 };
 typedef struct Fault { char text[256]; int64_t tick; } Fault;
 typedef struct World {
     VWorld v;
@@ -72,6 +75,8 @@ typedef struct World {
     int move_count, move_room;
     Later *later;
     int later_count, later_room;
+    Spare spare[MOST_SPARE];
+    int spare_count;
     jmp_buf stop;
     int fault_line;
     const char *why;
@@ -189,6 +194,32 @@ static void moved(World *w, uintptr_t old, size_t size, void *new) {
     }
 }
 #define KEEP(w, place) v_keep(&(w)->v, &(place), sizeof(place))
+/* Memory for a list. What was in it before is still in there. */
+static void *list_memory(World *w, size_t bytes) {
+    int best = -1;
+    for (int i = 0; i < w->spare_count; i++) {
+        const size_t has = w->spare[i].block->bytes;
+        if (has >= bytes && has / 4 <= bytes && (best < 0 || has < w->spare[best].block->bytes)) best = i;
+    }
+    VBlock *b;
+    if (best >= 0) b = w->spare[best].block, w->spare[best] = w->spare[--w->spare_count];
+    else b = more(NULL, sizeof *b + bytes), b->bytes = bytes;
+    b->new_in = w->v.step, b->count_kept_in = 0, b->later = -1;
+    return b + 1;
+}
+static void drop_list(World *w, void *at) {
+    if (!at) return;
+    VBlock *b = (VBlock *)at - 1;
+    if (b->bytes < SPARE_BYTES || w->spare_count == MOST_SPARE) { free(b); return; }
+    w->spare[w->spare_count++] = (Spare){ b, w->v.tick };
+}
+/* Nothing is kept that nobody has needed for two seconds. */
+static void drop_spare(World *w, int64_t before) {
+    int n = 0;
+    for (int i = 0; i < w->spare_count; i++)
+        if (w->spare[i].since < before) free(w->spare[i].block); else w->spare[n++] = w->spare[i];
+    w->spare_count = n;
+}
 static void later(World *w, void *if_kept, void *if_undone) {
     /* until the step is over, its code can still look at it */
     if (!w->in_step) { free(if_kept); return; }
@@ -196,8 +227,25 @@ static void later(World *w, void *if_kept, void *if_undone) {
         w->later_room = w->later_room ? w->later_room * 2 : 64;
         w->later = more(w->later, (size_t)w->later_room * sizeof(Later));
     }
-    w->later[w->later_count++] = (Later){ if_kept, if_undone };
+    w->later[w->later_count++] = (Later){ if_kept, if_undone, 0 };
     w->v.unfinished = 1;
+}
+/* A list gets other memory. The old one is needed until it is certain that this step stays. */
+static void other_memory(World *w, VItems *l, VItems new) {
+    const int careful = w->v.careful;
+    if (careful && l->at && V_BLOCK(l)->new_in == w->v.step) {
+        /* this step has got the old one as well, so it is only in between */
+        const int64_t i = V_BLOCK(l)->later;
+        w->later[i].if_undone = new.at;
+        V_BLOCK(&new)->later = i;
+        drop_list(w, l->at);
+    } else if (careful) {
+        V_BLOCK(&new)->later = w->later_count;
+        later(w, l->at, new.at);
+        w->later[w->later_count - 1].is_list = 1;
+        KEEP(w, *l);
+    } else drop_list(w, l->at);
+    *l = new;
 }
 static void leave(World *, VLink, int tell);
 static void unmake(World *, VLink);
@@ -206,7 +254,7 @@ static void finish_step(VWorld *v) {
     w->said = 0;
     w->sure_events = w->event_count;
     w->made_count = 0;
-    for (int i = 0; i < w->later_count; i++) free(w->later[i].if_kept);
+    for (int i = 0; i < w->later_count; i++) if (w->later[i].is_list) drop_list(w, w->later[i].if_kept); else free(w->later[i].if_kept);
     w->later_count = 0;
     VMessage m;
     while (take_message(&w->new_endings, &m)) *add_message(&w->endings) = m;
@@ -234,7 +282,7 @@ static void undo_step(World *w) {
     for (int i = 1; i <= w->said && i <= w->messages.count; i++)
         w->messages.at[(w->messages.first + w->messages.count - i) % LAST_MESSAGES].was_undone = 1;
     w->said = 0;
-    for (int i = 0; i < w->later_count; i++) free(w->later[i].if_undone);
+    for (int i = 0; i < w->later_count; i++) if (w->later[i].is_list) drop_list(w, w->later[i].if_undone); else free(w->later[i].if_undone);
     while (w->made_count) unmake(w, w->made[--w->made_count]);
     w->event_count = w->sure_events;
     w->later_count = w->new_endings.count = w->doomed_count = v->unfinished = 0;
@@ -487,8 +535,9 @@ static void leave(World *w, VLink who, int tell) {
     v->kinds[p->kind].alive--, w->objects--;
     p->kind = V_LEFT;
 }
-static void drop_cell(const Col *c, int row) {
-    if (c->store >= V_LIST) free(*(void **)(void *)((char *)c->c.data + (size_t)row * WIDTH[c->store]));
+static void drop_cell(World *w, const Col *c, int row) {
+    void *at = c->store >= V_LIST ? *(void **)(void *)((char *)c->c.data + (size_t)row * WIDTH[c->store]) : NULL;
+    if (c->store >= V_NUMS) drop_list(w, at); else free(at);
 }
 /* Clears up after everyone who has left. Those who stay keep their order. */
 static void sweep(World *w) {
@@ -502,7 +551,7 @@ static void sweep(World *w) {
             int at = seen->place[row];
             VPlace *p = &v->places[at];
             if (p->kind == V_LEFT) {
-                for (int i = 0; i < kind->count; i++) drop_cell(kind->cols[i], row);
+                for (int i = 0; i < kind->count; i++) drop_cell(w, kind->cols[i], row);
                 free(p->name);
                 p->name = NULL;
                 p->kind = V_FREE;
@@ -553,27 +602,13 @@ static void spend(VWorld *v, const VItems *l) { v->budget -= l->count >> 3; }
 /* The list as it is now, for a loop. What happens in the loop does not change what it goes through. */
 static void *copy(VWorld *v, const VItems *l, size_t item) {
     if (!l->count) return NULL;
-    void *to = get((size_t)l->count * item);
+    World *w = (World *)v;
+    void *to = list_memory(w, (size_t)l->count * item);
     memcpy(to, l->at, (size_t)l->count * item);
     spend(v, l);
-    later((World *)v, to, to);
+    later(w, to, to);
+    w->later[w->later_count - 1].is_list = 1;
     return to;
-}
-static void add(VWorld *v, VItems *l, const void *item, int what) {
-    World *w = (World *)v;
-    size_t size = item_size(what);
-    if (l->count == l->room) {
-        VItems new = { .room = l->room ? l->room * 2 : 4 };
-        new.at = get((size_t)new.room * size);
-        for (int i = 0; i < l->count; i++)
-            if (what != V_LINKS || v_exists(v, LINK(l, i))) memcpy((char *)new.at + (size_t)new.count++ * size, (char *)l->at + (size_t)i * size, size);
-        spend(v, l);
-        later(w, l->at, v->careful ? new.at : NULL);
-        KEEP(w, *l);
-        *l = new;
-    }
-    KEEP(w, l->count);
-    memcpy((char *)l->at + (size_t)l->count++ * size, item, size);
 }
 /* Whoever is gone is no longer in a list, even while the link is still kept there. Nobody can look for someone who is
  * gone, so there is nothing to check here. */
@@ -588,15 +623,18 @@ static void remove_item(VWorld *v, VItems *l, const void *item, int what) {
     if (i < 0) return;
     size_t size = item_size(what), n = (size_t)(l->count - i) * size;
     char *at = (char *)l->at + (size_t)i * size;
-    v_keep(v, at, n);
-    KEEP((World *)v, l->count);
+    if (v_keeps(v, l)) {
+        v_keep(v, at, n);
+        KEEP((World *)v, l->count);
+    }
     memmove(at, at + size, n - size);
     l->count--;
 }
+/* A list that was full once will be again, so it keeps its room. */
 static void empty(VWorld *v, VItems *l) {
-    later((World *)v, l->at, NULL);
-    KEEP((World *)v, *l);
-    *l = (VItems){ 0 };
+    if (!l->at) return;
+    if (v_keeps(v, l)) other_memory((World *)v, l, (VItems){ list_memory((World *)v, V_BLOCK(l)->bytes), 0, l->room });
+    l->count = 0;
 }
 static int has(VWorld *v, const VItems *l, const void *item, int what) {
     spend(v, l);
@@ -625,20 +663,26 @@ static void begin_with(const VItems *l, const VFieldInfo *f, int from, int to) {
     else if (f->store == V_BOOL) memset(at + from, f->first != 0, (size_t)(to - from));
     else memset(at + (size_t)from * wide(f->store), 0, (size_t)(to - from) * wide(f->store));
 }
-/* Another piece of memory for a list, with everything that was in it. */
+/* More memory for a list, with everything that was in it. Links to those who are gone are left behind. */
 static void move_list(World *w, VItems *l, const VRows *r, int room) {
-    VItems new = { get((size_t)room * r->size), l->count, room };
-    for (int i = 0; l->count && i < r->count; i++)
+    VItems new = { list_memory(w, (size_t)room * r->size), l->count, room };
+    const size_t fits = V_BLOCK(&new)->bytes / r->size;
+    new.room = fits > (size_t)V_MOST_ITEMS ? (int)V_MOST_ITEMS : (int)fits;
+    if (r->fields->store == V_LINKS) {
+        new.count = 0;
+        for (int i = 0; i < l->count; i++) if (v_exists(&w->v, LINK(l, i))) ((VLink *)new.at)[new.count++] = LINK(l, i);
+    } else for (int i = 0; l->count && i < r->count; i++)
         memcpy(array_of(&new, &r->fields[i]), array_of(l, &r->fields[i]), (size_t)l->count * wide(r->fields[i].store));
     spend(&w->v, l);
-    later(w, l->at, w->v.careful ? new.at : NULL);
-    KEEP(w, *l);
-    *l = new;
+    other_memory(w, l, new);
 }
 static int one_more(VWorld *v, VItems *l, const VRows *r) {
     World *w = (World *)v;
     if (l->count == l->room) move_list(w, l, r, l->room ? l->room * 2 : 4);
-    KEEP(w, l->count);
+    if (v_keeps(v, l) && V_BLOCK(l)->count_kept_in != v->step) {
+        KEEP(w, l->count);
+        V_BLOCK(l)->count_kept_in = v->step;
+    }
     return l->count++;
 }
 static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
@@ -646,19 +690,24 @@ static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
     if (!(want >= 0 && want <= V_MOST_ITEMS) || (float)(int32_t)want != want) fault(v, line, "A list cannot be this long");
     const int count = (int32_t)want, before = l->count;
     v->budget -= count >> 3;
-    if (count > l->room) move_list(w, l, r, count);
-    /* what is behind the end can be written over later in this step */
-    for (int i = 0; i < r->count && count < before; i++) {
-        const size_t size = wide(r->fields[i].store);
-        v_keep(v, array_of(l, &r->fields[i]) + (size_t)count * size, (size_t)(before - count) * size);
+    if (count > l->room) {
+        const int half_more = l->room / 2 < (int)V_MOST_ITEMS - l->room ? l->room + l->room / 2 : (int)V_MOST_ITEMS;
+        move_list(w, l, r, count > half_more ? count : half_more);
     }
-    KEEP(w, l->count);
+    if (before && v_keeps(v, l)) {
+        /* what is behind the end can be written over later in this step */
+        for (int i = 0; i < r->count && count < before; i++) {
+            const size_t size = wide(r->fields[i].store);
+            v_keep(v, array_of(l, &r->fields[i]) + (size_t)count * size, (size_t)(before - count) * size);
+        }
+        KEEP(w, l->count);
+    } else if (l->at && v_keeps(v, l)) KEEP(w, l->count);
     l->count = count;
     for (int i = 0; i < r->count && count > before; i++) begin_with(l, &r->fields[i], before, count);
 }
 
 static const VRt RT = { fault, keep_more, finish_step, holds, add_effect, amount, start, stop, need, say,
-                        cue, make, destroy, copy, add, remove_item, empty, has, length, one_more, resize, no_item };
+                        cue, make, destroy, copy, remove_item, empty, has, length, one_more, resize, no_item };
 
 /* --- time ----------------------------------------------------------------------------------------------------- */
 static void clear_order(World *w) {
@@ -676,6 +725,7 @@ static void step(World *w, int careful) {
     w->v.careful = careful && w->undo;
     w->v.log_used = 0;
     w->v.depth = 0;
+    w->v.step++;
     w->in_step = 1;
     v_new_budget(&w->v);
 }
@@ -882,6 +932,7 @@ V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
     touch(w);
     sweep(w);
     clear_order(w);
+    if (w->spare_count) drop_spare(w, v->tick - 2 * v->hz);
     if (w->versions->next) own_events(w), let_go(w);
     return 1;
 }
@@ -1000,18 +1051,18 @@ static int same_rows(const VRows *a, const VRows *b) {
     return same;
 }
 /* An edit has changed what a part in a list holds. Fields that are still there keep their values, and new ones begin. */
-static void change_rows(Col *c, const VRows *new, int lists) {
+static void change_rows(World *w, Col *c, const VRows *new, int lists) {
     if (same_rows(&c->rows, new)) lists = 0;
     for (int row = 0; row < lists; row++) {
         VItems *l = &((VItems *)c->c.data)[row], to = { NULL, l->count, l->count };
         if (!l->at) continue;
-        to.at = get((size_t)to.room * new->size);
+        to.at = list_memory(w, (size_t)to.room * new->size);
         for (int i = 0; i < new->count; i++) {
             const VFieldInfo *f = &new->fields[i], *old = field_info(&c->rows, f->name);
             if (old && old->store == f->store) memcpy(array_of(&to, f), array_of(l, old), (size_t)l->count * wide(f->store));
             else begin_with(&to, f, 0, l->count);
         }
-        free(l->at);
+        drop_list(w, l->at);
         *l = to;
     }
     free_rows(&c->rows);
@@ -1029,8 +1080,8 @@ static Col *new_col(const VColumnInfo *x, int room) {
     if (x->rows) c->rows = own_rows(x->rows);
     return c;
 }
-static void drop_col(const Col *c, int rows) {
-    for (int i = 0; i < rows; i++) drop_cell(c, i);
+static void drop_col(World *w, const Col *c, int rows) {
+    for (int i = 0; i < rows; i++) drop_cell(w, c, i);
     free(c->c.data);
     free(c->c.own);
     free_rows(&c->rows);
@@ -1128,7 +1179,7 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
             const VColumnInfo *x = info ? column_info(info, old->cols[i]->name) : NULL;
             if (x) { cols[x - info->columns] = old->cols[i]; continue; }
             /* older versions still point to it, but no code that can still run looks there */
-            drop_col(old->cols[i], v->kinds[k].rows);
+            drop_col(w, old->cols[i], v->kinds[k].rows);
             free(old->cols[i]);
         }
         for (int r = 0; r < V_ROLES; r++) old->role[r] = -1;
@@ -1137,7 +1188,7 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
             int is_new = !cols[i];
             if (is_new) cols[i] = new_col(x, old->room);
             Col *c = cols[i];
-            if (x->rows && !is_new) change_rows(c, x->rows, v->kinds[k].rows);
+            if (x->rows && !is_new) change_rows(w, c, x->rows, v->kinds[k].rows);
             c->first = x->first;
             c->tick = x->tick;
             if (old->role[x->role] < 0) old->role[x->role] = i;
@@ -1200,10 +1251,11 @@ V_EXPORT World *vr_new(int hz, int max_tasks, int max_objects, int undo) {
 V_EXPORT void vr_free(World *w) {
     VWorld *v = &w->v;
     for (int k = 0; k < v->kind_count; k++) {
-        for (int i = 0; i < w->kinds[k].count; i++) drop_col(w->kinds[k].cols[i], v->kinds[k].rows), free(w->kinds[k].cols[i]);
+        for (int i = 0; i < w->kinds[k].count; i++) drop_col(w, w->kinds[k].cols[i], v->kinds[k].rows), free(w->kinds[k].cols[i]);
         free(w->kinds[k].cols);
         free(v->kinds[k].place);
     }
+    drop_spare(w, INT64_MAX);
     for (int i = 0; i <= w->max_tasks; i++) free(v->tasks[i].locals);
     for (int i = 0; i < v->place_count; i++) free(v->places[i].name);
     for (int i = 0; i < w->text_count; i++) free(w->texts[i]);

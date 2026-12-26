@@ -25,6 +25,14 @@ typedef struct VEffect { int64_t name; uint64_t until; float amount; int32_t is_
 typedef struct VList { VEffect *at; int64_t count; } VList;
 /* A list that gameplay code has: numbers, vectors, links, or parts. */
 typedef struct VItems { void *at; int32_t count, room; } VItems;
+/* What stands in front of the memory of every list. Memory that a step has got for a list is its own: whoever puts the
+ * step back puts the old memory back, so nothing that is written into the new one has to be written down before. */
+typedef struct VBlock {
+    uint64_t new_in, count_kept_in; /* steps */
+    size_t bytes;
+    int64_t later; /* where the runtime has noted what becomes of it */
+} VBlock;
+#define V_BLOCK(l) ((VBlock *)(l)->at - 1)
 /* How a list of parts keeps them: every field has an array of its own, and all of the arrays are in one piece of memory.
  * The array of a field begins at `offset` bytes for each item that there is room for. */
 typedef struct VFieldInfo { const char *name, *shown; int store; float first; size_t offset; } VFieldInfo;
@@ -130,12 +138,11 @@ typedef struct VRt {
     void (*destroy)(VWorld *, VLink);
     /* Lists. The numbers say what they hold: V_NUMS, V_VECS or V_LINKS. */
     void *(*copy)(VWorld *, const VItems *, size_t item);
-    void (*add)(VWorld *, VItems *, const void *item, int what);
     void (*remove)(VWorld *, VItems *, const void *item, int what);
     void (*empty)(VWorld *, VItems *);
     int (*has)(VWorld *, const VItems *, const void *item, int what);
     float (*length)(VWorld *, const VItems *); /* for links: how many of them still lead to somebody */
-    /* Parts in a list. The first gives room for one more at the end, and says where. */
+    /* The first gives room for one more at the end, and says where. */
     int (*one_more)(VWorld *, VItems *, const VRows *);
     void (*resize)(VWorld *, VItems *, float count, const VRows *, int line);
     void (*no_item)(VWorld *, int line, int64_t at, int count) V_NEVER_BACK;
@@ -150,7 +157,7 @@ struct VWorld {
     int32_t budget, given;
     int64_t left;
     int32_t line; /* of the last turn of a loop */
-    uint64_t born;
+    uint64_t born, step; /* the second one counts steps */
     /* Something has to be tidied up once this step is certain to stay. */
     int32_t unfinished;
     /* While a step can fail, what it changes is written down here first. */
@@ -214,6 +221,7 @@ static inline void v_new_budget(VWorld *w) {
 static inline void v_begin(VWorld *w, int row) {
     if (w->unfinished) w->rt->finish_step(w);
     w->row = row;
+    w->step++;
     w->log_used = 0;
     w->depth = 0;
     v_new_budget(w);
@@ -242,8 +250,16 @@ static inline int64_t v_find(VWorld *w, const VItems *l, float at, int line) {
     if (!(at >= 0 && at < V_MOST_ITEMS) || (float)(int32_t)at != at) w->rt->fault(w, line, "An item is found by a whole number from 0 on");
     return v_at(w, l, (int32_t)at, line);
 }
-static const VFieldInfo v_a_number = { "", "", V_NUM, 0, 0 }, v_a_vector = { "", "", V_VECS, 0, 0 };
-static const VRows V_ROWS_OF_NUMBERS = { 1, sizeof(float), &v_a_number }, V_ROWS_OF_VECTORS = { 1, sizeof(VVec), &v_a_vector };
+/* Whether a change to an item has to be written down first. */
+static inline int v_keeps(const VWorld *w, const VItems *l) { return w->careful && V_BLOCK(l)->new_in != w->step; }
+#define V_PUT(w, l, to, v) do { if (v_keeps(w, l)) v_keep(w, &(to), sizeof(to)); (to) = (v); } while (0)
+static const VFieldInfo v_a_number = { "", "", V_NUM, 0, 0 }, v_a_vector = { "", "", V_VECS, 0, 0 }, v_a_link = { "", "", V_LINKS, 0, 0 };
+static const VRows V_ROWS_OF_NUMBERS = { 1, sizeof(float), &v_a_number }, V_ROWS_OF_VECTORS = { 1, sizeof(VVec), &v_a_vector },
+                   V_ROWS_OF_LINKS = { 1, sizeof(VLink), &v_a_link };
+static inline int v_one_more(VWorld *w, VItems *l, const VRows *r) {
+    if (l->count < l->room && !v_keeps(w, l)) return l->count++;
+    return w->rt->one_more(w, l, r);
+}
 static inline int64_t v_ticks(VWorld *w, float d, int line) {
     if (!(d < 1e6f)) w->rt->fault(w, line, "This duration is too long");
     double t = ceil((double)d * (double)w->hz - 1e-3);
