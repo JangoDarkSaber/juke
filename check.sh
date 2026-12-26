@@ -1,5 +1,6 @@
 #!/bin/sh
 # Checks that three hosts agree: the browser version, and the Rust runtime driven from plain C.
+# Then the same wrong calls again, with native code behind the interface.
 set -e
 cd "$(dirname "$0")"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -13,3 +14,7 @@ node browser/record.js 12000 "$work"
 "$work/replay" < "$work/script.txt" > "$work/got.txt"
 cmp "$work/expected.txt" "$work/got.txt"
 echo "The C host and the browser version agree on $(wc -l < "$work/got.txt") lines of output."
+
+cargo build -p volley_native_c --release
+cc -std=c11 -Wall -Wextra -Wno-unused-result -O1 c_host/misuse.c "${CARGO_TARGET_DIR:-target}/release/libvolley_native_c.a" -lm -lpthread -ldl -o "$work/misuse-native"
+"$work/misuse-native" game/player.volley 7

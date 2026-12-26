@@ -162,6 +162,10 @@ type Pre = Vec<ir::Stmt>;
 
 pub fn check(src: &str) -> Res<ir::Program> {
     let tree = parse(src)?;
+    if tree.iter().all(|t| t.is_part) {
+        // half-saved files look like this, and taking one would empty the level
+        return fail("there is no object in this file", At { line: 1, col: 1 });
+    }
     let mut c = Checker {
         things: BTreeMap::new(),
         kinds: vec![],

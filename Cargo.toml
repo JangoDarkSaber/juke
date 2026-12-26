@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["runtime", "lab", "bevy_host", "rust_host", "lua_host", "native"]
+members = ["runtime", "lab", "bevy_host", "rust_host", "lua_host", "native", "native/c", "bevy_native"]
 default-members = ["bevy_host"]
 
 [workspace.dependencies]

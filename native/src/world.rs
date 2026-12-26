@@ -1,6 +1,6 @@
 //! A running game: the native world, and the versions of the code that it has been given.
 use crate::toolchain::{Folder, Library, Speed, compile};
-use crate::{c, check};
+use crate::{c, check, ir};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex};
 
@@ -121,6 +121,9 @@ runtime! {
     vr_field(Raw, Link, *const c_char, *mut c_int) -> *mut c_void;
     vr_list(Raw, Link, *const c_char, *mut c_int, *mut usize) -> *const c_void;
     vr_all(Raw, *const c_char, *mut Link, usize) -> usize;
+    vr_numbers(Raw, *const c_char, *const c_char, *mut usize) -> *const f32;
+    vr_places(Raw, *const c_char, *mut [*const f32; 3], *mut usize) -> c_int;
+    vr_host_id(Raw, Link) -> *mut u64;
     vr_get_tuning(Raw, Link, *const c_char, *mut f32, *mut c_int) -> c_int;
     vr_set_tuning(Raw, Link, *const c_char, *const f32) -> c_int;
     vr_hash(Raw) -> u64;
@@ -142,9 +145,19 @@ fn runtime() -> Result<Arc<Runtime>, String> {
     *now = Arc::downgrade(&r);
     Ok(r)
 }
+/// A value that can be changed while the game runs, as it stands in the source.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Tuning {
+    pub kind: String,
+    /// As `World::tune` takes it.
+    pub name: String,
+    pub ty: String,
+    pub first: f32,
+}
 /// A version of the game that is compiled and loaded.
 struct Code {
     src: String,
+    tuning: Vec<Tuning>,
     game: *const c_void,
     _library: Library,
     _folder: Folder,
@@ -164,7 +177,13 @@ fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
         let game = unsafe {
             std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("volley_game"))
         }();
-        Ok(Code { src: src.into(), game, _library: library, _folder: folder })
+        let tuning = p.kinds.iter().flat_map(|k| {
+            k.columns.iter().filter(|c| c.tuning).filter_map(|c| {
+                let ir::First::Num(first) = c.first else { return None };
+                Some(Tuning { kind: k.name.to_string(), name: c.name.clone(), ty: c.shown.clone(), first })
+            })
+        });
+        Ok(Code { src: src.into(), tuning: tuning.collect(), game, _library: library, _folder: folder })
     };
     make().map_err(|message| Refusal { code: true, message, ..Default::default() })
 }
@@ -203,6 +222,8 @@ pub struct World {
     raw: Raw,
     /// Every version: tasks that began in an older one finish in it.
     code: Vec<Code>,
+    /// The version that everything new begins in.
+    now: usize,
     rt: Arc<Runtime>,
     how: Options,
 }
@@ -220,7 +241,7 @@ impl World {
         let raw = unsafe {
             (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.max_objects as c_int, how.undo as c_int)
         };
-        let mut w = World { raw, code: vec![], rt, how };
+        let mut w = World { raw, code: vec![], now: 0, rt, how };
         w.adopt(code.game)?;
         w.code.push(code);
         Ok(w)
@@ -245,11 +266,14 @@ impl World {
     /// Replaces the code between two ticks. Code, state and tuning change together, or not at all.
     pub fn reload(&mut self, src: &str) -> Result<(), Refusal> {
         // going back to what was there before needs no compiler
-        if let Some(game) = self.code.iter().find(|c| c.src == src).map(|c| c.game) {
-            return self.adopt(game);
+        if let Some(old) = self.code.iter().position(|c| c.src == src) {
+            self.adopt(self.code[old].game)?;
+            self.now = old;
+            return Ok(());
         }
         let code = build(src, &self.how.file, self.how.speed)?;
         self.adopt(code.game)?;
+        self.now = self.code.len();
         self.code.push(code);
         Ok(())
     }
@@ -360,6 +384,33 @@ impl World {
         let mut all = vec![Link(0); n];
         unsafe { (self.rt.vr_all)(self.raw, kind.as_ptr(), all.as_mut_ptr(), n) };
         all
+    }
+    /// One number of everyone of a kind, in the same order.
+    pub fn numbers(&self, kind: &str, field: &str) -> Option<&[f32]> {
+        let mut n = 0;
+        let at = unsafe { (self.rt.vr_numbers)(self.raw, c_text(kind).as_ptr(), c_text(field).as_ptr(), &mut n) };
+        // SAFETY: they stay where they are until the world changes, and that needs `&mut self`.
+        (!at.is_null()).then(|| unsafe { std::slice::from_raw_parts(at, n) })
+    }
+    /// Where everyone of a kind is, in the same order: all x, all y and all z. Nothing if this kind has no Body.
+    pub fn places(&self, kind: &str) -> Option<[&[f32]; 3]> {
+        let (mut at, mut n) = ([std::ptr::null(); 3], 0);
+        let found = unsafe { (self.rt.vr_places)(self.raw, c_text(kind).as_ptr(), &mut at, &mut n) } != 0;
+        // SAFETY: as in `numbers`.
+        found.then(|| at.map(|at| unsafe { std::slice::from_raw_parts(at, n) }))
+    }
+    /// What the world outside calls somebody. For someone whom gameplay code has made, that is 0 until it is set.
+    pub fn host_id(&self, who: Link) -> Option<u64> {
+        // SAFETY: nothing at all, or a number that is there until the next object comes.
+        unsafe { (self.rt.vr_host_id)(self.raw, who).as_ref() }.copied()
+    }
+    pub fn set_host_id(&mut self, who: Link, id: u64) -> bool {
+        // SAFETY: as above, and nobody else can look while we have `&mut self`.
+        unsafe { (self.rt.vr_host_id)(self.raw, who).as_mut() }.map(|at| *at = id).is_some()
+    }
+    /// All tuning in the source that everything new begins in.
+    pub fn tunings(&self) -> &[Tuning] {
+        &self.code[self.now].tuning
     }
     /// The value, and whether this object has one of its own.
     pub fn tuning(&self, who: Link, name: &str) -> Option<(f32, bool)> {

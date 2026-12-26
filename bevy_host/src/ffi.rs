@@ -1,7 +1,7 @@
 //! Rust declarations for runtime/include/volley.h, and a small safe wrapper.
-//! This file is the only place the host touches Volley, and it uses nothing but the C interface.
+//! This file is the only place the host touches Volley, and it uses nothing but the C interface. So it works with
+//! every library that offers this interface: here with runtime/, and in bevy_native/ with the native compiler.
 use std::{ffi::c_char, marker::PhantomData, ptr::NonNull};
-use volley_runtime as _; // links the library; it offers no Rust interface
 
 #[repr(C)]
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -10,7 +10,7 @@ pub struct Handle {
     generation: u32,
 }
 #[repr(C)]
-struct RawDiagnostic {
+pub(crate) struct RawDiagnostic {
     line: u32,
     column: u32,
     message: [u8; 256],
@@ -60,7 +60,7 @@ pub const ON_GROUND: u32 = 1;
 pub const JUMP: u32 = 2;
 pub const DASH: u32 = 4;
 #[repr(C)]
-struct RawWorld {
+pub(crate) struct RawWorld {
     _private: [u8; 0],
 }
 type Status = i32;
@@ -117,7 +117,7 @@ unsafe extern "C" {
 fn text(b: &[u8]) -> String {
     String::from_utf8_lossy(&b[..b.iter().position(|c| *c == 0).unwrap_or(b.len())]).into_owned()
 }
-fn blank() -> RawDiagnostic {
+pub(crate) fn blank() -> RawDiagnostic {
     RawDiagnostic { line: 0, column: 0, message: [0; 256], field: [0; 64], task: [0; 64], owner: [0; 64] }
 }
 
@@ -141,7 +141,7 @@ pub struct Tuning {
 
 /// One Volley world. The raw pointer keeps it on the thread that made it.
 pub struct Volley {
-    raw: NonNull<RawWorld>,
+    pub(crate) raw: NonNull<RawWorld>,
     _one_thread: PhantomData<*mut ()>,
 }
 impl Volley {
@@ -151,10 +151,11 @@ impl Volley {
         let (mut out, mut why) = (std::ptr::null_mut(), blank());
         let status =
             unsafe { volley_world_create(source.as_ptr().cast(), source.len(), hz, max_tasks, &mut out, &mut why) };
-        match NonNull::new(out) {
-            Some(raw) if status == OK => Ok(Volley { raw, _one_thread: PhantomData }),
-            _ => Err(why.into()),
-        }
+        if status == OK { Ok(Volley::from_raw(out)) } else { Err(why.into()) }
+    }
+    /// Takes over a world that the library has just made.
+    pub(crate) fn from_raw(raw: *mut RawWorld) -> Volley {
+        Volley { raw: NonNull::new(raw).expect("a world"), _one_thread: PhantomData }
     }
     pub fn spawn(&mut self, ty: &str, name: &str, host_id: u64) -> Option<Handle> {
         let mut h = Handle { slot: 0, generation: 0 };

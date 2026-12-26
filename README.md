@@ -39,6 +39,7 @@ The `-` and `+` buttons edit the same file. Add `-- --log` to record every save 
 | `lab/` | Everything the versions share: scene, controls, physics, file watching and test tools |
 | `runtime/` | Compiler, bytecode machine, tasks and reload, with no dependencies. Its only public interface is `include/volley.h` |
 | `native/` | An experiment: Volley as one language, compiled to native code through C. [Its README](native/README.md) says how far it is. `runtime/` is the reference that it is held against |
+| `bevy_native/` | The same for native Volley: the plugin of `bevy_host/`, file for file, and another one for whole games that make and destroy their own objects. `cargo run -p volley_bevy_native` plays the jump lab with it |
 | `bevy_host/` | The Volley version: `ffi.rs` wraps the C interface, `plugin.rs` runs ticks and reloads the code |
 | `rust_host/` | The Rust version: `gameplay.rs` moves the player, `tuning.rs` reloads the settings. Its `tests/` and `examples/` play all versions and compare them |
 | `lua_host/` | The Lua version: `gameplay.lua` is the library, `world.rs` wraps Lua, `plugin.rs` runs ticks and reloads the code |
@@ -54,7 +55,7 @@ cargo test --workspace
 ./check.sh
 ```
 
-`cargo test` plays every version inside Bevy without a window, and makes 10,000 live edits each to Volley and Lua. `check.sh` needs a C compiler and Node.js. It confirms that the plain C host and the browser version agree on every position, message and error, bit for bit.
+`cargo test` plays every version inside Bevy without a window, and makes 10,000 live edits each to Volley and Lua. `check.sh` needs a C compiler and Node.js. It confirms that the plain C host and the browser version agree on every position, message and error, bit for bit, and that native code refuses the same wrong calls.
 
 ## Known limits
 

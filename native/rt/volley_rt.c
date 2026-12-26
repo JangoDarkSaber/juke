@@ -1074,6 +1074,26 @@ V_EXPORT size_t vr_all(const World *w, const char *kind, VLink *to, size_t room)
         to[i] = (VLink)(uint32_t)seen->place[i] << 32 | w->v.places[seen->place[i]].generation;
     return (size_t)seen->rows;
 }
+/* One number of everyone of a kind, in the same order. NULL if there is no such number. */
+V_EXPORT const float *vr_numbers(const World *w, const char *kind, const char *name, size_t *count) {
+    int k = find_kind(w, kind);
+    Col *c = k < 0 ? NULL : find_col(&w->kinds[k], name);
+    if (!c || c->store != V_NUM) return NULL;
+    static const float none;
+    *count = (size_t)w->v.kinds[k].rows;
+    return c->c.data ? c->c.data : &none;
+}
+/* Where everyone of a kind is, in the same order, whatever the body is called there. 0 if this kind has no body. */
+V_EXPORT int vr_places(const World *w, const char *kind, const float *out[3], size_t *count) {
+    int k = find_kind(w, kind);
+    if (k < 0 || !role(w, k, V_PLACE, 0)) return 0;
+    static const float none;
+    *count = (size_t)w->v.kinds[k].rows;
+    for (int i = 0; i < 3; i++) out[i] = role(w, k, V_PLACE, i)->c.data ? role(w, k, V_PLACE, i)->c.data : &none;
+    return 1;
+}
+/* What the world outside calls somebody. NULL if that one is gone. */
+V_EXPORT uint64_t *vr_host_id(World *w, VLink who) { return v_exists(&w->v, who) ? &w->v.places[who >> 32].host_id : NULL; }
 V_EXPORT int vr_get_tuning(const World *w, VLink who, const char *name, float *value, int *is_own) {
     int row;
     Col *c = col_of(w, who, name, &row);
