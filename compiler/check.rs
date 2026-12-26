@@ -495,6 +495,7 @@ impl<'a> Checker<'a> {
             tuning.push((f.name.clone(), ty, v))
         }
         for f in &t.fields {
+            once(&f.given)?;
             let full = format!("{prefix}{}", f.name);
             let ty = match &f.ty {
                 Some(ty) => self.ty(ty)?,
@@ -918,12 +919,12 @@ impl<'a> Checker<'a> {
                 if let Ty::List(_) = t.ty {
                     return fail(format!("{name} is a list. {}", use_list(&t.ty)), s.at);
                 }
-                let local = if let ir::Expr::Local(i) = t.x { Some(i) } else { None };
-                let axis = if let ir::Expr::Axis(v, i) = &t.x { Some((v.clone(), *i)) } else { None };
-                if t.place.is_none()
-                    && local.is_none()
-                    && !matches!(&axis, Some((v, _)) if matches!(**v, ir::Expr::Local(_)))
-                {
+                // what a call gives back is in a local as well, but it has no name, so nobody could see the change
+                let named = |x: &ir::Expr| matches!(x, ir::Expr::Local(i) if b.vars.iter().any(|v| v.2 == *i));
+                let local = if let ir::Expr::Local(i) = t.x { Some(i).filter(|_| named(&t.x)) } else { None };
+                let axis =
+                    if let ir::Expr::Axis(v, i) = &t.x { Some((v.clone(), *i)).filter(|_| named(v)) } else { None };
+                if t.place.is_none() && local.is_none() && axis.is_none() {
                     return fail("this cannot be changed", s.at);
                 }
                 let mut t = t;
@@ -1331,14 +1332,12 @@ impl<'a> Checker<'a> {
             };
             return fail(why, at);
         };
+        once(given)?;
         let mut all: Vec<(usize, Got)> = vec![];
-        for (i, (f, x)) in given.iter().enumerate() {
+        for (f, x) in given {
             let Some((_, want, to, _)) = rows.iter().find(|r| r.0 == *f) else {
                 return fail(format!("{n} has no {f}"), x.at);
             };
-            if given[..i].iter().any(|g| g.0 == *f) {
-                return fail(format!("{f} is given twice"), x.at);
-            }
             let from = out.len();
             let g = self.value(b, x, out)?;
             self.fits(want, &g.ty, x.at, f)?;
@@ -1404,6 +1403,7 @@ impl<'a> Checker<'a> {
             let why = if is_part { "a part, and belongs to the object that has it" } else { "not known" };
             return fail(format!("{name} is {why}. make takes an object"), x.at);
         };
+        once(values)?;
         let mut all = vec![];
         for (n, v) in values {
             let known = self.fields.get(&(kind, n.to_string())).cloned();
@@ -2026,6 +2026,7 @@ impl<'a> Checker<'a> {
                         let (list, _) = b.lend(g, out, line);
                         let values = self.whole(b, t, x, out)?;
                         b.facts.alone = false;
+                        b.facts.can_fail = true;
                         b.touch(&list, false, true);
                         out.push(ir::Stmt { line, kind: ir::St::PutItem { list, at: None, values } });
                         return Ok(None);
@@ -2048,15 +2049,14 @@ impl<'a> Checker<'a> {
                     return fail(format!("{n} gives nothing back"), at);
                 }
                 b.touch(&place, false, true);
+                // a list can only be so long
+                b.facts.can_fail |= matches!(&**n, "add" | "resize");
                 act(
                     out,
                     match &**n {
                         "add" => Act::Add(place, args.remove(0)),
                         "remove" => Act::Remove(place, args.remove(0)),
-                        "resize" => {
-                            b.facts.can_fail = true;
-                            Act::Resize(place, args.remove(0))
-                        }
+                        "resize" => Act::Resize(place, args.remove(0)),
                         _ => Act::Empty(place),
                     },
                 );
@@ -2183,6 +2183,15 @@ impl<'a> Checker<'a> {
         out.push(ir::Stmt { line, kind: ir::St::Call(into, ir::Call { who, funs, args }) });
         Ok(into.map(|i| Got::new(gives.expect("type"), I::Local(i))))
     }
+}
+/// `Coin(worth: 1, worth: 2)` does not say which of the two is meant.
+fn once(given: &[(Name, Expr)]) -> Res<()> {
+    for (i, (n, x)) in given.iter().enumerate() {
+        if given[..i].iter().any(|g| g.0 == *n) {
+            return fail(format!("{n} is given twice"), x.at);
+        }
+    }
+    Ok(())
 }
 /// Whether a path such as `self.foe.hero` goes through a field with one of these names.
 fn leads_through(path: &str, names: &Names) -> bool {

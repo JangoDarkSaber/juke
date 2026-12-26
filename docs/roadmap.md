@@ -8,7 +8,7 @@
 
 1. **The first optimization.** [The baseline](../benchmarks/README.md) is measured: Juke takes 1.4 to 7.4 times as long as the fastest native version. The first threshold is 1.5 times, and the longer aim is to be as fast. [What could make it faster](../benchmarks/leads.md) has experiments, and suggests to begin with loops: they could read objects by row, and test many at once.
 2. **Compiler optimization.** In the order that the benchmarks suggest: choosing the layout of data, less copying, using memory again, several values at once, functions written into their callers, leaving out checks that cannot fail, cheaper undoing, and compiling only what has changed, in the background. `juke_list` promises an array of its own for every field, so it has to be settled first how the two go together.
-3. **Modules and libraries**, as below.
+3. **Modules and libraries**, as below. This begins with one file in the compiler and one in the runtime for the library that is built in now.
 4. **Finer control over memory and hardware**, step by step, where measurements show the need.
 
 ## Modules and libraries
@@ -26,7 +26,7 @@
 
 ## The language itself
 
-- Handing a list, or a part that a list keeps, to a function. Who owns it, who may change it and how long it lasts has to be settled before.
+- Handing a list, or a part that a list keeps, to a function. Who owns it, who may change it and how long it lasts has to be settled before. The same rules will say whether a name for a place in a list has to be refused once the list has been cleared and filled again. For now it means whatever is there.
 - Lists that start with something in them, and taking one part out of the middle of a list.
 - Live edits that rename a field, or turn one type into another.
 - `needs` with a condition, such as "as long as I am not stunned".
@@ -38,6 +38,7 @@
 ## The world outside
 
 - Input that a host defines. Now it is a direction, a jump and a dash for each object.
+- The old `volley_*` names in the C interface go when the runtime from before Juke does, and not earlier.
 
 ## Tools
 
@@ -45,10 +46,6 @@
 - Packing a game, so that players need no C compiler.
 - Finding out faster who touches whom. Now everyone is compared with everyone, which is fine for some hundreds, and slow for many thousands.
 
-## Known mistakes and open questions
+## Known weaknesses
 
-- The compiler accepts `f() = 3`, which does nothing. It should be refused.
-- The compiler accepts the same value twice, as in `make Dog(age: 1, age: 2)`. It should be refused, as it is for a part in a list.
-- `juke c FILE | head` ends with an error about a broken pipe, because the command does not expect that nobody reads on.
-- A name for a place in a list means whatever is there now, if the same function clears the list and fills it again. That is safe, but it can surprise. Should the compiler refuse it?
 - Only effects that a task holds end by themselves. A plain `bool` that a task switches on stays on if the task does not get to the line that switches it off. For that, there is `Flag`.

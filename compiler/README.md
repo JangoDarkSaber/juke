@@ -24,10 +24,11 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 ## What it makes of a game
 
 - **Memory.** Every field has an array of its own, for all objects of a kind, the oldest first. A list of parts is laid out in the same way: one piece of memory, with an array for each field.
-- **Undoing.** In a step that can fail, an old value is written down before it changes, and after an error everything is put back from the end. A list that a step fills again gets other memory, so there is nothing to write down for it. If the compiler can see that nothing can fail, it leaves all of this out.
+- **Undoing.** In a step that can fail, an old value is written down before it changes, and after an error everything is put back from the end. A list that a step fills again gets other memory, so there is nothing to write down for it. If very many values in lists change, the runtime keeps a copy of the whole list instead of every single value. If the compiler can see that nothing can fail, it leaves all of this out.
 - **Many at once.** If an update only calculates with its own object, the C compiler can do several objects at a time. Nobody has to ask for it, and it changes no result.
 - **Loops ask once.** Where a list or a field is, how long the list is, and whether a number is whole is asked once for a loop, if the compiler can see that the loop does not change it.
 - **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.
+- **What a game cannot see decides nothing.** Room that a list has in memory, links to whoever is gone, and effects that are over never count for the limits of a step. Such links are taken out once after somebody has left, so that no loop has to go past them again and again.
 - **Two speeds.** For editing, the C compiler does not optimize, which is quicker to compile. For playing, it does. The game goes the same way with both, to the last bit.
 - **Live edits.** A new version of the code goes in next to the old one, which stays for as long as a task runs in it. One spare version is kept, so that taking an edit back is quick.
 - **Debugging.** A debugger such as `gdb` stops at lines of the `.jk` file and shows Juke's own names.

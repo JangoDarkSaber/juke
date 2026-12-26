@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define JUKE_RT_ABI 2
+#define JUKE_RT_ABI 3
 #define V_NEVER_BACK __attribute__((noreturn))
 #ifdef _WIN32
 #define V_EXPORT __declspec(dllexport)
@@ -28,7 +28,8 @@ typedef struct VItems { void *at; int32_t count, room; } VItems;
 /* What stands in front of the memory of every list. Memory that a step has got for a list is its own: whoever puts the
  * step back puts the old memory back, so nothing that is written into the new one has to be written down before. */
 typedef struct VBlock {
-    uint64_t new_in, count_kept_in; /* steps */
+    uint64_t new_in, count_kept_in, whole_in; /* steps */
+    uint64_t all_here; /* for links: how many had left when it was last certain that nobody in here is one of them */
     size_t bytes;
     int64_t later; /* where the runtime has noted what becomes of it */
 } VBlock;
@@ -42,8 +43,10 @@ enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST, V_NUMS, V_VECS, V_LINKS, V_PARTS }
 enum { V_L_NUM, V_L_VEC, V_L_BOOL, V_L_TEXT, V_L_LINK, V_L_COUNT };
 enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_PLACE, V_RADIUS, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
 enum { V_DONE, V_LATER, V_OVER };
-/* How much one step may do, and how much all steps of a tick may do together: turns of loops, and calls of functions that
- * call themselves. It is counted and not timed, so that code stops at the same point on every machine. */
+/* How much one step may do, and how much all steps of a tick may do together: turns of loops, calls of functions that call
+ * themselves, and a little for work on a whole list. It is counted and not timed, so that code stops at the same point on
+ * every machine. Only what a game can see is counted. How much room a list has, who is gone from it, and effects that are
+ * over may cost time, but never a turn: they are not part of the state, so they must not decide anything. */
 enum { V_NEEDS = 4, V_DEPTH = 64, V_BUDGET = 1000000, V_TICK_BUDGET = 4000000 };
 
 /* One value that every object of a kind has. All of them stand next to each other. */
@@ -128,7 +131,7 @@ typedef struct VRt {
     void (*finish_step)(VWorld *);
     int (*holds)(VWorld *, uint64_t id);
     void (*add_effect)(VWorld *, VList *, VEffect);
-    float (*amount)(VWorld *, const VList *);
+    float (*amount)(VWorld *, VList *);
     void *(*start)(VWorld *, const VBound *, int task, VLink owner, int line);
     void (*stop)(VWorld *, const VBound *, int task, VLink owner);
     void (*need)(VWorld *, VLink, int line);
@@ -140,13 +143,21 @@ typedef struct VRt {
     void *(*copy)(VWorld *, const VItems *, size_t item);
     void (*remove)(VWorld *, VItems *, const void *item, int what);
     void (*empty)(VWorld *, VItems *);
-    int (*has)(VWorld *, const VItems *, const void *item, int what);
-    float (*length)(VWorld *, const VItems *); /* for links: how many of them still lead to somebody */
+    int (*has)(VWorld *, VItems *, const void *item, int what);
+    float (*length)(VWorld *, VItems *); /* for links: how many of them still lead to somebody */
     /* The first gives room for one more at the end, and says where. */
-    int (*one_more)(VWorld *, VItems *, const VRows *);
+    int (*one_more)(VWorld *, VItems *, const VRows *, int line);
     void (*resize)(VWorld *, VItems *, float count, const VRows *, int line);
     void (*no_item)(VWorld *, int line, int64_t at, int count) V_NEVER_BACK;
+    void (*tidy)(VWorld *, VItems *); /* takes out the links to those who are gone */
+    void (*keep_lists)(VWorld *);
+    int (*still_on)(VWorld *, VList *);
 } VRt;
+/* What a value in a list was before this step changed it. */
+typedef struct VWas {
+    VBlock *of;
+    uint64_t where, was; /* how many bytes behind `of`, and in the last four bits how many there are */
+} VWas;
 
 struct VWorld {
     const VRt *rt;
@@ -158,12 +169,16 @@ struct VWorld {
     int64_t left;
     int32_t line; /* of the last turn of a loop */
     uint64_t born, step; /* the second one counts steps */
+    uint64_t departures; /* how many have left so far */
     /* Something has to be tidied up once this step is certain to stay. */
     int32_t unfinished;
     /* While a step can fail, what it changes is written down here first. */
     int32_t careful;
     char *log;
     size_t log_used, log_room;
+    size_t log_apart; /* how much of it is only about the memory of lists */
+    VWas *items; /* the same for values in lists */
+    size_t items_used, items_room;
     uint64_t running;
     VTask *tasks;
     VPlace *places;
@@ -217,12 +232,13 @@ static inline void v_new_budget(VWorld *w) {
     w->left -= w->given - w->budget;
     w->given = w->budget = w->left < V_BUDGET ? (int32_t)w->left : V_BUDGET;
 }
+static inline void v_nothing_kept(VWorld *w) { w->log_used = w->log_apart = w->items_used = 0; }
 /* The next object's turn. */
 static inline void v_begin(VWorld *w, int row) {
     if (w->unfinished) w->rt->finish_step(w);
     w->row = row;
     w->step++;
-    w->log_used = 0;
+    v_nothing_kept(w);
     w->depth = 0;
     v_new_budget(w);
 }
@@ -251,20 +267,34 @@ static inline int64_t v_find(VWorld *w, int count, float at, int line) {
     if (!(at >= 0 && at < V_MOST_ITEMS) || (float)(int32_t)at != at) w->rt->fault(w, line, V_NO_NUMBER);
     return v_at(w, count, (int32_t)at, line);
 }
-/* Whether a change to an item has to be written down first. */
-static inline int v_keeps(const VWorld *w, const VItems *l) { return w->careful && V_BLOCK(l)->new_in != w->step; }
-#define V_PUT(w, keeps, to, v) do { if (keeps) v_keep(w, &(to), sizeof(to)); (to) = (v); } while (0)
+/* Whether this step can fail, and the list still has the memory that it had before. */
+static inline int v_is_old(const VWorld *w, const VItems *l) { return w->careful && V_BLOCK(l)->new_in != w->step; }
+/* If a change to an item has to be written down first: which memory it is in. */
+static inline VBlock *v_keeps(const VWorld *w, const VItems *l) { return v_is_old(w, l) && V_BLOCK(l)->whole_in != w->step ? V_BLOCK(l) : NULL; }
+/* There is no limit for these, because it depends on the memory which of them there are. If there are very many, the
+ * runtime keeps whole lists instead. */
+static inline void v_keep_item(VWorld *w, VBlock *of, const void *at, size_t size) {
+    if (w->items_used == w->items_room) w->rt->keep_lists(w);
+    VWas *k = &w->items[w->items_used++];
+    k->of = of;
+    k->where = (uint64_t)((const char *)at - (const char *)of) << 4 | size;
+    memcpy(&k->was, at, size);
+}
+#define V_SELDOM(x) __builtin_expect(!!(x), 0) /* so that the way without it is the short one */
+#define V_PUT(w, keeps, to, v) do { if (V_SELDOM(keeps)) v_keep_item(w, keeps, &(to), sizeof(to)); (to) = (v); } while (0)
 /* A list for as long as nobody makes it longer or shorter. The compiler has made sure of that, so where it is and how
  * long it is does not have to be asked for in every turn of a loop. */
-typedef struct VHeld { void *at; int32_t count, room, keeps; } VHeld;
-static inline VHeld v_hold(const VWorld *w, const VItems *l) { return (VHeld){ l->at, l->count, l->room, l->at && v_keeps(w, l) }; }
+typedef struct VHeld { void *at; int32_t count, room; VBlock *keeps; } VHeld;
+static inline VHeld v_hold(const VWorld *w, const VItems *l) { return (VHeld){ l->at, l->count, l->room, l->at ? v_keeps(w, l) : NULL }; }
 static const VFieldInfo v_a_number = { "", "", V_NUM, 0, 0 }, v_a_vector = { "", "", V_VECS, 0, 0 }, v_a_link = { "", "", V_LINKS, 0, 0 };
 static const VRows V_ROWS_OF_NUMBERS = { 1, sizeof(float), &v_a_number }, V_ROWS_OF_VECTORS = { 1, sizeof(VVec), &v_a_vector },
                    V_ROWS_OF_LINKS = { 1, sizeof(VLink), &v_a_link };
-static inline int v_one_more(VWorld *w, VItems *l, const VRows *r) {
-    if (l->count < l->room && !v_keeps(w, l)) return l->count++;
-    return w->rt->one_more(w, l, r);
+static inline int v_one_more(VWorld *w, VItems *l, const VRows *r, int line) {
+    if (V_SELDOM(l->count >= l->room || v_is_old(w, l))) return w->rt->one_more(w, l, r, line);
+    return l->count++;
 }
+/* Before anyone counts the links in a list, or goes through them. Nobody leaves within a step, so once is enough in each. */
+static inline void v_tidy(VWorld *w, VItems *l) { if (l->at && V_BLOCK(l)->all_here != w->departures) w->rt->tidy(w, l); }
 static inline int64_t v_ticks(VWorld *w, float d, int line) {
     if (!(d < 1e6f)) w->rt->fault(w, line, "This duration is too long");
     double t = ceil((double)d * (double)w->hz - 1e-3);
@@ -275,7 +305,7 @@ static inline void v_enter(VWorld *w, int line) {
     v_spend(w, line);
 }
 static inline int v_within(const VWorld *w, int64_t at, float d) { return at >= 0 && (double)(w->tick - at) <= (double)d * (double)w->hz + 0.5; }
-static inline int v_is_on(VWorld *w, const VList *l) { for (int64_t i = 0; i < l->count; i++) if (w->rt->holds(w, l->at[i].until)) return 1; return 0; }
+static inline int v_is_on(VWorld *w, VList *l) { return l->count && (w->rt->holds(w, l->at->until) || w->rt->still_on(w, l)); }
 
 /* One of two values, without a jump, so that many objects can be done at once. */
 static inline int64_t v_pick_whole(_Bool c, int64_t a, int64_t b) { int64_t m = -(int64_t)c; return (a & m) | (b & ~m); }

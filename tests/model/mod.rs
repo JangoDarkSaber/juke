@@ -2,9 +2,16 @@
 //! before every step, so that undoing is nothing but going back to the copy. It shares the checker with the compiler,
 //! and nothing else. The reference in history/runtime does not know loops, lists, making, destroying and touching, so for
 //! those this is what the compiled code is held against.
+//!
+//! It counts turns as the specification says, and knows nothing about how a list is kept in memory. So the compiled code
+//! has to stop at the same turn, whatever its lists have been through.
 use juke::ir::{self, Act, Expr, Item, Op, Place, Program, Role, St, Stmt, Store, Who};
 use std::collections::BTreeMap;
 use std::rc::Rc;
+
+/// What one step may do, and all steps of a tick together.
+pub const TURNS: i64 = 1_000_000;
+const ALL_TURNS: i64 = 4_000_000;
 
 pub type Id = u64;
 #[derive(Clone, Debug)]
@@ -67,6 +74,8 @@ pub enum Event {
 #[derive(Clone)]
 struct State {
     objects: Vec<Obj>,
+    /// Everyone who was there at some time in this tick, and of which kind. A loop over all of them passes by.
+    seats: Vec<(Id, usize)>,
     tasks: Vec<Task>,
     touching: Vec<(Id, Id)>,
     events: Vec<Event>,
@@ -89,18 +98,21 @@ enum Do {
     One(Stmt2),
     Unless(Expr, usize),
     Jump(usize),
-    /// The number of the loop, and where to go when it is over.
-    Begin(usize, Over),
+    /// One more turn of the loop in this line.
+    Turn(u32),
+    /// So many turns at once, of a loop that does nothing.
+    Spend(u32, Expr, Expr),
+    /// The number of the loop, and where to go when it is over. A loop that changes its own list needs a copy of it.
+    Begin(usize, Place, bool),
     Next(usize, usize, usize),
+    /// The same for everyone of some kinds.
+    BeginAll(usize),
+    NextOf(u32, usize, usize, Vec<usize>, usize),
     /// The same for a list of parts, which can become shorter: the local that counts, and the loop's own count.
     Items(usize, usize, Place),
     More(usize, usize, Place, usize),
 }
 type Stmt2 = &'static Stmt;
-enum Over {
-    List(Place),
-    All(Vec<usize>),
-}
 enum Out {
     Done(Option<V>),
     Later,
@@ -116,12 +128,31 @@ pub struct Model {
     dt: f32,
     in_tasks: bool,
     running: Option<u64>,
+    /// What this step has left, what it got, and what the whole tick has left.
+    turns: std::cell::Cell<i64>,
+    given: i64,
+    all_turns: i64,
     pub moves: Vec<(Id, [f32; 3])>,
     pub messages: Vec<String>,
 }
 type Res<T> = Result<T, (u32, &'static str)>;
 
+/// Whether code in here can change one of these lists, whoever has it.
+fn changes(p: &Program, b: &[Stmt], list: &Place) -> bool {
+    b.iter().any(|s| {
+        let its = |p: &Place| p.at.iter().any(|a| list.at.contains(a));
+        let here = match &s.kind {
+            St::Do(Act::Add(p, _) | Act::Remove(p, _) | Act::Empty(p) | Act::Resize(p, _)) => its(p),
+            St::SetItem(i, _) | St::SetItemVec(i, _) => its(&i.list),
+            St::PutItem { list, .. } => its(list),
+            St::Call(_, c) => c.funs.iter().any(|f| list.at.iter().any(|l| p.funs[f.1].facts.changes.contains(l))),
+            _ => false,
+        };
+        here || s.kind.inner().into_iter().any(|b| changes(p, b, list))
+    })
+}
 fn flatten(
+    p: &'static Program,
     b: &'static [Stmt],
     out: &mut Vec<Do>,
     loops: &mut usize,
@@ -133,23 +164,27 @@ fn flatten(
             St::If(c, yes, no) => {
                 let test = out.len();
                 out.push(Do::Jump(0));
-                flatten(yes, out, loops, around, leave);
+                flatten(p, yes, out, loops, around, leave);
                 let skip = out.len();
                 out.push(Do::Jump(0));
                 out[test] = Do::Unless(c.clone(), out.len());
-                flatten(no, out, loops, around, leave);
+                flatten(p, no, out, loops, around, leave);
                 out[skip] = Do::Jump(out.len())
             }
             St::While(before, c, body) => {
                 let top = out.len();
-                flatten(before, out, loops, None, leave);
+                flatten(p, before, out, loops, None, leave);
                 let test = out.len();
                 out.push(Do::Jump(0));
                 let mut mine = vec![];
-                flatten(body, out, loops, Some(top), &mut mine);
+                out.push(Do::Turn(s.line));
+                flatten(p, body, out, loops, Some(top), &mut mine);
                 out.push(Do::Jump(top));
                 out[test] = Do::Unless(c.clone(), out.len());
                 close(out, mine)
+            }
+            St::Count { from, to, body, .. } if body.is_empty() => {
+                out.push(Do::Spend(s.line, from.clone(), to.clone()))
             }
             St::Count { from, to, state: [i, first, last, n], body } => {
                 let line = s.line;
@@ -171,7 +206,8 @@ fn flatten(
                 out.push(Do::Jump(top));
                 out[enter] = Do::Jump(out.len());
                 let mut mine = vec![];
-                flatten(body, out, loops, Some(more), &mut mine);
+                out.push(Do::Turn(s.line));
+                flatten(p, body, out, loops, Some(more), &mut mine);
                 out.push(Do::Jump(more));
                 let fine = Expr::Bin(Op::Le, Box::new(Expr::Local(*i)), Box::new(Expr::Local(*last)));
                 out[test] = Do::Unless(fine, out.len());
@@ -180,18 +216,22 @@ fn flatten(
             St::Each { item, body, .. } | St::All { item, body, .. } => {
                 let id = *loops;
                 *loops += 1;
-                let over = match &s.kind {
-                    St::Each { list, .. } => Over::List(list.clone()),
-                    St::All { kinds, .. } => Over::All(kinds.clone()),
-                    _ => unreachable!(),
-                };
-                out.push(Do::Begin(id, over));
+                out.push(match &s.kind {
+                    St::Each { list, .. } => Do::Begin(id, list.clone(), changes(p, body, list)),
+                    _ => Do::BeginAll(id),
+                });
                 let top = out.len();
                 out.push(Do::Jump(0));
+                if let St::Each { .. } = &s.kind {
+                    out.push(Do::Turn(s.line))
+                }
                 let mut mine = vec![];
-                flatten(body, out, loops, Some(top), &mut mine);
+                flatten(p, body, out, loops, Some(top), &mut mine);
                 out.push(Do::Jump(top));
-                out[top] = Do::Next(id, *item, out.len());
+                out[top] = match &s.kind {
+                    St::All { kinds, .. } => Do::NextOf(s.line, id, *item, kinds.clone(), out.len()),
+                    _ => Do::Next(id, *item, out.len()),
+                };
                 close(out, mine)
             }
             St::Items { item, list, body } => {
@@ -200,8 +240,9 @@ fn flatten(
                 out.push(Do::Items(id, *item, list.clone()));
                 let top = out.len();
                 out.push(Do::Jump(0));
+                out.push(Do::Turn(s.line));
                 let mut mine = vec![];
-                flatten(body, out, loops, Some(top), &mut mine);
+                flatten(p, body, out, loops, Some(top), &mut mine);
                 out.push(Do::Jump(top));
                 out[top] = Do::More(id, *item, list.clone(), out.len());
                 close(out, mine)
@@ -233,12 +274,13 @@ impl Model {
             .iter()
             .map(|f| {
                 let mut out = vec![];
-                flatten(&f.body, &mut out, &mut 0, None, &mut vec![]);
+                flatten(p, &f.body, &mut out, &mut 0, None, &mut vec![]);
                 Rc::new(out)
             })
             .collect();
         let s = State {
             objects: vec![],
+            seats: vec![],
             tasks: vec![],
             touching: vec![],
             events: vec![],
@@ -257,6 +299,9 @@ impl Model {
             dt,
             in_tasks: false,
             running: None,
+            turns: 0.into(),
+            given: 0,
+            all_turns: 0,
             moves: vec![],
             messages: vec![],
         }
@@ -286,6 +331,7 @@ impl Model {
         let name = if name.is_empty() { format!("{} {n}", self.p.kinds[kind].name) } else { name };
         let (id, own) = (self.s.next, vec![false; columns.len()]);
         self.s.objects.push(Obj { id, kind, name, cells, own, since: self.tick });
+        self.s.seats.push((id, kind));
         id
     }
     pub fn spawn(&mut self, kind: &str, name: &str) -> Id {
@@ -293,7 +339,26 @@ impl Model {
     }
     pub fn despawn(&mut self, id: Id) {
         self.leave(id);
+        self.s.seats.retain(|s| s.0 != id);
         self.s.events.clear()
+    }
+    /// One more turn of a loop.
+    fn turn(&self) -> Result<(), &'static str> {
+        self.turns.set(self.turns.get() - 1);
+        match self.turns.get() {
+            0.. => Ok(()),
+            _ if self.given < TURNS => Err("All loops of this tick together ran too long"),
+            _ => Err("This ran too long and was stopped"),
+        }
+    }
+    /// Work that takes longer the more there is. It can only end a step at the next turn.
+    fn work(&self, turns: usize) {
+        self.turns.set(self.turns.get() - turns as i64)
+    }
+    fn new_turns(&mut self) {
+        self.all_turns -= self.given - self.turns.get();
+        self.given = self.all_turns.min(TURNS);
+        self.turns.set(self.given)
     }
     pub fn objects(&self) -> &[Obj] {
         &self.s.objects
@@ -504,6 +569,7 @@ impl Model {
             Expr::Amount(p) => {
                 let Cell::Effects(all) = self.cell(f, p) else { panic!("a boost") };
                 let active: Vec<&Effect> = all.iter().filter(|e| self.active(e)).collect();
+                self.work(active.len());
                 let mut names: Vec<Option<usize>> = vec![];
                 let mut product = 1f32;
                 for e in &active {
@@ -518,17 +584,34 @@ impl Model {
             Expr::Length(p) => V::Num(match self.cell(f, p) {
                 Cell::Nums(l) => l.len(),
                 Cell::Vecs(l) => l.len(),
-                Cell::Links(l) => l.iter().filter(|l| self.exists(**l)).count(),
+                Cell::Links(l) => {
+                    let n = l.iter().filter(|l| self.exists(**l)).count();
+                    self.work(n / 8);
+                    n
+                }
                 Cell::Parts(l) => l.len(),
                 c => panic!("{c:?}"),
             } as f32),
             Expr::HowMany(kinds) => V::Num(self.s.objects.iter().filter(|o| kinds.contains(&o.kind)).count() as f32),
-            Expr::Has(p, x) => V::Bool(match (self.cell(f, p), self.eval(f, x)) {
-                (Cell::Nums(l), V::Num(v)) => l.contains(&v),
-                (Cell::Vecs(l), V::Vec(v)) => l.contains(&v),
-                (Cell::Links(l), V::Link(v)) => l.contains(&v) && self.exists(v),
-                (c, v) => panic!("{c:?} {v:?}"),
+            Expr::Has(p, x) => V::Bool({
+                let (cell, v) = (self.cell(f, p), self.eval(f, x));
+                self.work(self.visible(cell) / 8);
+                match (cell, v) {
+                    (Cell::Nums(l), V::Num(v)) => l.contains(&v),
+                    (Cell::Vecs(l), V::Vec(v)) => l.contains(&v),
+                    (Cell::Links(l), V::Link(v)) => l.contains(&v) && self.exists(v),
+                    (c, v) => panic!("{c:?} {v:?}"),
+                }
             }),
+        }
+    }
+    /// How long a list is for the game: without those who are gone.
+    fn visible(&self, list: &Cell) -> usize {
+        match list {
+            Cell::Nums(l) => l.len(),
+            Cell::Vecs(l) => l.len(),
+            Cell::Links(l) => l.iter().filter(|l| self.exists(**l)).count(),
+            c => panic!("{c:?}"),
         }
     }
     fn ticks(&self, d: f32) -> Result<i64, &'static str> {
@@ -566,29 +649,51 @@ impl Model {
                         f.at = *to
                     }
                 }
-                Do::Begin(id, over) => {
-                    let all: Vec<V> = match over {
-                        Over::List(p) => match self.cell(f, p) {
-                            Cell::Nums(l) => l.iter().map(|v| V::Num(*v)).collect(),
-                            Cell::Vecs(l) => l.iter().map(|v| V::Vec(*v)).collect(),
-                            Cell::Links(l) => l.iter().filter(|l| self.exists(**l)).map(|l| V::Link(*l)).collect(),
-                            c => panic!("{c:?}"),
-                        },
-                        Over::All(kinds) => {
-                            let of = |k: &usize| {
-                                self.s
-                                    .objects
-                                    .iter()
-                                    .filter(|o| o.kind == *k)
-                                    .map(|o| V::Link(o.id))
-                                    .collect::<Vec<_>>()
-                            };
-                            kinds.iter().flat_map(of).collect()
-                        }
+                Do::Turn(line) => self.turn().map_err(|why| (*line, why))?,
+                Do::Spend(line, from, to) => {
+                    let (from, to) = (self.num(f, from), self.num(f, to));
+                    let turns = if to >= from { (to - from) as i64 + 1 } else { 0 };
+                    if turns > 0 && turns > self.turns.get() {
+                        self.turns.set(self.turns.get().min(0));
+                        self.turn().map_err(|why| (*line, why))?
+                    }
+                    self.work(turns as usize)
+                }
+                Do::Begin(id, list, copies) => {
+                    let cell = self.cell(f, list);
+                    let all: Vec<V> = match cell {
+                        Cell::Nums(l) => l.iter().map(|v| V::Num(*v)).collect(),
+                        Cell::Vecs(l) => l.iter().map(|v| V::Vec(*v)).collect(),
+                        Cell::Links(l) => l.iter().filter(|l| self.exists(**l)).map(|l| V::Link(*l)).collect(),
+                        c => panic!("{c:?}"),
                     };
+                    self.work(if *copies { all.len() / 8 } else { 0 });
                     f.loops.resize(f.loops.len().max(id + 1), (vec![], 0));
                     f.loops[*id] = (all, 0)
                 }
+                Do::BeginAll(id) => {
+                    f.loops.resize(f.loops.len().max(id + 1), (vec![], 0));
+                    // the last one who was made before, and which of the kinds it is at
+                    f.loops[*id] = (vec![V::Link(self.s.next), V::Count(0)], 0)
+                }
+                Do::NextOf(line, id, item, kinds, end) => loop {
+                    let (V::Link(last), V::Count(k)) = (f.loops[*id].0[0], f.loops[*id].0[1]) else { panic!("a loop") };
+                    let Some(kind) = kinds.get(k as usize) else {
+                        f.at = *end;
+                        break;
+                    };
+                    let Some(who) = self.s.seats.iter().filter(|s| s.1 == *kind).nth(f.loops[*id].1).map(|s| s.0)
+                    else {
+                        f.loops[*id] = (vec![V::Link(last), V::Count(k + 1)], 0);
+                        continue;
+                    };
+                    self.turn().map_err(|why| (*line, why))?;
+                    f.loops[*id].1 += 1;
+                    if who <= last && self.exists(who) {
+                        f.locals[*item] = V::Link(who);
+                        break;
+                    }
+                },
                 Do::Items(id, item, list) => {
                     let n = self.length(f, list);
                     f.loops.resize(f.loops.len().max(id + 1), (vec![], 0));
@@ -859,7 +964,9 @@ impl Model {
                     (a, b) => a == b,
                 }
         };
-        let mut all: Vec<Effect> = all.into_iter().filter(|e| self.active(e) && !replaced(e)).collect();
+        let mut all: Vec<Effect> = all.into_iter().filter(|e| self.active(e)).collect();
+        self.work(all.len());
+        all.retain(|e| !replaced(e));
         all.push(new);
         *self.cell_mut(f, p) = Cell::Effects(all)
     }
@@ -915,6 +1022,7 @@ impl Model {
             }
             Act::Remove(p, x) => {
                 let v = self.eval(f, x);
+                self.work(self.visible(self.cell(f, p)) / 8);
                 fn first<T: PartialEq>(l: &mut Vec<T>, v: T) {
                     if let Some(i) = l.iter().position(|x| *x == v) {
                         l.remove(i);
@@ -941,6 +1049,7 @@ impl Model {
                 if !(0.0..=16777216.0).contains(&n) || n.fract() != 0.0 {
                     return Err("A list cannot be this long");
                 }
+                self.work(n as usize / 8);
                 let new = if let Cell::Parts(_) = self.cell(f, p) { self.first_part(f, p) } else { vec![] };
                 match self.cell_mut(f, p) {
                     Cell::Nums(l) => l.resize(n as usize, 0.0),
@@ -1002,6 +1111,7 @@ impl Model {
     /// Something that the world starts: an update, or a touch.
     fn step(&mut self, name: &str, fun: usize, me: Id, args: Vec<V>) {
         let before = self.s.clone();
+        self.new_turns();
         let mut f = self.frame(fun, me, args);
         match self.exec(&mut f, &mut None) {
             Ok(_) => self.commit(),
@@ -1017,6 +1127,8 @@ impl Model {
     pub fn tick(&mut self) {
         self.s.events.clear();
         self.tick += 1;
+        (self.all_turns, self.given) = (ALL_TURNS, 0);
+        self.turns.set(0);
         let p = self.p;
         for (k, kind) in p.kinds.iter().enumerate() {
             let Some(fun) = kind.update else { continue };
@@ -1034,6 +1146,7 @@ impl Model {
             self.s.tasks[i].stands_in_for = None;
             let mut t = self.s.tasks[i].clone();
             let before = self.s.clone();
+            self.new_turns();
             self.running = Some(id);
             let mut clock = Some((t.wake, t.stepped));
             let out = self.exec(&mut t.frame, &mut clock);
@@ -1055,7 +1168,9 @@ impl Model {
         self.in_tasks = false;
         self.s.tasks.retain(|t| !t.done);
         self.move_bodies();
-        self.touch()
+        self.touch();
+        let here: Vec<Id> = self.s.objects.iter().map(|o| o.id).collect();
+        self.s.seats.retain(|s| here.contains(&s.0))
     }
     fn move_bodies(&mut self) {
         self.moves.clear();

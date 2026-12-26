@@ -217,7 +217,7 @@ A function can call itself, if a `return` further up has said what it gives back
 | | |
 | --- | --- |
 | `let way = target - place` | A new local. It can be changed later, and is known until the end of its block. `none` alone does not say to what kind it leads, so a local cannot begin with it |
-| `x = 1`, `x += 1`, `-=`, `*=`, `/=` | Changes a local, a field, a field of somebody else, one axis of a vector, or something in a list |
+| `x = 1`, `x += 1`, `-=`, `*=`, `/=` | Changes a local, a field, a field of somebody else, one axis of a vector, or something in a list. Nothing else can be changed, such as what a call gives back |
 | `if a { ... } else if b { ... } else { ... }` | `else` can stand on the next line |
 | `while a { ... }` | Asks before every turn. `while true` needs a `wait`, a `break` or a `return` inside |
 | `for each i in 1 to 5 { ... }` | 1, 2, 3, 4, 5. Both ends are worked out once. If the first is larger, there is no turn. Changing `i` does not change the next turn |
@@ -366,7 +366,7 @@ object Bird {
 }
 ```
 
-`make Bird(name: value)` makes an object. In brackets stand first values for its own fields, and tuning values that belong to this one from then on. Fields of its parts, lists and the library's types cannot be given. `at` says where, and needs a [Body](#body). It gives back a link, and can stand alone.
+`make Bird(name: value)` makes an object. In brackets stand first values for its own fields, and tuning values that belong to this one from then on. Fields of its parts, lists and the library's types cannot be given. Here, and wherever else values are given by name, each name stands once. `at` says where, and needs a [Body](#body). It gives back a link, and can stand alone.
 
 `destroy bird` destroys an object. A link to a part destroys the object that has it. Until the step is over, everyone is still there.
 
@@ -540,11 +540,23 @@ A message says who, where and why, as in "Wolf.update stopped at line 12: This d
 | A list that is to have a negative length, a broken one, or more than 16,777,216 items | |
 | A time that is not a number, or 1,000,000 seconds and more | In `wait`, `start`, `add` and `slide` |
 | More than 64 calls inside of each other | |
-| A step with more than 1,000,000 turns of loops, or a tick with more than 4,000,000 | See below |
+| A step with more than 1,000,000 turns, or a tick with more than 4,000,000 | See below |
+| A step that changes fields of objects about 11 million times | The old values have to be kept until it is over, and there are 256 MB for them. What it changes in lists does not count |
 | Too many tasks or objects | 1024 and 65,536, unless the world outside asks for other numbers |
 | A task that needs more than four others | |
 
-**Code that never ends** is stopped, so neither the game nor the editor can freeze. What counts are turns of loops, and calls of functions that call themselves. Work on a whole list counts a little as well. Turns are counted and not timed, so the same thing happens on every machine.
+**Code that never ends** is stopped, so neither the game nor the editor can freeze. Turns are counted and not timed, so a step stops at the same point on every machine.
+
+| What counts | Turns |
+| --- | --- |
+| Every turn of a loop, and every call of a function that calls itself | 1 |
+| `has`, `remove`, `dogs.count` for a list of objects, and the copy that a loop makes of a list that it can change | 1 for every 8 items in the list |
+| `resize` | 1 for every 8 items that the list is to have |
+| `add` and `hold` of a Boost or a Flag, and `amount` | 1 for each effect on it that is not over |
+
+A loop over `all(Dog)` also passes those who have left in this tick, and those who were made after it began. Each of them is a turn.
+
+**Only what the game can see counts.** How much room a list has in memory, who is gone from it, and effects that are over never decide where a step stops.
 
 Everything else is found before the game runs. The compiler names the line and says what to do.
 
@@ -573,7 +585,7 @@ The same code, inputs and edits give the same game, to the last bit: on Linux, m
 
 The compiler does not reorder or merge calculations with numbers. Where something is kept in memory decides nothing.
 
-A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
+A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits, whatever they have been through before. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
 
 ## 18. The world outside
 
