@@ -2,11 +2,11 @@
 
 Preparing sprites for the graphics card: once per picture, an engine leaves out what nobody can see, puts the rest in order by layer and image, and writes down what the graphics card needs. [painter.jk](painter.jk) does that in Juke, [painter.cpp](painter.cpp) in C++ and [src/in_rust.rs](src/in_rust.rs) in Rust.
 
-**The answer so far: yes, but not fast enough yet.** Juke takes 2.3 to 4.9 times as long as the fastest native version, and 3 to 7 times for the whole way from the engine's sprites to the graphics card. The first threshold is 1.5 times. No scene reaches it.
+**The answer so far: yes, but not fast enough yet.** Juke takes 2.1 to 4.7 times as long as the fastest native version if everyone takes turns, and 3.1 to 8.3 times if each of them runs alone. For the whole way from the engine's sprites to the graphics card it is 3 to 7 times. The first threshold is 1.5 times. No scene reaches it.
 
-**Little of that is the language.** Compared with Rust that keeps its data in the same way, Juke takes 1.0 to 1.1 times as long, or 1.1 to 1.5 times if nothing else runs in between. The rest comes from the layout, where every field has an array of its own, and from testing sprites one at a time.
+**Little of that is the language.** Compared with Rust that keeps its data in the same way, Juke takes 1.0 to 1.1 times as long, or 1.1 to 1.4 times if nothing else runs in between. The rest comes from the layout, where every field has an array of its own, and from testing sprites one at a time.
 
-This is the baseline from 26 December 2026, before anything is done about it. [first-experiment.md](first-experiment.md) has the report before this one.
+This is the baseline from 26 December 2026, for `main` at `d365840`, before anything is done about it. [first-experiment.md](first-experiment.md) has the report before this one.
 
 ```
 cargo run --release -p engine_lab             # measures everything below, in 7 minutes. Needs clang or gcc, and a quiet computer
@@ -43,29 +43,29 @@ Everyone takes turns, another one goes first in each picture, and the program st
 
 | | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
 | --- | --- | --- | --- | --- |
-| C++, everyday | 14.3, 14.6 | 6.96, 7.28 | 1.88, 1.94 | 14.4, 15.2 |
-| C++, everyday, sorting keys | 6.27, 6.42 | 3.60, 3.69 | 1.45, 1.50 | 6.39, 6.57 |
-| C++, tuned | 0.82, 0.86 | 0.83, 0.87 | 0.98, 1.00 | 0.86, 0.91 |
-| C++, tuned, in blocks | 0.86, 0.91 | 0.49, 0.54 | 0.28, 0.33 | 0.94, 0.98 |
-| C++, data-oriented | 0.79, 0.84 | 0.50, 0.56 | 0.23, 0.29 | 0.90, 0.95 |
-| Rust, everyday | 3.06, 3.21 | 2.07, 2.18 | 1.18, 1.23 | 3.70, 3.81 |
-| Rust, tuned | 0.84, 0.89 | 0.81, 0.89 | 0.96, 0.98 | 0.87, 0.93 |
-| Rust, tuned, in blocks | 0.89, 0.94 | 0.49, 0.54 | 0.29, 0.34 | 0.98, 1.02 |
-| Rust, data-oriented | 0.77, 0.83 | 0.50, 0.56 | 0.24, 0.29 | 0.89, 0.95 |
-| Rust, Juke's layout | 1.72, 1.82 | 1.30, 1.39 | 1.05, 1.12 | 2.13, 2.30 |
-| **Juke** | **1.73, 1.81** | **1.41, 1.46** | **1.15, 1.19** | **2.22, 2.31** |
-| Juke, data-oriented | 1.70, 1.79 | 1.34, 1.40 | 1.04, 1.07 | 2.14, 2.26 |
+| C++, everyday | 14.5, 15.1 | 7.12, 7.52 | 1.90, 1.97 | 14.6, 15.5 |
+| C++, everyday, sorting keys | 6.36, 6.57 | 3.63, 3.73 | 1.46, 1.51 | 6.45, 6.66 |
+| C++, tuned | 0.84, 0.89 | 0.84, 0.89 | 0.98, 1.01 | 0.91, 0.97 |
+| C++, tuned, in blocks | 0.89, 0.94 | 0.49, 0.54 | 0.28, 0.33 | 0.92, 0.99 |
+| C++, data-oriented | 0.81, 0.86 | 0.53, 0.59 | 0.26, 0.31 | 0.88, 0.95 |
+| Rust, everyday | 3.06, 3.23 | 2.11, 2.22 | 1.19, 1.25 | 3.71, 3.89 |
+| Rust, tuned | 0.86, 0.91 | 0.82, 0.90 | 0.96, 0.99 | 0.89, 0.94 |
+| Rust, tuned, in blocks | 0.92, 0.97 | 0.50, 0.57 | 0.30, 0.34 | 0.98, 1.05 |
+| Rust, data-oriented | 0.79, 0.86 | 0.53, 0.60 | 0.25, 0.31 | 0.91, 0.96 |
+| Rust, Juke's layout | 1.74, 1.85 | 1.37, 1.44 | 1.08, 1.15 | 2.19, 2.33 |
+| **Juke** | **1.70, 1.80** | **1.42, 1.49** | **1.17, 1.22** | **2.16, 2.31** |
+| Juke, data-oriented | 1.72, 1.82 | 1.36, 1.42 | 1.06, 1.11 | 2.19, 2.32 |
 
 Juke's time as a multiple, with the smallest and the largest of the seven runs:
 
 | | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
 | --- | --- | --- | --- | --- |
-| **Of the fastest native version** | **2.3** (2.2 to 2.4) | **2.9** (2.9 to 4.3) | **4.9** (4.5 to 5.4) | **2.6** (2.5 to 2.6) |
-| The same, if everyone is alone | 3.3 (3.2 to 3.8) | 4.2 (4.2 to 4.3) | 7.4 (7.3 to 7.5) | 3.6 (3.6 to 3.7) |
-| Of Rust with the same layout | 1.0 | 1.1 | 1.1 | 1.0 |
-| The same, if everyone is alone | 1.5 | 1.3 | 1.1 | 1.3 |
+| **Of the fastest native version** | **2.1** (2.1 to 2.2) | **2.9** (2.8 to 3.0) | **4.7** (4.5 to 4.9) | **2.5** (2.5 to 2.6) |
+| The same, if everyone is alone | 3.1 (3.0 to 3.4) | 4.0 (3.0 to 4.2) | 8.3 (8.2 to 8.4) | 3.5 (3.2 to 4.5) |
+| Of Rust with the same layout | 1.0 | 1.0 | 1.1 | 1.0 |
+| The same, if everyone is alone | 1.4 | 1.3 | 1.1 | 1.3 |
 
-**Both ways of measuring are right.** When everyone takes turns, the memory of the others is in the processor's cache, as it is in a game that does other things between two pictures. Alone, everything fits better, and that helps the versions with little memory the most: the fastest native one needs 0.44 instead of 0.77 ms for the first scene, and Juke 1.47 instead of 1.73.
+**Both ways of measuring are right.** When everyone takes turns, the memory of the others is in the processor's cache, as it is in a game that does other things between two pictures. Alone, everything fits better, and that helps the versions with little memory the most: the fastest native one needs 0.46 instead of 0.79 ms for the first scene, and Juke 1.50 instead of 1.70.
 
 ## From the engine's sprites to the graphics card
 
@@ -73,20 +73,20 @@ Here the sprites belong to the engine, as an array of structs with 40 bytes each
 
 | Handing over + preparing + packing, in milliseconds | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
 | --- | --- | --- | --- | --- |
-| C++, tuned | 0 + 0.82 + 0.21 | 0 + 0.83 + 0.10 | 0 + 0.98 + 0.01 | 0 + 0.86 + 0.22 |
-| C++, tuned, in blocks | 0 + 0.86 + 0.21 | 0 + 0.49 + 0.10 | 0 + 0.28 + 0.01 | 0 + 0.94 + 0.24 |
-| C++, data-oriented | 0.40 + 0.79 + 0.20 | 0.37 + 0.50 + 0.10 | 0.35 + 0.23 + 0.01 | 0.40 + 0.90 + 0.20 |
-| Rust, Juke's layout | 0.59 + 1.72 + 0.22 | 0.58 + 1.30 + 0.09 | 0.57 + 1.05 + 0.02 | 0.60 + 2.13 + 0.20 |
-| **Juke** | 1.09 + 1.73 + 0.23 | 1.02 + 1.41 + 0.11 | 0.87 + 1.15 + 0.02 | 1.11 + 2.22 + 0.22 |
+| C++, tuned | 0 + 0.84 + 0.21 | 0 + 0.84 + 0.11 | 0 + 0.98 + 0.01 | 0 + 0.91 + 0.23 |
+| C++, tuned, in blocks | 0 + 0.89 + 0.21 | 0 + 0.49 + 0.11 | 0 + 0.28 + 0.01 | 0 + 0.92 + 0.21 |
+| C++, data-oriented | 0.41 + 0.81 + 0.20 | 0.40 + 0.53 + 0.10 | 0.37 + 0.26 + 0.01 | 0.41 + 0.88 + 0.20 |
+| Rust, Juke's layout | 0.60 + 1.74 + 0.22 | 0.60 + 1.37 + 0.11 | 0.57 + 1.08 + 0.02 | 0.60 + 2.19 + 0.20 |
+| **Juke** | 1.11 + 1.70 + 0.23 | 1.10 + 1.42 + 0.12 | 0.95 + 1.17 + 0.02 | 1.12 + 2.16 + 0.22 |
 
 The whole way, and what 95% of the pictures stay under:
 
 | | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
 | --- | --- | --- | --- | --- |
-| The fastest native version | 1.03, 1.08 | 0.59, 0.64 | 0.29, 0.34 | 1.09, 1.14 |
-| **Juke** | 3.07, 3.19 | 2.55, 2.67 | 2.04, 2.18 | 3.56, 3.68 |
-| **As a multiple** | **3.0** (3.0 to 3.0) | **4.3** (4.2 to 5.3) | **7.1** (6.6 to 7.2) | **3.3** (3.2 to 3.3) |
-| The same, if everyone is alone | 3.3 (3.3 to 3.7) | 3.9 (3.8 to 4.0) | 7.1 (6.8 to 7.4) | 3.9 (3.7 to 3.9) |
+| The fastest native version | 1.05, 1.12 | 0.60, 0.66 | 0.30, 0.34 | 1.11, 1.18 |
+| **Juke** | 3.07, 3.20 | 2.65, 2.76 | 2.15, 2.30 | 3.52, 3.69 |
+| **As a multiple** | **2.9** (2.9 to 2.9) | **4.4** (4.3 to 4.5) | **7.2** (6.8 to 7.5) | **3.2** (3.1 to 3.2) |
+| The same, if everyone is alone | 3.3 (3.2 to 3.4) | 3.9 (3.5 to 4.0) | 6.9 (6.6 to 7.4) | 3.8 (3.6 to 4.6) |
 
 Handing the sprites to Juke is a third to nearly half of it. The host first makes an array for each field, and `juke_set_list` then copies each of them. A game that keeps its sprites in Juke does not need that. `juke_list` gives the address of a list, so nothing is copied on the way back.
 
@@ -112,10 +112,10 @@ From a change in the text to the next right picture, in milliseconds:
 
 | | |
 | --- | --- |
-| Juke, for editing | 74 |
-| Juke, for playing | 172 |
-| C++, not optimized | 736, and it begins anew |
-| C++, level 2 | 1,192, and it begins anew |
+| Juke, for editing | 79 |
+| Juke, for playing | 164 |
+| C++, not optimized | 744, and it begins anew |
+| C++, level 2 | 1,223, and it begins anew |
 | Rust, level 2, with `cargo build` | 2,000, and the program starts again |
 
 Juke keeps the sprites and everything else in the world. C++ is only compiled as a library here and loaded, and then the sprites have to be handed over again. An engine that keeps its state while C++ code is replaced has to do that by itself.
@@ -126,11 +126,13 @@ Juke's time for preparing the picture, as a multiple of the fastest native versi
 
 | | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
 | --- | --- | --- | --- | --- |
-| clang 18, as above | 2.3 (2.2 to 2.4) | 2.9 (2.9 to 4.3) | 4.9 (4.5 to 5.4) | 2.6 (2.5 to 2.6) |
-| GCC 14 for C++ and for Juke | 2.5 (2.4 to 2.6) | 3.2 (3.1 to 3.6) | 6.2 (5.2 to 7.4) | 2.7 (2.6 to 3.0) |
+| clang 18, as above | 2.1 (2.1 to 2.2) | 2.9 (2.8 to 3.0) | 4.7 (4.5 to 4.9) | 2.5 (2.5 to 2.6) |
+| GCC 14 for C++ and for Juke | 2.3 (2.1 to 2.4) | 3.3 (3.0 to 3.4) | 4.6 (4.1 to 4.7) | 2.5 (2.3 to 2.7) |
 | All instructions of this processor, for everyone | 2.5 (2.4 to 2.6) | 3.0 (2.9 to 3.5) | 6.3 (5.7 to 7.3) | 2.7 (2.6 to 2.9) |
 
-For the whole way it is 2.9 to 7.3 times with any of them. Juke itself takes about as long with GCC as with clang. The data-oriented versions gain up to 20% from more instructions, and Juke at most 4%.
+For the whole way it is 2.9 to 7.3 times with any of them. With GCC, Juke itself takes up to 15% longer than with clang. The data-oriented versions gain up to 20% from more instructions, and Juke at most 4%.
+
+The last line, and the next paragraph, are from before #18 and #19 were merged. That made no difference for the sprites.
 
 If C++ checks every place in a vector as well (`-D_GLIBCXX_ASSERTIONS`), its tuned version takes 7 to 23% longer, and the data-oriented one 7 to 43%. The figures for Rust and Juke always include such checks.
 
@@ -145,10 +147,10 @@ CXX_MORE=-D_GLIBCXX_ASSERTIONS cargo run --release -p engine_lab
 | --- | --- | --- |
 | **Every field has an array of its own** | Rust, tuned against Rust with Juke's layout | 1.1 to 2.5 times as long. Writing eight numbers to eight places for every sprite is what costs, so it is the worst if everything is seen |
 | **Sprites are tested one at a time** | Tuned against tuned in blocks | 1.7 times as long if half of them are seen, 3.4 times with a tenth. The processor has to guess who is seen, and it is often wrong |
-| **Undoing, checks and whole numbers** | Juke against Rust with the same layout | 1.0 to 1.1 times as long, or 1.1 to 1.5 if everyone is alone |
+| **Undoing, checks and whole numbers** | Juke against Rust with the same layout | 1.0 to 1.1 times as long, or 1.1 to 1.4 if everyone is alone |
 | **Handing over** | The table above | 0.9 to 1.1 ms, if the sprites belong to the engine |
 
-The data-oriented version in Juke is only 2 to 10% faster than the simple one. Laying out the data by hand does not help much as long as the loop goes from sprite to sprite.
+The data-oriented version in Juke is at most 9% faster than the simple one, and not at all if everything is seen. Laying out the data by hand does not help much as long as the loop goes from sprite to sprite.
 
 `juke_list` promises an array of its own for every field. Whatever the compiler does about the layout has to keep that promise.
 
@@ -157,8 +159,8 @@ The data-oriented version in Juke is only 2 to 10% faster than the simple one. L
 | | |
 | --- | --- |
 | One tick in which nothing happens | 18 ns |
-| Asking where a list is | 81 ns |
-| Setting the four edges of the view, by name | 190 ns |
+| Asking where a list is | 80 ns |
+| Setting the four edges of the view, by name | 191 ns |
 
 ## What this does not show
 
