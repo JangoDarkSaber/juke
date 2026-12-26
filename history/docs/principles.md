@@ -1,5 +1,7 @@
 # What Juke promises about time
 
+> **Archived.** What this page promises still holds, and stands in [the specification](../../docs/specification.md#11-tasks) now. It was written for the runtime in this folder, and the first point under "Not yet" is about that one.
+
 These rules come before any syntax. A change to the language has to keep them, and `runtime/src/vm/tests.rs` checks the ones about tasks.
 
 **1. A task's owner decides how long it can last.** The owner is the object it was started on: `guard.replace("attack", ...)` belongs to `guard`. When the owner is gone, so are its tasks.

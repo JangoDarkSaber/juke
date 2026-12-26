@@ -1,0 +1,642 @@
+# The Juke language
+
+Version 0.1, 26 December 2026
+
+**This is the one document that says what Juke is.** It describes what the compiler does today, and nothing else. Where another document disagrees with it, this one counts. Where the compiler disagrees with it, one of the two has a mistake.
+
+[design.md](design.md) has the reasons, and [roadmap.md](roadmap.md) what is planned. Earlier plans, from when Juke was called Volley, are in [history/docs](../history/docs) and no longer count.
+
+`tests/documents.rs` compiles every Juke example on this page. The tests of the language are in [tests](../tests).
+
+1. [What always holds](#1-what-always-holds)
+2. [How a file is written](#2-how-a-file-is-written)
+3. [Types and units](#3-types-and-units)
+4. [Objects](#4-objects)
+5. [Parts](#5-parts)
+6. [Links](#6-links)
+7. [Functions](#7-functions)
+8. [Statements](#8-statements)
+9. [Expressions](#9-expressions)
+10. [Time and order](#10-time-and-order)
+11. [Tasks](#11-tasks)
+12. [Making and destroying](#12-making-and-destroying)
+13. [Lists](#13-lists)
+14. [The library](#14-the-library)
+15. [Errors and limits](#15-errors-and-limits)
+16. [Live edits and tuning](#16-live-edits-and-tuning)
+17. [The same on every machine](#17-the-same-on-every-machine)
+18. [The world outside](#18-the-world-outside)
+19. [Grammar](#19-grammar)
+20. [What is not in the language](#20-what-is-not-in-the-language)
+
+## 1. What always holds
+
+Seven rules. Everything else on this page fills them in, and a change to the language has to keep them.
+
+1. **There is one language.** One syntax, one kind of function, one kind of part and one set of types, for gameplay and for engine code.
+2. **Everything has one home, and the rest are links.** An object owns its parts, a part owns its lists, a list owns the parts in it, and a task owns its locals. When the home goes, they go. A link is empty once the one it led to is gone.
+3. **Values are plain, and the same on every machine.** A part is plain data. The same inputs give the same game, to the last bit.
+4. **What is lent cannot be kept.** A list or a part that is handed out stays with its owner. It cannot be stored, or used after a wait.
+5. **Speed never changes the game.** No optimization, layout or number of threads may change what a player can observe.
+6. **The order is fixed.** Who acts when depends on the file and on age, and never on where something is kept in memory.
+7. **An error ends one step, and never the game.** A step that fails has changed nothing. This holds in the shipped game too.
+
+A **step** is what happens in one piece: the update of one object, one touch, or one turn of a task, up to its next wait.
+
+## 2. How a file is written
+
+A game is one file of UTF-8 text, and its name ends in `.jk`. It holds [objects](#4-objects) and [parts](#5-parts) in any order, and at least one object.
+
+**Lines.** Every field and every statement ends with its line. An expression goes on in the next line after an operator or `(`, and in front of `)`, `and` and `or`. Between the things in round brackets stands a comma, a new line, or both.
+
+**Comments** begin with `//` and end with the line.
+
+**Names** consist of the letters from a to z, digits and `_`, and do not begin with a digit. They have 40 characters at most. Small and capital letters are different. By custom, objects and parts begin with a capital letter.
+
+**Reserved words:** `part` `object` `tuning` `task` `function` `let` `if` `else` `return` `wait` `start` `stop` `needs` `and` `or` `not` `while` `for` `in` `break` `continue` `make` `destroy`
+
+**Names that always mean the same:** `self` `true` `false` `none` `dt`, and `owner`, which is kept free. No field, function or local can have them. The names of the [built-in functions](#built-in-functions) cannot be given to a function, and those of types not to an object or a part.
+
+Inside of an object or a part, a name has one meaning. A local cannot have the name of a field, a tuning value or a function next to it, or of another local that is still known.
+
+## 3. Types and units
+
+| Type | What it is | Written as |
+| --- | --- | --- |
+| `number` | A plain number | `5` `0.25` |
+| `time` | | `0.5s` `250ms` |
+| `distance` | | `3m` |
+| `speed` | | `6m/s` |
+| `acceleration` | | `20m/s^2` |
+| `bool` | Yes or no | `true` `false` |
+| `Place` | Three distances | `vec(1m, 0m, 2m)` |
+| `Direction` | Three plain numbers | `vec(0, 0, 1)` |
+| `Velocity` | Three speeds | `vec(3m/s, 0m/s, 0m/s)` |
+| `Dog?` | A link to an object of this kind, or to nobody | `none` |
+| `Health?` | A link to whoever has this part, or to nobody | `none` |
+| `list of Coin` | See [Lists](#13-lists) | |
+| `Body` `Input` `Stopwatch` `Countdown` `Boost` `Flag` | See [The library](#14-the-library) | |
+
+**Numbers** have 32 bits, as IEEE 754 defines them, and always will. Whole numbers are exact up to 16,777,216. Dividing by zero gives infinity, or something that is not a number. That is no error by itself. It becomes one as a time, as a place in a list or as the length of a list.
+
+**Units** stand right behind the digits. They are checked while compiling and are gone afterwards. Adding and comparing needs the same unit. Multiplying and dividing makes a new one: `6m / 2s` is a speed, and `2m * 3m` is a number in m^2, which can be kept in a field or a local although it has no name.
+
+**Vectors** have `x`, `y` and `z`. Up is `y`.
+
+**Text** stands between two `"` in one line, and there is no way to write a `"` inside of it. A text can be kept in a local, compared, given back by a function, and handed to `say` and `cue`. It has no type name, so it cannot be a field or a parameter.
+
+A value never changes its type.
+
+## 4. Objects
+
+An object is something in the level that acts by itself.
+
+```juke
+object Door {
+    tuning {
+        open_time = 0.4s                // can be changed while the game runs
+        height = 2.5m
+        half_way = height / 2
+    }
+    body: Body(radius: 1m)
+    lift = 0m                           // a distance, because of its first value
+    is_open: bool
+    last_visitor: Visitor?              // nobody yet
+    pause: Countdown
+
+    on update {
+        if is_open and pause.finished() { is_open = false }
+        if is_open { lift = height } else { lift = 0m }
+    }
+    on touch(visitor: Visitor) {
+        last_visitor = visitor
+        is_open = true
+        pause.start(open_time)
+    }
+}
+object Visitor {
+    body: Body(radius: 0.4m)
+}
+```
+
+**Fields** are written `name = value`, `name: Type` or `name: Type = value`. A first value has to be known before the game runs: a number, `true`, `false`, a tuning value from further up, and what `+`, `-`, `*` and `/` make of them. Without one, a field begins with zero, `false`, nobody, or an empty list. Vectors, links and lists always begin like that.
+
+**Tuning** values are numbers with any unit. Code can read them, but not change them. Everyone uses the value in the file, until somebody gets a value of its own: from the [world outside](#18-the-world-outside), or when it is [made](#12-making-and-destroying). See [Live edits and tuning](#16-live-edits-and-tuning).
+
+An object also has [events](#10-time-and-order), [tasks](#11-tasks) and [functions](#7-functions). Its own fields are read by name, and `self` is a link to itself.
+
+## 5. Parts
+
+A part is what several objects have in common: fields, tuning, functions and tasks. There is no inheritance.
+
+```juke
+part Health {
+    tuning { most = 100 }
+    left = most
+    poisoned: Flag
+
+    function hurt(damage: number) {
+        left -= damage
+        if left <= 0 { destroy self }   // the object that has this part
+    }
+    task poison(length: time) {
+        poisoned.hold()
+        wait length
+        hurt(5)
+    }
+}
+object Wolf {
+    health: Health(most: 60)            // its own tuning for this use
+    on update { }
+}
+object Mage {
+    health: Health
+    enemy: Health?                      // a wolf, a mage, or whoever else has a Health
+    on update {
+        if enemy and enemy.left > 50 {
+            enemy.hurt(1)
+            start enemy.poison(2s)
+        }
+    }
+}
+```
+
+- A field of a part's type **is** the part. It begins, lives and goes with its object, and cannot be replaced. `Health(most: 60)` gives values to its tuning, and to nothing else.
+- Inside of a part, its own fields are read by name. `self` is the part, and where a link is wanted, a link to whoever has it.
+- A part can have parts, up to 8 inside of each other. It cannot have events.
+- An object can have the same part twice, under two names. Then no link can lead to one of them, because it would not be clear to which.
+- A part in a [list](#lists-of-parts) follows the rules there.
+
+## 6. Links
+
+`target: Dog?` leads to a dog, or to nobody. A link remembers who it means. It is empty as soon as that one is gone, and never leads to a newcomer.
+
+**Before a link is used, it has to be certain that somebody is there.** The compiler asks for it:
+
+| In the code | From then on |
+| --- | --- |
+| `if target { ... }`, also with `and` | Certain inside of the braces |
+| `if not target { return }` | Certain after it |
+| `needs target`, in a [task](#11-tasks) | Certain. For a parameter or a local also after a wait, because the task ends if that one goes |
+| `make Dog` | What it gives back is certain |
+| A parameter of type `Dog`, without `?` | Certain. Whoever calls has to be certain |
+
+What was certain is not any more after a wait, after the link is set, and after calling something that can change a field which leads there. The compiler looks into what is called.
+
+`==` and `!=` say whether two links mean the same one. All links to nobody are equal. `target == none` asks whether there is nobody, but only `if target` makes the compiler certain that there is somebody.
+
+Where a part is wanted, an object does not do: `hit(wolf.health)`, and not `hit(wolf)`.
+
+## 7. Functions
+
+```juke
+object Archer {
+    aim: Direction
+    target: Archer?
+    range = 0m
+
+    on update {
+        if target { aim = way_to(target.range, 3m) }
+    }
+    function way_to(near: distance, far: distance) {
+        if near > far { return vec(0, 0, 0) }
+        return vec(near / far, 0, 1)
+    }
+}
+```
+
+Parameters have a type: a number with its unit, `bool`, a vector, or a link. Lists and the library's types cannot be handed over, and neither can a part that a list keeps. A parameter can be changed inside of the function, which changes nothing outside.
+
+What a function gives back is worked out from its `return`. All of them have to give the same type, and if one does, then every way through has to end with one. A link that may lead to nobody has to be kept with `let` and checked.
+
+A function can call itself, if a `return` further up has said what it gives back. At most 64 calls can be inside of each other. A function belongs to the step that calls it, so it cannot wait.
+
+## 8. Statements
+
+| | |
+| --- | --- |
+| `let way = target - place` | A new local. It can be changed later, and is known until the end of its block |
+| `x = 1`, `x += 1`, `-=`, `*=`, `/=` | Changes a local, a field, a field of somebody else, one axis of a vector, or something in a list |
+| `if a { ... } else if b { ... } else { ... }` | `else` can stand on the next line |
+| `while a { ... }` | Asks before every turn. `while true` needs a `wait`, a `break` or a `return` inside |
+| `for each i in 1 to 5 { ... }` | 1, 2, 3, 4, 5. Both ends are worked out once. If the first is larger, there is no turn. Changing `i` does not change the next turn |
+| `for each coin in coins { ... }` | Everything in a [list](#13-lists) |
+| `for each dog in all(Dog) { ... }` | Everyone of this kind, or everyone who has this part, in the [fixed order](#10-time-and-order). It goes through those who were there when the loop began, and leaves out whoever has left since |
+| `break`, `continue` | Leaves the innermost loop, or goes on with its next turn |
+| `return`, `return x` | Ends a function, an event or a task. Only a function can give something back |
+| `wait`, `start`, `stop`, `needs` | See [Tasks](#11-tasks) |
+| `make`, `destroy` | See [Making and destroying](#12-making-and-destroying) |
+| `hurt(5)` | Calls a function. What it gives back can be left alone |
+
+A loop over a list or over `all(...)` cannot wait. The other loops can, in a task. The compiler refuses a line that can never run.
+
+## 9. Expressions
+
+From the strongest binding to the weakest:
+
+| | |
+| --- | --- |
+| `a.b` `a[i]` `f(x)` | |
+| `-a` | |
+| `*` `/` | |
+| `+` `-` | |
+| `==` `!=` `<` `>` `<=` `>=` | Two things at a time. Write `0 < a and a < 5` |
+| `not` | `not a == b` is `not (a == b)` |
+| `and` | The right side is only worked out if the left one is true |
+| `or` | The right side is only worked out if the left one is false |
+
+Everything is worked out from left to right, and a value is read when its turn comes. What was read keeps its value, even if something further right changes the field.
+
+**What works with what:** numbers with `+` and `-` if they have the same unit, and with `*` and `/` always. Vectors with `+` and `-` if they have the same unit, and with `*` and `/` by a number. `<` and the like compare numbers of the same unit. `==` and `!=` compare numbers, vectors, `bool`, texts and links with their own kind.
+
+### Built-in functions
+
+| | |
+| --- | --- |
+| `min(a, b)`, `max(a, b)` | Of two numbers with the same unit |
+| `lerp(a, b, t)` | `a + (b - a) * t`, for numbers or vectors. `t` can be outside of 0 to 1 |
+| `vec(x, y, z)` | A vector of three numbers with the same unit |
+| `v.length()` | How long a vector is |
+| `v.normalized()` | The same direction with length 1, or zero if it has no length |
+| `v.is_zero()` | Whether all three are zero |
+| `all(Dog).count` | How many there are |
+| `say("...")`, `cue("...")` | See [The world outside](#18-the-world-outside) |
+| `dt` | The length of a tick, a time |
+
+## 10. Time and order
+
+The world outside lets the game run in ticks of equal length. There are 60 in a second, unless it asks for another number from 1 to 1000. In every tick:
+
+1. The input for this tick arrives.
+2. **Updates.** Everyone with `on update` has a turn: kind by kind, in the order of the file, and within a kind the oldest first.
+3. **Tasks** whose time has come have a turn, in the order in which they were started.
+4. **Movement.** Every [Body](#body) that gameplay code moves is moved.
+5. **Touches.** All pairs that have begun to touch are found first. Then `on touch` runs for each of them: by who is told, in the order of point 2, and then by whom it touches, in the same order.
+6. The memory of those who are gone is cleared up. Nobody can notice when.
+
+**Touching:** a body is a ball. Two bodies touch when their middles are not further apart than both radii together. A body without a radius touches nobody. `on touch(gem: Gem)` runs once, when the two begin to touch, and again only after they were apart. The type can be a part, for whoever has it. An object can have one for each type.
+
+**Newcomers** can be linked to and changed at once. Their own first turn, movement and touch are in the next tick.
+
+**Whoever is destroyed** is gone for everyone when the step is over. Turns that were still to come are left out. If two destroy each other, the first one does it.
+
+## 11. Tasks
+
+A task is something that takes time. It belongs to the object it is started on.
+
+```juke
+object Guard {
+    tuning {
+        wind_up = 0.5s
+        rest = 1s
+    }
+    target: Hero?
+    busy: Flag
+
+    on update {
+        if target and not busy.is_on() { start attack(target) }
+        if not target { stop attack }
+    }
+    task attack(hero: Hero) {
+        needs hero                      // if the hero goes, this ends
+        busy.hold()                     // for as long as this task runs
+        cue("growl")
+        wait wind_up
+        hero.health -= 10
+        wait rest
+    }
+}
+object Hero { health = 100 }
+```
+
+| | |
+| --- | --- |
+| `start attack(target)`, `start foe.stun(2s)` | Begins a task, and goes on with the next line. From an update, its first turn is in the same tick. From a touch or a task, or for somebody who has just been made, it is in the next |
+| `stop attack`, `stop hero.dash` | Ends it. If it does not run, nothing happens |
+| `wait 0.5s` | Goes on later. A time is rounded up to whole ticks, and is one tick at least |
+| `wait body.slide(way, time)` | Moves its own [Body](#body), and goes on when it is there |
+| `needs hero` | Ends this task when that one goes, or on this line if that one is gone already. For four others at most |
+
+An object runs one task of each name at a time. Starting it again ends the first one.
+
+A task ends with its owner. Any other tie has to be written down: handing somebody to a task does not tie the two together. After a wait, the compiler asks what should happen if that one has left: write `needs`, or check with `if`.
+
+**What a task holds lasts as long as it runs**, however it ends. There is no cleanup to write or to forget.
+
+| What happens to the task | What it holds | What is noted |
+| --- | --- | --- |
+| It reaches its end, or a `return` | Ends | Nothing |
+| It is stopped | Ends | "it was told to" |
+| It is started again | Goes on until the new one has had its first turn. So an effect that is renewed has no gap | "it was started again" |
+| It stops itself | Ends, and no further line runs | Nothing |
+| It starts itself again | Goes on until the new one has had its first turn. No further line of the old one runs | Nothing |
+| Its owner is destroyed | Ends | Who is gone |
+| Someone it needs is destroyed | Ends | Who is gone |
+| Someone is gone already when it says `needs` | Ends on that line | "what it needs is gone" |
+| An error | Ends | The line and the message |
+| An edit goes in | Goes on, with the code that it began with. The next one uses the new code | Nothing |
+
+The notes are for whoever makes the game, as in "attack on Guard stopped: Ada is gone".
+
+## 12. Making and destroying
+
+```juke
+object Nest {
+    body: Body
+    birds: list of Bird
+
+    on update {
+        if birds.count < 3 {
+            let bird = make Bird(speed: 4m/s, nest: self) at body.place + vec(0m, 1m, 0m)
+            bird.age = 1
+            birds.add(bird)
+        }
+        for each bird in birds {
+            if bird.age > 100 { destroy bird }
+        }
+    }
+}
+object Bird {
+    tuning { speed = 3m/s }
+    body: Body(radius: 0.2m)
+    nest: Nest?
+    age = 0
+    on update { age += 1 }
+}
+```
+
+`make Bird(name: value)` makes an object. In brackets stand first values for its own fields, and tuning values that belong to this one from then on. Fields of its parts, lists and the library's types cannot be given. `at` says where, and needs a [Body](#body). It gives back a link, and can stand alone.
+
+`destroy bird` destroys an object. A link to a part destroys the object that has it. Until the step is over, everyone is still there.
+
+## 13. Lists
+
+| What is in it | |
+| --- | --- |
+| `list of number`, and the other numbers | The numbers |
+| `list of Place`, `Direction`, `Velocity` | The vectors |
+| `list of Dog`, where `Dog` is an object | Links to dogs that live in the level |
+| `list of Coin`, where `Coin` is a part | The coins themselves |
+
+| | Numbers and vectors | Objects | Parts |
+| --- | --- | --- | --- |
+| `coins.count` | Yes | Without those who are gone | Yes |
+| `coins.add(x)`, at the end | Yes | Yes | `coins.add(Coin(worth: 5))` |
+| `coins.clear()` | Yes | Yes | Yes |
+| `coins.has(x)` | Yes | Yes | |
+| `coins.remove(x)`, the first one that is equal, if there is one | Yes | Yes | |
+| `coins[3]`, to read or change | Yes | | Yes |
+| `coins.resize(10)` | What is new is zero | | What is new has the first values of the part |
+
+The first item is `coins[0]`. The number in brackets has to be a whole one, and has to be in the list. Otherwise the step ends with an error. A list of objects has no `dogs[3]`: whoever is gone leaves the list, so no place in it stays the same.
+
+**Loops:** `for each` goes through what was in the list when the loop began. What the loop adds waits for the next loop. Whoever is gone in the meantime is left out, and if a list of parts gets shorter, the loop ends where the list does.
+
+**A list keeps its memory** when it is cleared.
+
+### Lists of parts
+
+The word in the type decides, and it is the same everywhere: a part belongs to the list, and an object lives in the level.
+
+| | `list of Coin`, a part | `list of Dog`, an object |
+| --- | --- | --- |
+| Put into two lists | Two coins. Changing one leaves the other alone | One dog. Whoever changes it, both lists show it |
+| `clear()`, or the owner is destroyed | The coins are gone | The dogs stay |
+| `destroy dog` | | The dog is gone from every list |
+
+```juke
+part Offer {
+    what = 0
+    price = 3
+    buyer: Shop?
+
+    function cost(some: number) { return price * some }
+}
+object Shop {
+    offers: list of Offer
+
+    on update {
+        offers.add(Offer(what: 7, buyer: self))
+        let first = offers[0]           // a name for this place in the list, and not a copy
+        first.price += 1
+        for each offer in offers {
+            if offer.cost(10) > 90 { offer.price = 9 }
+        }
+        offers[0] = offers[offers.count - 1]    // this one copies
+    }
+}
+```
+
+A part in a list is plain data: numbers, vectors, `bool`, and links such as `Shop?`. It can have functions, but no tuning, tasks, lists, parts or library types of its own. No link can lead to it, and it cannot be compared as a whole.
+
+**A borrowed part:** `let coin = coins[1]` is a name for that place in the list. So is `coin` in `for each coin in coins`.
+
+| What happens to the list | What `coin` means after that |
+| --- | --- |
+| It gets longer | The same coin, although the list may have moved in memory |
+| It gets shorter, and the place is still in it | The same coin |
+| It gets shorter or is cleared, and the place is gone | Nothing. The next use is an error, so the step ends and changes nothing |
+| `coins[1] = Coin(worth: 5)` | The new coin |
+| It is cleared and filled again | Whatever is in that place now. The old coin never comes back |
+| The function ends, or there is a `wait` | The name is gone. The compiler refuses it after a wait |
+
+`coin.worth = 5` changes the coin in the list. `coin = Coin()` is refused: write `coins[1] = Coin()`. A function cannot give a borrowed part back.
+
+## 14. The library
+
+Six types that every game needs. `add`, `hold`, `run` and the like are functions of the type that they stand under.
+
+### Body
+
+Something with a place in the level. An object has one at most.
+
+| | |
+| --- | --- |
+| `Body(radius: 0.5m, gravity: 20m/s^2)` | Both can be left out, and are zero then |
+| `place`, `velocity`, `gravity`, `radius` | Can be read and changed |
+| `on_ground` | Comes from the world outside, and can only be read. It begins as `true` |
+| `run(velocity)` | Sets `velocity.x` and `velocity.z`, and leaves falling and jumping alone |
+| `wait body.slide(way, time)` | Moves it by `way` in this time, on top of its velocity. It begins fast and ends slowly. Only a task of the same object can do this |
+
+Juke moves a body as soon as code has set its velocity or its gravity, or when it slides. Before that, it stays where it is put. `gravity` pulls down, along `y`. On the ground, falling begins anew in every tick, so it gets no faster. The place is worked out with the average of the speeds at the beginning and at the end of a tick, so the number of ticks in a second does not change how high a jump goes. There is no floor and there are no walls: the world outside puts a body back where it can be. The radius goes from the middle to the edge, and is also what the world outside gets for drawing, so that what is seen to touch does touch. If its velocity or its gravity is not a number, both become zero, and a message says so.
+
+### Input
+
+What the player does with this object. An object has one at most.
+
+| | |
+| --- | --- |
+| `input.direction` | A `Direction` along `x` and `z` |
+| `input.jump.pressed`, `input.dash.pressed` | `true` in one tick for each press |
+
+### Stopwatch and Countdown
+
+| | |
+| --- | --- |
+| `clock: Stopwatch` | |
+| `clock.restart()` | Begins to count from now |
+| `clock.within(0.1s)` | Whether that was no longer ago than this. `false` if it was never started |
+| `clock.clear()` | As if it was never started |
+| `pause: Countdown` | |
+| `pause.start(0.5s)` | Begins to count down. A time is rounded up to whole ticks |
+| `pause.finished()` | Whether it is over. `true` if it was never started |
+
+### Boost and Flag
+
+Effects from several sides that do not get into each other's way.
+
+| | |
+| --- | --- |
+| `speed: Boost` | |
+| `speed.add("potion", 2, 5s)` | Counts for this time |
+| `speed.hold("mud", 0.5)` | Counts for as long as this task runs |
+| `speed.amount()` | All effects multiplied, or 1 without any |
+| `stunned: Flag` | |
+| `stunned.hold()` | Is on for as long as this task runs |
+| `stunned.is_on()` | Whether anybody holds it |
+
+Of effects with the same name only the strongest counts, for as long as it lasts. Half and double are equally strong. A short or weak effect never cuts off a long or strong one. The name has to be written right there, as a text. `hold` only works in a task.
+
+```juke
+object Runner {
+    body: Body(radius: 0.4m)
+    input: Input
+    pace: Boost
+    tired: Flag
+    last_step: Stopwatch
+    pause: Countdown
+
+    on update {
+        if input.dash.pressed and pause.finished() {
+            pause.start(1s)
+            start sprint()
+        }
+        if input.jump.pressed { last_step.restart() }
+        if last_step.within(0.2s) and not tired.is_on() { body.velocity.y = 4m/s }
+        body.run(input.direction * 5m/s * pace.amount())
+    }
+    task sprint() {
+        pace.hold("sprint", 2)
+        wait 0.5s
+        tired.hold()
+        pace.add("tired", 0.5, 2s)
+        wait 2s
+    }
+}
+```
+
+## 15. Errors and limits
+
+**An error ends the step that it happens in, and that step has changed nothing:** no field, no task, no effect, nobody made or destroyed, and no cue. If it was a task, the task ends, and with it what it held. Everyone else has their turns as always.
+
+A message says who, where and why, as in "Wolf.update stopped at line 12: This duration is too long". An error that keeps happening is one message, until it has stayed away for a second or an edit goes in.
+
+| What goes wrong while the game runs | |
+| --- | --- |
+| An item that is not in the list, or a place that is not a whole number from 0 on | |
+| A list that is to have a negative length, a broken one, or more than 16,777,216 items | |
+| A time that is not a number, or 1,000,000 seconds and more | In `wait`, `start`, `add` and `slide` |
+| More than 64 calls inside of each other | |
+| A step with more than 1,000,000 turns of loops, or a tick with more than 4,000,000 | See below |
+| Too many tasks or objects | 1024 and 65,536, unless the world outside asks for other numbers |
+| A task that needs more than four others | |
+
+**Code that never ends** is stopped, so neither the game nor the editor can freeze. What counts are turns of loops, and calls of functions that call themselves. Work on a whole list counts a little as well. Turns are counted and not timed, so the same thing happens on every machine.
+
+Everything else is found before the game runs. The compiler names the line and says what to do.
+
+## 16. Live edits and tuning
+
+New code can replace the old one between two ticks. It is checked first, and goes in as a whole or not at all.
+
+| In the new file | What happens |
+| --- | --- |
+| Other code | Everything that begins from now on uses it. Tasks that are running finish with the code that they began with |
+| Another tuning value | Counts at once, for everyone without a value of their own |
+| A new field or part | Everyone in the level gets it, with its first value |
+| Another first value of a field, or another radius or gravity in `Body(...)` | Only counts for those who are made from now on |
+| A field that is gone | It goes, if no running task uses it |
+| Another type for a field | Refused |
+| Tuning becomes a field, or the other way round | Refused |
+| A new kind of object | Works at once |
+| A kind that is gone | Refused, as long as one of them is in the level |
+| Another order of the objects | Counts from the next tick on |
+
+If only a running task is in the way, the message says so, and the same edit goes in once that task has ended. A field with another name is a new field: it does not keep its value.
+
+## 17. The same on every machine
+
+The same code, inputs and edits give the same game, to the last bit: on Linux, macOS and Windows, on x86-64 and Arm processors, and however the code was compiled. So a recorded game can be replayed.
+
+The compiler does not reorder or merge calculations with numbers. Where something is kept in memory decides nothing.
+
+A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
+
+## 18. The world outside
+
+Juke runs inside of a host, such as an engine. The host makes the first object, and lets the game run tick by tick. [juke.h](../c_api/include/juke.h) has everything that it can do.
+
+| | For whom | If the step fails |
+| --- | --- | --- |
+| `cue("coin")` | The player: a sound, some sparks, or whatever the host makes of it | It has not happened |
+| Objects that are made or destroyed, and where everyone is | The player | It has not happened |
+| `say("...")`, errors, and why a task ended | Whoever makes the game | They stay, because they help to find the mistake. What was said is marked as undone |
+
+The host hears of a step only when it is over. Juke never calls the host.
+
+From outside, a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`.
+
+## 19. Grammar
+
+`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. After a dot, every word is only a name, as in `pause.start(1s)`.
+
+```
+file       = { object | part } .
+object     = "object" name "{" { member } "}" .
+part       = "part" name "{" { member } "}" .
+member     = tuning | field | event | task | function .
+tuning     = "tuning" "{" { name "=" expression LINE } "}" .
+field      = name ":" type [ values ] [ "=" expression ] LINE
+           | name "=" expression LINE .
+type       = [ "list" "of" ] name [ "?" ] .
+values     = "(" [ name ":" expression { SEP name ":" expression } ] ")" .
+event      = "on" name [ parameters ] block .
+task       = "task" name [ parameters ] block .
+function   = "function" name [ parameters ] block .
+parameters = "(" [ name ":" type { SEP name ":" type } ] ")" .
+
+block      = "{" { statement LINE } "}" .
+statement  = "let" name "=" expression
+           | expression ( "=" | "+=" | "-=" | "*=" | "/=" ) expression
+           | if
+           | "while" expression block
+           | "for" "each" name "in" ( expression "to" expression | expression ) block
+           | "break" | "continue"
+           | "return" [ expression ]
+           | "wait" expression
+           | "start" expression | "stop" expression
+           | "needs" expression
+           | "destroy" expression
+           | expression .
+if         = "if" expression block [ "else" ( if | block ) ] .
+
+expression = both { "or" both } .
+both       = test { "and" test } .
+test       = "not" test | sum [ ( "==" | "!=" | "<" | ">" | "<=" | ">=" ) sum ] .
+sum        = product { ( "+" | "-" ) product } .
+product    = sign { ( "*" | "/" ) sign } .
+sign       = "-" sign | value { "." name | "[" expression "]" | arguments } .
+arguments  = "(" [ expression { SEP expression } ] ")" .
+value      = number | text | name | name values | make | "(" expression ")" .
+make       = "make" name [ values ] [ "at" expression ] .
+
+number     = digit { digit } [ "." digit { digit } ] [ "m/s^2" | "m/s" | "ms" | "s" | "m" ] .
+text       = '"' { any character but '"' and the end of the line } '"' .
+name       = letter { letter | digit } .        a letter is a to z, A to Z or _
+```
+
+The last thing in a block needs no `LINE` before `}`. Code can be nested 100 deep.
+
+## 20. What is not in the language
+
+So that nobody looks for it here: more than one file, imports, `public` and `private`, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.

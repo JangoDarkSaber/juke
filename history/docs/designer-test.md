@@ -1,5 +1,7 @@
 # Designer test: the jump lab
 
+> **Archived.** This plan was never carried out. Begin every command with `cd history`.
+>
 > This short test covers Volley on its own. To compare it with Rust and Lua, use [the trial](../trial/README.md) instead.
 
 **Question:** can a game designer change how a character feels, in a running game, without a programmer?
@@ -9,7 +11,7 @@ This session cannot tell you whether designers *prefer* Volley, because they hav
 ## Before they arrive
 
 - Find 3 to 5 working game designers who have not seen Volley. Aim for at least one who never writes code.
-- Run `cargo run -- --log` once, so the slow first build is done. Restore the original `game/player.vol`, delete any old `game/session-log-vol.csv`, then start it again.
+- Run `cargo run -p volley_jump_lab -- --log` once, so the slow first build is done. Restore the original `game/player.vol`, delete any old `game/session-log-vol.csv`, then start it again.
 - Put the game and the text editor side by side, with `game/player.vol` open.
 - Allow 30 minutes each. Ask before you record the screen.
 

@@ -1,6 +1,6 @@
 # The full study: is Volley worth building?
 
-**Kept for later.** It needs about 12 people for four hours each, someone neutral to run it, and the simpler version of Volley. Start with [the short study](README.md).
+**Kept for later, and never carried out.** Begin every command with `cd history`. It needs about 12 people for four hours each, someone neutral to run it, and the simpler version of Volley. Start with [the short study](README.md).
 
 People make the same changes to the same game in Volley, in Rust with Bevy and in Lua, then build something of their own in whichever they choose.
 

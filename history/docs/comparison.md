@@ -1,5 +1,7 @@
 # Volley, plain Rust and Lua, compared
 
+> **Archived.** Measured with Volley, before Juke was compiled to native code. The speed of Juke is in [benchmarks](../../benchmarks/README.md).
+
 The jump lab exists three times: with its gameplay in Volley, in plain Rust and Bevy, and in Lua. Scene, controls, physics and file watching are shared code. This page is what a machine can measure. Whether people work better in one of them is a question for [the trial](../trial/README.md).
 
 **The short version**

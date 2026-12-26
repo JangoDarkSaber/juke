@@ -1,5 +1,7 @@
 # The short study
 
+> **Archived.** It was never carried out. Begin every command with `cd history`, which is also where every path begins.
+
 One person can run this, in 40 minutes per participant. It is a first look with 4 to 8 people, not proof. The larger study is kept in [full-study.md](full-study.md) for when there are enough people.
 
 There are two kinds of session. A person can do either one, or both on different days.

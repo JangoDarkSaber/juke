@@ -1,0 +1,70 @@
+# Why Juke is the way it is
+
+[specification.md](specification.md) says what holds. This page says why, what each decision costs, and what was left out on purpose. It defines nothing.
+
+**The aim:** Juke is to be capable of a whole game engine, and still approachable enough for everyday gameplay code.
+
+## How decisions are made
+
+- **Easy to read comes first.** What makes code harder to read needs a better reason than saving a line.
+- **A library before syntax.** The language stays small. What it can do grows through libraries, and a new word has to show that a library cannot do the same.
+- **Gameplay code says what should happen.** If the runtime can keep track of something, the programmer should not have to.
+- **Speed is the compiler's job.** Simple code should be fast without being written in a special way.
+- **More control only where it is needed.** It is added when measurements show the need, and stays out of ordinary gameplay code.
+- **Parts instead of inheritance.** What several objects have in common is a part that each of them has. So there is one place to look for a function, and no question of who overrides whom.
+
+## The seven rules, and what they cost
+
+### 1. There is one language
+
+An earlier plan had two tiers, one for gameplay and one for engines. It was dropped, because everything between the two would have needed a border. What remains of a border is planned to be a file marked `raw`, where pointers are allowed and the checks end.
+
+**Cost:** gameplay code gives up what cannot be made fast. A value never changes its type, and code cannot add a field to an object while the game runs. A live edit can.
+
+### 2. Everything has one home, and the rest are links
+
+Nobody has to decide when memory is freed, and nothing has to look for what is not needed any more.
+
+**Cost:** nothing can belong to two owners. Structures that point into each other need links, and code has to answer the question what happens if somebody has left.
+
+**Left out:** a garbage collector, which causes pauses, and counting references, which costs a little everywhere.
+
+### 3. Values are plain, and the same on every machine
+
+A recorded game can be replayed, which makes mistakes easy to find again, and tests can compare whole games.
+
+**Cost:** a little speed in heavy arithmetic, because the C compiler may not reorder or merge calculations. And 32 bits get coarse: about 8 kilometers from the center, the smallest step is a millimeter. Larger worlds have to be split.
+
+**Left open:** a type of its own for numbers with more bits. It would get a new name, so nothing that exists would change.
+
+### 4. What is lent cannot be kept
+
+There is nothing to write about lifetimes, as Rust requires. The compiler refuses what could go wrong.
+
+**Cost:** some useful structures are not possible, such as a reader that holds on to a text. They need a copy or a link.
+
+**When to look at it again:** when engine code that we actually write needs more. Whatever is added then stays out of ordinary gameplay code.
+
+### 5. Speed never changes the game
+
+This is a promise of the language, not a setting. The compiler works out what each function reads and changes, and does several objects at once only where nobody can tell.
+
+**Cost:** some updates that would be fast in parallel will be refused once there are threads. They will have to be split into reading first and changing afterwards.
+
+### 6. The order is fixed
+
+**Cost:** a new object acts one tick later.
+
+**Left out:** one order across all kinds. It is easier to picture, but it makes the processor jump around in memory.
+
+### 7. An error ends one step, and never the game
+
+Half of what a step does must not stay behind: a gem that has left one bag has to be in the other. Old values are written down before they change, and put back after an error. A list that is cleared and filled again gets other memory for it. Where the compiler can see that nothing can fail, it leaves all of this out.
+
+**Cost:** time for every change that is written down, which was about 5% in everyday gameplay. And memory: a list that is filled again in every tick is kept twice. `raw` files will not be covered, because a wrong pointer there can still crash the game.
+
+**Left out:** stopping the game at the first error, and keeping half of a failed step.
+
+## Why through C
+
+C compilers exist for every machine that games run on, they are good at making code fast, and debuggers understand what comes out of them. The part of the compiler that knows about C is kept apart, so another way can take its place. Nobody has to read the C.

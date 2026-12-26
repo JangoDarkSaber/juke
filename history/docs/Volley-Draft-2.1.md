@@ -2,7 +2,7 @@
 
 **A language for game developers · Draft 2.1 · 24 December 2026**
 
-> **Overtaken on 25 December 2026:** the plan with two tiers below is dropped. Volley becomes one language for gameplay and engine code, compiled to native code. [rules.md](rules.md) has its rules. What this draft says about time, tuning and live edits still holds.
+> **Archived.** The plan with two tiers below was dropped on 25 December 2026. Volley became Juke, one language for gameplay and engine code, compiled to native code. [Its specification](../../docs/specification.md) is what counts now.
 
 One language, two tiers. The first release lets a designer change a jump in a running game. The second stage tests whether the same language should also own the memory and parallel work behind that game.
 

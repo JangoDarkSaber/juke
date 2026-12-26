@@ -1,5 +1,7 @@
 # The seven rules of Juke
 
+> **Archived.** These are the rules as they were approved on 25 December 2026. They still hold. What they say stands in [the specification](../../docs/specification.md) now, and the reasons in [design.md](../../docs/design.md). The folders that this page names are those of that time.
+
 Juke is one language for gameplay and engine code. The plan with two tiers is dropped. The direction of these rules was approved on 25 December 2026, and the refinements asked for then are worked in. Changing one later would break programs. `native/` follows them, and "Not yet" says where it does not reach that far.
 
 ## 1. There is one language
