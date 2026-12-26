@@ -1,0 +1,54 @@
+# Roadmap
+
+**Nothing on this page exists yet.** [specification.md](specification.md) describes what does.
+
+**Where it is going:** Juke is to be capable of a whole game engine, and still approachable enough for everyday gameplay code. It stays a small, expressive language. What it can do grows through libraries.
+
+## Next
+
+1. **Expanded benchmarks.** C++ next to Rust, each in an everyday version and in one that is laid out for the job. Measured by itself and end to end, with memory, and next to versions that give the same guarantee about errors. The first threshold is 1.5 times the time of the fastest native version. The longer aim is to be as fast.
+2. **Compiler optimization.** In the order that the benchmarks suggest: choosing the layout of data, less copying, using memory again, several values at once, functions written into their callers, leaving out checks that cannot fail, cheaper undoing, and compiling only what has changed, in the background. `juke_list` promises an array of its own for every field, so it has to be settled first how the two go together.
+3. **Modules and libraries**, as below.
+4. **Finer control over memory and hardware**, step by step, where measurements show the need.
+
+## Modules and libraries
+
+| Planned | What has to be settled first |
+| --- | --- |
+| Multiple source files and modules | Who acts first is decided by the order in the file. Several files need an order that does not depend on their names or on the disk |
+| Imports and namespaces | What happens if two modules use the same name, and how the world outside names what is in them |
+| Public and private declarations | What a module promises to those who use it |
+| Reusable local libraries, for several games | Where they are, and how a game names them |
+| Hot reloading across modules that depend on each other | An edit in a library reaches everyone who uses it. It has to go in as a whole or not at all, as now |
+| Calling external C libraries from Juke | What a failing step can put back, and whether the game stays the same on every machine, if foreign code takes part |
+| A standard library, more and more of it written in Juke | Which parts of today's library need C at all. It is in the compiler and the runtime now: see [compiler/README.md](../compiler/README.md) |
+| Package management and dependency resolution | Everything above |
+
+## The language itself
+
+- Handing a list, or a part that a list keeps, to a function. Who owns it, who may change it and how long it lasts has to be settled before.
+- Lists that start with something in them, and taking one part out of the middle of a list.
+- Live edits that rename a field, or turn one type into another.
+- `needs` with a condition, such as "as long as I am not stunned".
+- Text that is put together from other text and numbers.
+- Updates on several threads, under rule 5: if nobody can tell the difference.
+- Words for memory layout, and `raw` files with pointers.
+- A type for numbers with more bits.
+
+## The world outside
+
+- Input that a host defines. Now it is a direction, a jump and a dash for each object.
+
+## Tools
+
+- Compiling a live edit in the background, while the game goes on.
+- Packing a game, so that players need no C compiler.
+- Finding out faster who touches whom. Now everyone is compared with everyone, which is fine for some hundreds, and slow for many thousands.
+
+## Known mistakes and open questions
+
+- The compiler accepts `f() = 3`, which does nothing. It should be refused.
+- The compiler accepts the same value twice, as in `make Dog(age: 1, age: 2)`. It should be refused, as it is for a part in a list.
+- `juke c FILE | head` ends with an error about a broken pipe, because the command does not expect that nobody reads on.
+- A name for a place in a list means whatever is there now, if the same function clears the list and fills it again. That is safe, but it can surprise. Should the compiler refuse it?
+- Only effects that a task holds end by themselves. A plain `bool` that a task switches on stays on if the task does not get to the line that switches it off. For that, there is `Flag`.

@@ -1,0 +1,9 @@
+[package]
+name = "juke_bevy"
+version = "0.1.0"
+edition = "2024"
+description = "Juke games in Bevy, compiled to native code, and reached only through the C interface."
+
+[dependencies]
+juke_c = { path = "../../c_api" }
+bevy.workspace = true

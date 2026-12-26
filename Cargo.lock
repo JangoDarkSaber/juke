@@ -2495,6 +2495,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "gems"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "juke_bevy",
+]
+
+[[package]]
 name = "generational-box"
 version = "0.7.10"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2982,7 +2990,6 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "juke_c",
- "lab",
 ]
 
 [[package]]
@@ -2990,6 +2997,15 @@ name = "juke_c"
 version = "0.1.0"
 dependencies = [
  "juke",
+]
+
+[[package]]
+name = "jump_lab_native"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "juke_c",
+ "lab",
 ]
 
 [[package]]

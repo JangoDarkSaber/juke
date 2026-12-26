@@ -1,8 +1,0 @@
-[package]
-name = "engine_lab"
-version = "0.1.0"
-edition = "2024"
-description = "An experiment: can Juke do the part of an engine that runs for every sprite in every picture? Measured next to Rust."
-
-[dependencies]
-juke_c = { path = "../native/c" }

@@ -1,0 +1,111 @@
+// What an engine does once for every picture: leave out what nobody can see, put the rest in order by layer and image,
+// and write down what the graphics card needs. benchmarks/sprites/src/in_rust.rs has the same in Rust.
+
+/// One picture that is to be drawn somewhere.
+part Sprite {
+    x = 0m
+    y = 0m
+    half_width = 0.5m
+    half_height = 0.5m
+    turn = 0
+    layer = 0
+    image = 0
+    cell_x = 0      // which part of the image
+    cell_y = 0
+    tint = 0
+
+    function group() { return layer * 256 + image }
+}
+/// What the graphics card reads for each sprite.
+part Instance {
+    x = 0m
+    y = 0m
+    half_width = 0m
+    half_height = 0m
+    turn = 0
+    cell_x = 0
+    cell_y = 0
+    tint = 0
+}
+/// One order to the graphics card: so many instances with this image, from there on.
+part Draw {
+    layer = 0
+    image = 0
+    first = 0
+    count = 0
+}
+/// What the camera can see.
+part View {
+    left = 0m
+    right = 0m
+    bottom = 0m
+    top = 0m
+
+    /// Something can be turned, so it reaches half its width and half its height in every direction.
+    function sees(x: distance, y: distance, half_width: distance, half_height: distance) {
+        let reach = half_width + half_height
+        return x + reach > left and x - reach < right and y + reach > bottom and y - reach < top
+    }
+}
+
+object Painter {
+    view: View
+    sprites: list of Sprite         // the oldest first
+    instances: list of Instance
+    draws: list of Draw
+    seen: list of number            // which of the sprites
+    starts: list of number          // where in the instances each group begins
+
+    on update {
+        find()
+        count()
+        write()
+    }
+    /// Who can be seen, and how many there are of each group.
+    function find() {
+        seen.clear()
+        starts.clear()
+        starts.resize(4 * 256 + 1)
+        for each i in 0 to sprites.count - 1 {
+            let sprite = sprites[i]
+            if view.sees(sprite.x, sprite.y, sprite.half_width, sprite.half_height) {
+                seen.add(i)
+                starts[sprite.group() + 1] += 1
+            }
+        }
+    }
+    /// Turns how many there are of each group into where each group begins, and says what has to be drawn.
+    function count() {
+        draws.clear()
+        for each layer in 0 to 3 {
+            for each image in 0 to 255 {
+                let group = layer * 256 + image
+                let many = starts[group + 1]
+                if many > 0 {
+                    draws.add(Draw(layer: layer, image: image, first: starts[group], count: many))
+                }
+                starts[group + 1] += starts[group]
+            }
+        }
+    }
+    /// Puts everyone where it belongs.
+    function write() {
+        instances.clear()
+        instances.resize(seen.count)
+        for each i in seen {
+            let sprite = sprites[i]
+            let group = sprite.group()
+            instances[starts[group]] = Instance(
+                x: sprite.x
+                y: sprite.y
+                half_width: sprite.half_width
+                half_height: sprite.half_height
+                turn: sprite.turn
+                cell_x: sprite.cell_x
+                cell_y: sprite.cell_y
+                tint: sprite.tint
+            )
+            starts[group] += 1
+        }
+    }
+}

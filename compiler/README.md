@@ -1,0 +1,47 @@
+# The compiler
+
+From the text of a game to native code, and a way to run it from Rust. [docs/specification.md](../docs/specification.md) says what the language means. This page is about how it is done.
+
+## The way through it
+
+| Step | File | Knows about C |
+| --- | --- | --- |
+| Text to tree | `syntax.rs` | No |
+| Names, types, units, who may have left, what each function changes | `check.rs` | No |
+| The form in between: every name found, every step in order | `ir.rs` | No |
+| That form to C | `c.rs` | Yes |
+| Finding and running the C compiler, and loading what comes out | `toolchain.rs` | Yes |
+| Objects, tasks, effects, errors, tuning, live edits | `../runtime/juke_rt.c`, `juke_rt.h` | Written in it |
+| Using it from Rust | `world.rs` | No |
+| Using it from anything else, through C | `../c_api/` | Only the interface |
+
+Another backend would replace `c.rs` and `toolchain.rs`, and leave the first three alone.
+
+The runtime is not a library of its own. The compiler contains its text, compiles it once in each process, and loads it next to the game. So `juke` is a single program, and needs nothing but a C compiler. `JUKE_CC` says which one. Otherwise it is `clang`, `cc` or `gcc`, whatever is there.
+
+Inside of the C that is generated, names still begin with `v` or `V`, as in `v_keep`, from when Juke was called Volley. Nobody who writes a game or a host sees them.
+
+## What it makes of a game
+
+- **Memory.** Every field has an array of its own, for all objects of a kind, the oldest first. A list of parts is laid out in the same way: one piece of memory, with an array for each field.
+- **Undoing.** In a step that can fail, an old value is written down before it changes, and after an error everything is put back from the end. A list that a step fills again gets other memory, so there is nothing to write down for it. If the compiler can see that nothing can fail, it leaves all of this out.
+- **Many at once.** If an update only calculates with its own object, the C compiler can do several objects at a time. Nobody has to ask for it, and it changes no result.
+- **Loops ask once.** Where a list or a field is, how long the list is, and whether a number is whole is asked once for a loop, if the compiler can see that the loop does not change it.
+- **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.
+- **Two speeds.** For editing, the C compiler does not optimize, which is quicker to compile. For playing, it does. The game goes the same way with both, to the last bit.
+- **Live edits.** A new version of the code goes in next to the old one, which stays for as long as a task runs in it. One spare version is kept, so that taking an edit back is quick.
+- **Debugging.** A debugger such as `gdb` stops at lines of the `.jk` file and shows Juke's own names.
+
+## Where the library is
+
+`Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag` are part of the compiler and the runtime, about 350 lines together. `check.rs` knows their fields (`library`) and their functions (in `call`), `c.rs` writes them down, and `juke_rt.c` has effects (`add_effect`, `amount`) and movement (`move_bodies`).
+
+Once Juke has modules, a standard library can be written in Juke. It would get a folder `library/` next to this one, and the compiler would contain its text, as it contains the runtime now. Then only what needs C stays here.
+
+## Testing it
+
+`cargo test` in the root of the repository. The tests in `tests/` only use what the crate offers to everyone.
+
+- `tests/model` is a second implementation that is as simple as it can be, and copies the whole world before every step. `tests/busy.rs` writes random games and holds the compiled code against it after every tick, bit for bit. `GAMES=1000` plays more.
+- `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
+- `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.

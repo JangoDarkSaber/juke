@@ -1,0 +1,1331 @@
+//! The intermediate form to C. Everything that knows about C is in here, in ../runtime and in toolchain.rs, so another
+//! backend can stand next to it without touching the language.
+use crate::ir::*;
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write;
+
+pub const HEADER: &str = include_str!("../runtime/juke_rt.h");
+pub const RUNTIME: &str = include_str!("../runtime/juke_rt.c");
+
+struct C<'a> {
+    p: &'a Program,
+    file: String,
+    /// The first task of each kind, in the list of all of them.
+    tasks: Vec<usize>,
+    /// Functions that look a value up through a link, by the columns that it can be in, and whether that is a vector.
+    /// Those that only ask whether a link leads to one of several kinds have no column.
+    reach: BTreeMap<(Vec<(usize, usize)>, bool), usize>,
+    helpers: String,
+    out: String,
+    f: usize,
+    states: u32,
+    /// For each loop around: the label behind it, if it is two loops in C.
+    out_of: Vec<Option<u32>>,
+    /// Inside of a loop that does many objects at once, where the start of every column is already at hand.
+    many: bool,
+    /// For each function, the lists that can become longer or shorter in it, or in whatever it calls.
+    shapes: Vec<Lists>,
+    /// Lists of the object whose turn it is that stay as long as they are around here, and what they are called in C.
+    held: Vec<((usize, usize), String)>,
+    /// For each function, the kinds of objects that can be made in it, or in whatever it calls. That can move the fields
+    /// of everyone of that kind in memory.
+    makes: Vec<BTreeSet<usize>>,
+    /// Which functions are called in a loop.
+    in_loop: Vec<bool>,
+    /// For those, the fields of the object that the loop tells them the place of. Nothing if there are too many.
+    lent: Vec<Option<BTreeSet<usize>>>,
+    /// While the places of the object's fields are known: those that have been asked for.
+    fields: Option<BTreeSet<usize>>,
+    /// Locals that are certain to be whole numbers here: how C can work them out without fractions, and how far from
+    /// zero they can be at most.
+    whole: BTreeMap<usize, (String, i64)>,
+}
+/// More fields than this are not handed over.
+const FEW: usize = 8;
+/// By kind and column.
+type Lists = BTreeSet<(usize, usize)>;
+
+/// Writes the whole game as one C file. `file` is what a debugger should call the Juke source.
+pub fn write(p: &Program, file: &str) -> String {
+    let mut tasks = vec![];
+    let mut n = 0;
+    for k in &p.kinds {
+        tasks.push(n);
+        n += k.tasks.len()
+    }
+    let file = format!("{}", Quoted(file));
+    let mut c = C {
+        p,
+        file,
+        tasks,
+        reach: BTreeMap::new(),
+        helpers: String::new(),
+        out: String::new(),
+        f: 0,
+        states: 0,
+        out_of: vec![],
+        many: false,
+        shapes: vec![Lists::new(); p.funs.len()],
+        held: vec![],
+        makes: vec![BTreeSet::new(); p.funs.len()],
+        in_loop: vec![false; p.funs.len()],
+        lent: vec![Some(BTreeSet::new()); p.funs.len()],
+        fields: None,
+        whole: BTreeMap::new(),
+    };
+    loop {
+        let shapes: Vec<_> = p.funs.iter().map(|f| c.reshaped(&f.body)).collect();
+        let makes: Vec<_> = p.funs.iter().map(|f| c.made(&f.body)).collect();
+        let before = c.in_loop.clone();
+        for f in 0..p.funs.len() {
+            c.mark_loops(&p.funs[f].body, before[f])
+        }
+        if (&shapes, &makes, &before) == (&c.shapes, &c.makes, &c.in_loop) {
+            break;
+        }
+        (c.shapes, c.makes) = (shapes, makes)
+    }
+    // which fields a function asks for is known once it is written, and then whoever calls it has to be written again
+    loop {
+        (c.out, c.helpers, c.reach) = (String::new(), String::new(), BTreeMap::new());
+        let before = c.lent.clone();
+        for f in 0..p.funs.len() {
+            c.f = f;
+            if !is_simple(p, f) {
+                c.function()
+            }
+        }
+        if c.lent == before {
+            break;
+        }
+    }
+    for (k, kind) in p.kinds.iter().enumerate() {
+        if let Some(f) = kind.update {
+            c.f = f;
+            c.update(k)
+        }
+    }
+    c.table();
+    let mut top = String::from("#include \"juke_rt.h\"\n\n");
+    for (i, r) in p.rows.iter().enumerate() {
+        let first = |f: &Field| match f.first {
+            First::Num(v) => number(v),
+            First::Bool(v) => format!("{}", v as u8),
+            _ => "0".into(),
+        };
+        let one = |(i, f): (usize, &Field)| {
+            format!(
+                "{{ {}, {}, {}, {}, {} }}, ",
+                Quoted(&f.name),
+                Quoted(&f.shown),
+                code(f.store),
+                first(f),
+                r.offset(i)
+            )
+        };
+        let all: String = r.fields.iter().enumerate().map(one).collect();
+        let (n, size) = (r.fields.len(), r.offset(r.fields.len()));
+        let _ = writeln!(top, "static const VFieldInfo fields{i}[] = {{ {all}}};");
+        let _ = writeln!(top, "static const VRows rows{i} = {{ {n}, {size}, fields{i} }};");
+    }
+    for (i, f) in p.funs.iter().enumerate() {
+        if f.is_task {
+            let _ = writeln!(top, "typedef struct L{i} {{");
+            for l in 0..f.locals.len() {
+                let _ = writeln!(top, "    {} {};", c_type(f.locals[l].1), local(f, l));
+            }
+            let _ = writeln!(top, "    char none;\n}} L{i};");
+        }
+    }
+    for i in (0..p.funs.len()).filter(|i| !is_simple(p, *i)) {
+        let _ = writeln!(top, "{};", c.head(i, ""));
+    }
+    top + "\n" + &c.helpers + &c.out
+}
+
+struct Quoted<'a>(&'a str);
+impl std::fmt::Display for Quoted<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("\"")?;
+        for b in self.0.bytes() {
+            match b {
+                b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b' ' | b'_' | b'-' | b'.' | b',' | b'/' | b'(' | b')' => {
+                    write!(f, "{}", b as char)?
+                }
+                b => write!(f, "\\{b:03o}")?,
+            }
+        }
+        f.write_str("\"")
+    }
+}
+fn c_type(t: Ty) -> &'static str {
+    match t {
+        Ty::Num => "float",
+        Ty::Vec => "VVec",
+        Ty::Bool => "_Bool",
+        Ty::Text => "const char *",
+        Ty::Link => "VLink",
+        Ty::Count => "int64_t",
+    }
+}
+fn zero(t: Ty) -> &'static str {
+    if t == Ty::Vec { "{ 0, 0, 0 }" } else { "0" }
+}
+fn stored(s: Store) -> &'static str {
+    match s {
+        Store::Num => "float",
+        Store::Bool => "_Bool",
+        Store::Link => "VLink",
+        Store::Tick => "int64_t",
+        Store::Effects => "VList",
+        Store::Nums | Store::Vecs | Store::Links | Store::Parts(_) => "VItems",
+    }
+}
+/// What the runtime calls it.
+fn code(s: Store) -> u8 {
+    match s {
+        Store::Num => 0,
+        Store::Bool => 1,
+        Store::Link => 2,
+        Store::Tick => 3,
+        Store::Effects => 4,
+        Store::Nums => 5,
+        Store::Vecs => 6,
+        Store::Links => 7,
+        Store::Parts(_) => 8,
+    }
+}
+/// Up to here, every whole number is a number of its own.
+const MOST_WHOLE: i64 = 1 << 24;
+/// In how many places this local gets a value.
+fn set_in(b: &[Stmt], i: usize) -> usize {
+    let one = |s: &Stmt| match &s.kind {
+        St::Let(to, _) | St::Look(to, _) | St::Call(Some(to), _) => (*to == i) as usize,
+        St::Each { item: to, .. } | St::Count { state: [to, ..], .. } => (*to == i) as usize,
+        _ => 0,
+    };
+    b.iter().map(|s| one(s) + s.kind.inner().into_iter().map(|b| set_in(b, i)).sum::<usize>()).sum()
+}
+fn waits(b: &[Stmt]) -> bool {
+    let one = |s: &Stmt| matches!(s.kind, St::Wait(_) | St::Slide { .. });
+    b.iter().any(|s| one(s) || s.kind.inner().into_iter().any(waits))
+}
+fn local(f: &Fun, i: usize) -> String {
+    format!("{}_{i}", f.locals[i].0)
+}
+fn number(v: f32) -> String {
+    if v.is_finite() {
+        format!("{v:?}f")
+    } else if v.is_nan() {
+        "NAN".into()
+    } else if v > 0.0 {
+        "INFINITY".into()
+    } else {
+        "(-INFINITY)".into()
+    }
+}
+/// An update that works on nothing but the object whose turn it is, without anything that could stop halfway. Many
+/// objects can take such a turn at once, and nobody could tell.
+fn is_simple(p: &Program, i: usize) -> bool {
+    let f = &p.funs[i];
+    fn all(b: &[Stmt]) -> bool {
+        b.iter().all(|s| match &s.kind {
+            St::Let(..) | St::Set(..) | St::SetVec(..) => true,
+            St::If(_, a, b) => all(a) && all(b),
+            _ => false,
+        })
+    }
+    p.kinds.iter().any(|k| k.update == Some(i)) && f.facts.alone && !f.facts.can_fail && all(&f.body)
+}
+
+impl C<'_> {
+    fn fun(&self) -> &Fun {
+        &self.p.funs[self.f]
+    }
+    fn name(&self, i: usize) -> String {
+        format!("{}_{i}", self.p.funs[i].name.replace("[]", "").replace('.', "_"))
+    }
+    fn head(&self, i: usize, inner: &str) -> String {
+        let f = &self.p.funs[i];
+        if f.is_task {
+            return format!("static int {}(VWorld *w, const VBound *b, VTask *t)", self.name(i));
+        }
+        let mut s = format!(
+            "static inline {} {}{inner}(VWorld *w, const VBound *b, int row_",
+            f.gives.map_or("void", c_type),
+            self.name(i)
+        );
+        if self.list_of(i).is_some() {
+            s += ", const VHeld *l_"
+        }
+        for c in self.lent_to(i) {
+            let _ = write!(s, ", {} *const f{c}_", stored(self.p.kinds[f.kind.expect("kind")].columns[c].store));
+        }
+        for l in 0..f.params {
+            let _ = write!(s, ", {} {}", c_type(f.locals[l].1), local(f, l));
+        }
+        s + ")"
+    }
+    fn line(&mut self, line: u32, s: &str) {
+        let _ = writeln!(self.out, "#line {} {}\n{s}", line.max(1), self.file);
+    }
+    fn put(&mut self, s: &str) {
+        self.out.push_str(s);
+        self.out.push('\n')
+    }
+
+    fn function(&mut self) {
+        let f = self.fun();
+        let (line, is_task, itself) = (f.line, f.is_task, f.facts.calls_itself);
+        self.states = 0;
+        let nothing = if is_task { "return V_DONE;" } else { "" };
+        let head = self.head(self.f, if itself { "_inner" } else { "" });
+        self.line(line, &format!("{head} {{"));
+        if is_task {
+            let i = self.f;
+            self.put(&format!("L{i} *const s = t->locals;\nconst int row_ = v_row(w, t->owner);\n(void)s; (void)row_;\nswitch (t->state) {{\ncase 0:;"))
+        } else {
+            let f = self.fun();
+            let mine: Vec<String> = (f.params..f.locals.len())
+                .map(|l| format!("{} {} = {};", c_type(f.locals[l].1), local(f, l), zero(f.locals[l].1)))
+                .collect();
+            self.put(&mine.join("\n"))
+        }
+        let p = self.p;
+        let mine = self.list_of(self.f).filter(|l| !self.shapes[self.f].contains(l));
+        self.held = mine.into_iter().map(|l| (l, "(*l_)".to_string())).collect();
+        self.fields = self.takes_fields(self.f).then(BTreeSet::new);
+        self.whole.clear();
+        self.block(&p.funs[self.f].body);
+        if let Some(all) = self.fields.take() {
+            self.lent[self.f] = (all.len() <= FEW).then_some(all)
+        }
+        if is_task {
+            self.put("}")
+        }
+        self.put(&format!("{nothing}\n}}"));
+        if itself {
+            let f = self.fun();
+            let args: String = (0..f.params).map(|l| format!(", {}", local(f, l))).collect();
+            let args = if self.list_of(self.f).is_some() { format!(", l_{args}") } else { args };
+            let call = format!("{}_inner(w, b, row_{args})", self.name(self.f));
+            let (keep, give) = match f.gives {
+                Some(t) => (format!("{} r_ = ", c_type(t)), "return r_;"),
+                None => (String::new(), ""),
+            };
+            let head = self.head(self.f, "");
+            self.put(&format!("{head} {{\nv_enter(w, {line});\n{keep}{call};\nw->depth--;\n{give}\n}}"))
+        }
+    }
+    /// The turns of all objects of one kind.
+    fn update(&mut self, k: usize) {
+        let p = self.p;
+        let f = &p.funs[self.f];
+        self.line(f.line, &format!("static void update{k}(VWorld *w, const VBound *b, int from) {{\nconst int n = w->kinds[b->rows[{k}]].acting;"));
+        if is_simple(p, self.f) {
+            for (_, c) in &f.facts.uses {
+                let t = stored(p.kinds[k].columns[*c].store);
+                self.put(&format!("{t} *restrict const c{c}_ = V_AT({t}, {k}, {c});"))
+            }
+            self.put("const float dt_ = w->dt; (void)dt_;\nV_MANY_AT_ONCE\nfor (int row_ = from; row_ < n; row_++) {");
+            for l in 0..f.locals.len() {
+                self.put(&format!("{} {} = {};", c_type(f.locals[l].1), local(f, l), zero(f.locals[l].1)))
+            }
+            (self.many, self.states) = (true, 0);
+            self.choices(&f.body, "1");
+            self.many = false
+        } else {
+            let begin = if f.facts.can_fail { "v_begin(w, row_); " } else { "" };
+            self.put(&format!(
+                "for (int row_ = from; row_ < n; row_++) {{\n{begin}if (v_left(w, b, {k}, row_)) continue;\n{}(w, b, row_);",
+                self.name(self.f)
+            ))
+        }
+        self.put("}\n}")
+    }
+    /// For code of a part that a list keeps: which list that is.
+    fn list_of(&self, i: usize) -> Option<(usize, usize)> {
+        let kind = self.p.funs[i].kind?;
+        let (list, _) = self.p.funs[i].name.split_once("[].")?;
+        let list = list.strip_prefix(&*self.p.kinds[kind].name)?.strip_prefix('.')?;
+        Some((kind, self.p.kinds[kind].columns.iter().position(|c| c.name == list)?))
+    }
+    /// Whether whoever calls this tells it where the object's fields are, and which.
+    fn takes_fields(&self, i: usize) -> bool {
+        let f = &self.p.funs[i];
+        let stay = f.kind.is_some_and(|k| !self.makes[i].contains(&k));
+        self.in_loop[i] && stay && !f.is_task && !f.facts.calls_itself && self.lent[i].is_some()
+    }
+    fn lent_to(&self, i: usize) -> Vec<usize> {
+        let all = if self.takes_fields(i) { self.lent[i].as_ref() } else { None };
+        all.into_iter().flatten().copied().collect()
+    }
+    fn mark_loops(&mut self, b: &[Stmt], inside: bool) {
+        for s in b {
+            if let St::Call(_, c) = &s.kind {
+                c.funs.iter().for_each(|f| self.in_loop[f.1] |= inside)
+            }
+            let inside = inside || !matches!(s.kind, St::If(..));
+            s.kind.inner().into_iter().for_each(|b| self.mark_loops(b, inside))
+        }
+    }
+    /// The kinds of objects that can be made in here.
+    fn made(&self, b: &[Stmt]) -> BTreeSet<usize> {
+        let mut out = BTreeSet::new();
+        for s in b {
+            match &s.kind {
+                St::Make { kind, .. } => _ = out.insert(*kind),
+                St::Call(_, c) => c.funs.iter().for_each(|f| out.extend(self.makes[f.1].iter().copied())),
+                _ => {}
+            }
+            s.kind.inner().into_iter().for_each(|b| out.extend(self.made(b)))
+        }
+        out
+    }
+    /// The lists that can become longer or shorter in here, whoever has them.
+    fn reshaped(&self, b: &[Stmt]) -> Lists {
+        let mut out = Lists::new();
+        for s in b {
+            match &s.kind {
+                St::Do(Act::Add(p, _) | Act::Remove(p, _) | Act::Empty(p) | Act::Resize(p, _))
+                | St::PutItem { list: p, at: None, .. } => out.extend(p.at.iter().copied()),
+                St::Call(_, c) => c.funs.iter().for_each(|f| out.extend(self.shapes[f.1].iter().copied())),
+                _ => {}
+            }
+            s.kind.inner().into_iter().for_each(|b| out.extend(self.reshaped(b)))
+        }
+        out
+    }
+    /// The same, together with those in which something is written.
+    fn rewritten(&self, b: &[Stmt]) -> Lists {
+        let mut out = self.reshaped(b);
+        for s in b {
+            match &s.kind {
+                St::SetItem(i, _) | St::SetItemVec(i, _) => out.extend(i.list.at.iter().copied()),
+                St::PutItem { list, .. } => out.extend(list.at.iter().copied()),
+                St::Call(_, c) => {
+                    c.funs.iter().for_each(|f| out.extend(self.p.funs[f.1].facts.changes.iter().copied()))
+                }
+                _ => {}
+            }
+            s.kind.inner().into_iter().for_each(|b| out.extend(self.rewritten(b)))
+        }
+        out
+    }
+    /// The object's own lists that are looked into in here.
+    fn looked_into(&self, b: &[Stmt], out: &mut Lists) {
+        for s in b {
+            match &s.kind {
+                St::Find { list, .. }
+                | St::Look(_, Item { list, .. })
+                | St::SetItem(Item { list, .. }, _)
+                | St::SetItemVec(Item { list, .. }, _)
+                | St::PutItem { list, at: Some(_), .. }
+                | St::Items { list, .. }
+                    if matches!(list.who, Who::Me) =>
+                {
+                    out.insert(list.at[0]);
+                }
+                St::Call(_, c) if matches!(c.who, Who::Me) => {
+                    out.extend(c.funs.iter().filter_map(|f| self.list_of(f.1)))
+                }
+                _ => {}
+            }
+            s.kind.inner().into_iter().for_each(|b| self.looked_into(b, out))
+        }
+    }
+    /// Asks once where the lists are that a loop looks into, and how long they are. Only for those that the loop cannot
+    /// make longer or shorter, and not in a loop that waits.
+    fn hold(&mut self, s: &Stmt) {
+        let all = std::slice::from_ref(s);
+        let mut lists = Lists::new();
+        self.looked_into(all, &mut lists);
+        let changed = self.reshaped(all);
+        for l in lists.into_iter().filter(|l| !changed.contains(l)) {
+            if !self.held.iter().any(|h| h.0 == l) {
+                self.states += 1;
+                let name = format!("h{}_", self.states);
+                self.put(&format!("const VHeld {name} = v_hold(w, &V_AT(VItems, {}, {})[row_]);", l.0, l.1));
+                self.held.push((l, name))
+            }
+        }
+    }
+    /// A list, to look into: what it is called, and whether changes have to be written down.
+    fn list(&mut self, p: &Place, line: u32) -> (String, String) {
+        match self.held.iter().find(|h| matches!(p.who, Who::Me) && h.0 == p.at[0]) {
+            Some((_, name)) => (name.clone(), format!("{name}.keeps")),
+            None => {
+                let l = self.place(p, 0, line);
+                (l.clone(), format!("v_keeps(w, &{l})"))
+            }
+        }
+    }
+    /// Works this out in whole numbers, if all of it is certain to be whole and small enough to come out the same.
+    fn whole(&self, x: &Expr) -> Option<(String, i64)> {
+        let fits = |x: (String, i64)| (x.1 <= MOST_WHOLE).then_some(x);
+        match x {
+            Expr::Num(v) if v.fract() == 0.0 && v.abs() <= MOST_WHOLE as f32 => {
+                Some((format!("{}", *v as i64), v.abs() as i64))
+            }
+            Expr::Local(i) => self.whole.get(i).cloned(),
+            Expr::Bin(op @ (Op::Add | Op::Sub | Op::Mul), a, b) => {
+                let ((a, m), (b, n)) = (self.whole(a)?, self.whole(b)?);
+                fits(match op {
+                    Op::Add => (format!("({a} + {b})"), m + n),
+                    Op::Sub => (format!("({a} - {b})"), m + n),
+                    _ => (format!("({a} * {b})"), m * n),
+                })
+            }
+            _ => None,
+        }
+    }
+    /// The inside of something that is one loop in C as well.
+    fn inside(&mut self, b: &[Stmt]) {
+        self.out_of.push(None);
+        self.block(b);
+        self.out_of.pop();
+    }
+    fn block(&mut self, b: &[Stmt]) {
+        for s in b {
+            if s.kind.inner().is_empty() || matches!(s.kind, St::If(..)) {
+                self.stmt(s);
+                continue;
+            }
+            // a loop. One that waits begins again somewhere else, and knows nothing from before
+            let all = std::slice::from_ref(s);
+            if waits(all) {
+                self.stmt(s);
+                continue;
+            }
+            let kind = self.fun().kind.expect("kind");
+            let find_fields = self.fields.is_none() && !self.made(all).contains(&kind);
+            if find_fields {
+                self.fields = Some(BTreeSet::new())
+            }
+            let before = self.held.len();
+            self.put("{");
+            let start = self.out.len();
+            self.hold(s);
+            self.stmt(s);
+            self.put("}");
+            self.held.truncate(before);
+            if find_fields {
+                let one = |c: usize| {
+                    let t = stored(self.p.kinds[kind].columns[c].store);
+                    format!("{t} *const f{c}_ = &V_AT({t}, {kind}, {c})[row_];\n")
+                };
+                let all: String = self.fields.take().into_iter().flatten().map(one).collect();
+                self.out.insert_str(start, &all)
+            }
+        }
+    }
+    /// An `if` that only decides which value is kept becomes just that, so that a processor can do many at once.
+    fn choices(&mut self, b: &[Stmt], when: &str) {
+        for s in b {
+            let pick = |t: &str, new: String, old: &str| match t {
+                _ if when == "1" => new,
+                "float" => format!("v_pick({when}, {new}, {old})"),
+                "_Bool" => format!("({when} & {new}) | (!{when} & {old})"),
+                "const char *" => format!("{when} ? {new} : {old}"),
+                t => format!("({t})v_pick_whole({when}, (int64_t){new}, (int64_t){old})"),
+            };
+            match &s.kind {
+                St::Let(i, x) => {
+                    let (to, x, t) = (self.local(*i), self.expr(x, s.line), c_type(self.fun().locals[*i].1));
+                    let new = if t == "VVec" && when != "1" {
+                        let all = ["x", "y", "z"].map(|a| pick("float", format!("n_.{a}"), &format!("{to}.{a}")));
+                        format!("v_vec({})", all.join(", "))
+                    } else {
+                        pick(t, "n_".into(), &to)
+                    };
+                    self.line(s.line, &format!("{{ {t} n_ = {x}; {to} = {new}; }}"))
+                }
+                St::Set(p, x) => {
+                    let (to, x) = (self.place(p, 0, s.line), self.expr(x, s.line));
+                    let t = stored(self.p.kinds[p.at[0].0].columns[p.at[0].1].store);
+                    let new = pick(t, "n_".into(), &to);
+                    self.line(s.line, &format!("{{ {t} n_ = {x}; {to} = {new}; }}"))
+                }
+                St::SetVec(p, x) => {
+                    let x = self.expr(x, s.line);
+                    let all: String = (0..3)
+                        .map(|i| {
+                            let to = self.place(p, i, s.line);
+                            format!(" {to} = {};", pick("float", format!("n_.{}", ["x", "y", "z"][i]), &to))
+                        })
+                        .collect();
+                    self.line(s.line, &format!("{{ VVec n_ = {x};{all} }}"))
+                }
+                St::If(c, yes, no) => {
+                    self.states += 1;
+                    let (c, name) = (self.expr(c, s.line), format!("if{}_", self.states));
+                    self.line(s.line, &format!("const _Bool {name} = {c};"));
+                    let and = |x: String| if when == "1" { x } else { format!("({when} & {x})") };
+                    self.choices(yes, &and(name.clone()));
+                    self.choices(no, &and(format!("!{name}")))
+                }
+                _ => unreachable!("a simple function"),
+            }
+        }
+    }
+    fn local(&self, i: usize) -> String {
+        format!("{}{}", if self.fun().is_task { "s->" } else { "" }, local(self.fun(), i))
+    }
+    /// Leaves at once if the task that is running has just been ended.
+    fn over(&mut self) {
+        let f = self.fun();
+        let give = match f.gives {
+            _ if f.is_task => "V_OVER".to_string(),
+            None => String::new(),
+            Some(Ty::Vec) => "v_vec(0, 0, 0)".into(),
+            Some(_) => "0".into(),
+        };
+        self.put(&format!("if (v_over(w)) return {give};"))
+    }
+    /// Changes a value, and writes down what it was if this can be part of a step that fails.
+    fn set(&self, store: Store, to: &str, v: &str) -> String {
+        if !self.fun().facts.undo {
+            return format!("{to} = {v};");
+        }
+        let kind = match store {
+            Store::Num => "num",
+            Store::Bool => "bool",
+            Store::Link => "link",
+            Store::Tick => "tick",
+            _ => unreachable!("the runtime changes lists"),
+        };
+        format!("v_set_{kind}(w, &{to}, {v});")
+    }
+    fn stmt(&mut self, s: &Stmt) {
+        let line = s.line;
+        match &s.kind {
+            St::Let(i, x) => {
+                if self.fun().locals[*i].1 == Ty::Num
+                    && *i >= self.fun().params
+                    && set_in(&self.fun().body, *i) == 1
+                    && let Some(whole) = self.whole(x)
+                {
+                    self.whole.insert(*i, whole);
+                }
+                let x = self.expr(x, line);
+                self.line(line, &format!("{} = {x};", self.local(*i)))
+            }
+            St::Set(p, x) => {
+                let x = self.expr(x, line);
+                let to = self.place(p, 0, line);
+                let store = self.p.kinds[p.at[0].0].columns[p.at[0].1].store;
+                self.line(line, &self.set(store, &to, &x))
+            }
+            St::SetVec(p, x) => {
+                let x = self.expr(x, line);
+                let all: Vec<_> = (0..3).map(|i| self.place(p, i, line)).collect();
+                let sets: String =
+                    (0..3).map(|i| self.set(Store::Num, &all[i], ["n_.x", "n_.y", "n_.z"][i]) + " ").collect();
+                self.line(line, &format!("{{ VVec n_ = {x}; {sets}}}"))
+            }
+            St::If(c, yes, no) => {
+                let c = self.expr(c, line);
+                self.line(line, &format!("if ({c}) {{"));
+                self.block(yes);
+                if !no.is_empty() {
+                    self.put("} else {");
+                    self.block(no)
+                }
+                self.put("}")
+            }
+            St::Return(x) => {
+                let x = x.as_ref().map(|x| self.expr(x, line));
+                let give = if self.fun().is_task { "V_DONE".into() } else { x.unwrap_or_default() };
+                self.line(line, &format!("return {give};"))
+            }
+            St::Call(into, c) => {
+                let args: String = c.args.iter().map(|a| format!(", {}", self.expr(a, line))).collect();
+                // code of a part in a list is told which list it is
+                let list = |c: &Self, f: usize, row: &str| match c.list_of(f) {
+                    Some(l) => match c.held.iter().find(|h| h.0 == l && row == "row_") {
+                        Some(h) => format!(", &{}", h.1),
+                        None => format!(", (const VHeld[1]){{ v_hold(w, &V_AT(VItems, {}, {})[{row}]) }}", l.0, l.1),
+                    },
+                    None => String::new(),
+                };
+                // and code that is called in a loop, where the fields are that it asks for
+                let fields = |c: &mut Self, f: usize, row: &str| -> String {
+                    let k = c.p.funs[f].kind.expect("kind");
+                    let all = c.lent_to(f);
+                    let one = |i: usize| match &mut c.fields {
+                        Some(known) if row == "row_" => {
+                            known.insert(i);
+                            format!(", f{i}_")
+                        }
+                        _ => format!(", &V_AT({}, {k}, {i})[{row}]", stored(c.p.kinds[k].columns[i].store)),
+                    };
+                    all.into_iter().map(one).collect()
+                };
+                let into = into.map(|i| format!("{} = ", self.local(i))).unwrap_or_default();
+                match &c.who {
+                    Who::Me => {
+                        let f = c.funs[0].1;
+                        let list = list(self, f, "row_") + &fields(self, f, "row_");
+                        self.line(line, &format!("{into}{}(w, b, row_{list}{args});", self.name(f)))
+                    }
+                    Who::Link(l) => {
+                        let l = self.expr(l, line);
+                        let all: String = c
+                            .funs
+                            .iter()
+                            .map(|(k, f)| {
+                                let row = format!("v_row(w, {l})");
+                                let list = list(self, *f, &row) + &fields(self, *f, &row);
+                                format!(
+                                    "case {}: {into}{}(w, b, v_row(w, {l}){list}{args}); break; ",
+                                    k.expect("kind"),
+                                    self.name(*f)
+                                )
+                            })
+                            .collect();
+                        self.line(line, &format!("switch (v_kind(w, b, {l})) {{ {all}default: {} }}", gone(line)))
+                    }
+                }
+                if c.funs.iter().any(|f| self.p.funs[f.1].facts.ends) {
+                    self.over()
+                }
+            }
+            St::Do(a) => self.act(a, line),
+            St::Wait(d) => {
+                let d = self.expr(d, line);
+                self.states += 1;
+                let n = self.states;
+                self.line(
+                    line,
+                    &format!(
+                        "t->wake = w->tick + v_ticks(w, {d}, {line}); t->state = {n}; return V_LATER;\ncase {n}:;"
+                    ),
+                )
+            }
+            St::Slide { distance, time, body, state } => {
+                let (d, time) = (self.expr(distance, line), self.expr(time, line));
+                self.states += 1;
+                let n = self.states;
+                let [k, count, by, long, was] = state.map(|i| self.local(i));
+                let kind = self.fun().kind.expect("kind");
+                let column = |role| self.p.kinds[kind].columns.iter().position(|c| c.role == role).expect("body");
+                debug_assert_eq!(*body, column(Role::Velocity));
+                let (push, moves) = (column(Role::Push), column(Role::Moves));
+                let move_it = self.set(Store::Bool, &format!("V_AT(_Bool, {kind}, {moves})[row_]"), "1");
+                let steps: String = ["x", "y", "z"]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, a)| {
+                        let to = format!("V_AT(float, {kind}, {})[row_]", push + i);
+                        self.set(Store::Num, &to, &format!("{to} + ({by}.{a} * new_ - {by}.{a} * old_)")) + "\n"
+                    })
+                    .collect();
+                self.line(
+                    line,
+                    &format!(
+                        "{by} = {d}; {long} = {time}; {count} = v_ticks(w, {long}, {line}); {k} = 0; {was} = 0;\ncase {n}:;\n\
+                         while ({k} < {count}) {{\n\
+                         if (t->stepped == w->tick) {{ t->wake = w->tick + 1; t->state = {n}; return V_LATER; }}\n\
+                         t->stepped = w->tick; {k}++;\n\
+                         {{ float to_ = {k} == {count} ? 1.0f : (float)((double){k} * (double)w->dt) / {long};\n\
+                         float new_ = v_eased(to_), old_ = v_eased({was});\n\
+                         {move_it}\n{steps}{was} = to_; }}\n}}"
+                    ),
+                )
+            }
+            St::While(before, c, body) => {
+                self.line(line, "for (;;) {");
+                self.block(before);
+                let c = self.expr(c, line);
+                self.line(line, &format!("if (!({c})) break;\nv_spend(w, {line});"));
+                self.inside(body);
+                self.put("}")
+            }
+            St::Count { from, to, state, body } => {
+                if let (Expr::Num(v), 0) = (from, set_in(body, state[0]))
+                    && v.fract() == 0.0
+                    && v.abs() < 1e6
+                {
+                    // no step has more turns than this, and most loops say themselves how far they go
+                    let most = if let Expr::Num(to) = to { to.abs().min(1e6) as i64 + 1 } else { 1_000_000 };
+                    let how = format!("({} + {})", *v as i64, self.local(state[3]));
+                    self.whole.insert(state[0], (how, v.abs() as i64 + most));
+                }
+                let (from, to) = (self.expr(from, line), self.expr(to, line));
+                let [i, first, last, n] = state.map(|i| self.local(i));
+                self.line(
+                    line,
+                    &format!(
+                        "{first} = {from}; {last} = {to};\nfor ({n} = 0;; {n}++) {{\n{i} = {first} + (float){n};\nif (!({i} <= {last})) break;\nv_spend(w, {line});"
+                    ),
+                );
+                self.inside(body);
+                self.put("}")
+            }
+            St::Each { item, list, kinds, body } => {
+                let store = self.p.kinds[list.at[0].0].columns[list.at[0].1].store;
+                // the loop goes through the list as it is now, and needs a copy only if that can change
+                let changed = self.rewritten(body);
+                let copy = list.at.iter().any(|l| changed.contains(l));
+                let (list, item) = (self.place(list, 0, line), self.local(*item));
+                self.states += 1;
+                let n = self.states;
+                let (t, skip) = match store {
+                    Store::Nums => ("float", String::new()),
+                    Store::Vecs => ("VVec", String::new()),
+                    _ => ("VLink", format!("\nif (!{}) continue;", self.is_one(kinds, &item))),
+                };
+                self.line(
+                    line,
+                    &format!(
+                        "{{ const VItems l{n}_ = {list}; const {t} *const at{n}_ = {};\n\
+                         for (int i{n}_ = 0; i{n}_ < l{n}_.count; i{n}_++) {{\nv_spend(w, {line});\n{item} = at{n}_[i{n}_];{skip}",
+                        if copy { format!("w->rt->copy(w, &l{n}_, sizeof({t}))") } else { format!("l{n}_.at") }
+                    ),
+                );
+                self.inside(body);
+                self.put("} }")
+            }
+            St::All { item, kinds, body } => {
+                self.states += 1;
+                let (n, item) = (self.states, self.local(*item));
+                let all: String = kinds.iter().map(|k| format!("{k}, ")).collect();
+                self.line(
+                    line,
+                    &format!(
+                        "{{ static const int k{n}_[] = {{ {all}-1 }}; const uint64_t born{n}_ = w->born;\n\
+                         for (int j{n}_ = 0; k{n}_[j{n}_] >= 0; j{n}_++)\n\
+                         for (int i{n}_ = 0; i{n}_ < w->kinds[b->rows[k{n}_[j{n}_]]].rows; i{n}_++) {{\nv_spend(w, {line});\n\
+                         if (!v_is_there(w, b, k{n}_[j{n}_], i{n}_, born{n}_)) continue;\n{item} = v_me(w, b, k{n}_[j{n}_], i{n}_);"
+                    ),
+                );
+                if kinds.len() > 1 {
+                    // two loops in C, and leaving them has to leave both
+                    self.out_of.push(Some(n))
+                } else {
+                    self.out_of.push(None)
+                }
+                self.block(body);
+                self.out_of.pop();
+                self.put("}");
+                if kinds.len() > 1 {
+                    self.put(&format!("out{n}_:;"))
+                }
+                self.put("}")
+            }
+            St::Items { item, list, body } => {
+                let (list, item) = (self.list(list, line).0, self.local(*item));
+                self.states += 1;
+                let n = self.states;
+                self.line(
+                    line,
+                    &format!(
+                        "{{ const int n{n}_ = {list}.count;\n\
+                         for (int i{n}_ = 0; i{n}_ < n{n}_ && i{n}_ < {list}.count; i{n}_++) {{\nv_spend(w, {line});\n{item} = i{n}_;"
+                    ),
+                );
+                self.inside(body);
+                self.put("} }")
+            }
+            St::Find { into, list, index } => {
+                let list = self.list(list, line).0;
+                let (how, index) = match self.whole(index) {
+                    Some((index, _)) => ("v_at", index),
+                    None => ("v_find", self.expr(index, line)),
+                };
+                self.line(line, &format!("{} = {how}(w, {list}.count, {index}, {line});", self.local(*into)))
+            }
+            St::Look(i, item) => {
+                let what = if self.fun().locals[*i].1 == Ty::Vec {
+                    let all = [0, 1, 2].map(|a| self.item_at(item, a, line));
+                    format!("v_vec({})", all.join(", "))
+                } else {
+                    self.item_at(item, 0, line)
+                };
+                self.line(line, &format!("{} = {what};", self.local(*i)))
+            }
+            St::SetItem(item, x) => {
+                let (x, to) = (self.expr(x, line), self.item_at(item, 0, line));
+                let (t, keeps) = (stored(self.item_store(item)), self.list(&item.list, line).1);
+                self.line(line, &format!("{{ const {t} n_ = {x}; {} }}", self.set_in(&keeps, &to, "n_")))
+            }
+            St::SetItemVec(item, x) => {
+                let x = self.expr(x, line);
+                let all = [0, 1, 2].map(|a| self.item_at(item, a, line));
+                let keeps = self.list(&item.list, line).1;
+                let sets: String =
+                    (0..3).map(|i| self.set_in(&keeps, &all[i], ["n_.x", "n_.y", "n_.z"][i]) + " ").collect();
+                self.line(line, &format!("{{ const VVec n_ = {x}; {sets}}}"))
+            }
+            St::PutItem { list, at, values } => {
+                let Store::Parts(r) = self.p.kinds[list.at[0].0].columns[list.at[0].1].store else { unreachable!() };
+                let rows = &self.p.rows[r];
+                let (mut first, mut then) = (String::new(), String::new());
+                for (i, (f, vec, x)) in values.iter().enumerate() {
+                    let (x, t) = (self.expr(x, line), stored(rows.fields[*f].store));
+                    let _ = write!(first, "const {} a{i}_ = {x}; ", if *vec { "VVec" } else { t });
+                    for (j, axis) in ["x", "y", "z"].iter().enumerate().take(if *vec { 3 } else { 1 }) {
+                        let to = format!("V_FIELD({t}, l_, {})[i_]", rows.offset(f + j));
+                        let v = if *vec { format!("a{i}_.{axis}") } else { format!("a{i}_") };
+                        // nobody has seen what is new, so there is nothing to put back
+                        let set = if at.is_some() { self.set_in("keeps_", &to, &v) } else { format!("{to} = {v};") };
+                        let _ = write!(then, " {set}");
+                    }
+                }
+                let s = match at {
+                    Some(at) => {
+                        let ((list, keeps), at) = (self.list(list, line), self.expr(at, line));
+                        let then = then.replace(" l_,", &format!(" &{list},"));
+                        format!(
+                            "{{ {first}const int64_t i_ = v_at(w, {list}.count, {at}, {line}); const int keeps_ = {keeps}; (void)keeps_;{then} }}"
+                        )
+                    }
+                    None => {
+                        let list = self.place(list, 0, line);
+                        format!(
+                            "{{ {first}VItems *const l_ = &{list}; const int i_ = v_one_more(w, l_, &rows{r});{then} }}"
+                        )
+                    }
+                };
+                self.line(line, &s)
+            }
+            St::Break => match self.out_of.last() {
+                Some(Some(n)) => self.line(line, &format!("goto out{n}_;")),
+                _ => self.line(line, "break;"),
+            },
+            St::Continue => self.line(line, "continue;"),
+            St::Make { into, kind, given } => {
+                let into = self.local(*into);
+                let (mut first, mut then) = (String::new(), String::new());
+                for (i, (at, vec, x)) in given.iter().enumerate() {
+                    let x = self.expr(x, line);
+                    let c = &self.p.kinds[*kind].columns[*at];
+                    let t = if *vec { "VVec" } else { stored(c.store) };
+                    let _ = write!(first, "const {t} a{i}_ = {x}; ");
+                    if *vec {
+                        for (j, a) in ["x", "y", "z"].iter().enumerate() {
+                            let _ = write!(then, " V_AT(float, {kind}, {})[r_] = a{i}_.{a};", at + j);
+                        }
+                    } else {
+                        let _ = write!(then, " V_AT({t}, {kind}, {at})[r_] = a{i}_;");
+                    }
+                    if c.tuning {
+                        let _ = write!(then, " b->at[{kind}][{at}]->own[r_] = 1;");
+                    }
+                }
+                self.line(
+                    line,
+                    &format!(
+                        "{{ {first}{into} = w->rt->make(w, b, {kind}, {line}); const int r_ = v_row(w, {into}); (void)r_;{then} }}"
+                    ),
+                )
+            }
+            St::Needs(x, kinds) => {
+                let x = self.expr(x, line);
+                let is = self.is_one(kinds, &x);
+                let x = format!("{is} ? {x} : 0");
+                self.line(line, &format!("w->rt->need(w, {x}, {line});"));
+                self.over()
+            }
+        }
+    }
+    fn act(&mut self, a: &Act, line: u32) {
+        let s = match a {
+            Act::Restart(p) => {
+                let p = self.place(p, 0, line);
+                self.set(Store::Tick, &p, "w->tick")
+            }
+            Act::Clear(p) => {
+                let p = self.place(p, 0, line);
+                self.set(Store::Tick, &p, "-1")
+            }
+            Act::Countdown(p, d) => {
+                let d = self.expr(d, line);
+                let p = self.place(p, 0, line);
+                self.set(Store::Tick, &p, &format!("w->tick + v_ticks(w, {d}, {line})"))
+            }
+            Act::AddBoost(p, name, by, d) => {
+                let (by, d) = (self.expr(by, line), self.expr(d, line));
+                let p = self.place(p, 0, line);
+                format!(
+                    "{{ VEffect e_ = {{ b->texts[{name}], (uint64_t)(w->tick + v_ticks(w, {d}, {line})), {by}, 0 }}; w->rt->add_effect(w, &{p}, e_); }}"
+                )
+            }
+            Act::HoldBoost(p, name, by) => {
+                let (by, p) = (self.expr(by, line), self.place(p, 0, line));
+                format!(
+                    "{{ VEffect e_ = {{ b->texts[{name}], w->running, {by}, 1 }}; w->rt->add_effect(w, &{p}, e_); }}"
+                )
+            }
+            Act::Hold(p) => {
+                format!(
+                    "{{ VEffect e_ = {{ -1, w->running, 1.0f, 1 }}; w->rt->add_effect(w, &{}, e_); }}",
+                    self.place(p, 0, line)
+                )
+            }
+            Act::Run(p, v) => {
+                let v = self.expr(v, line);
+                let (x, z) = (self.place(p, 0, line), self.place(p, 2, line));
+                format!(
+                    "{{ VVec n_ = {v}; {} {} }}",
+                    self.set(Store::Num, &x, "n_.x"),
+                    self.set(Store::Num, &z, "n_.z")
+                )
+            }
+            Act::Say(t) => format!("w->rt->say(w, {});", self.expr(t, line)),
+            Act::Cue(t) => {
+                let me = self.expr(&Expr::Me, line);
+                format!("w->rt->cue(w, {me}, {});", self.expr(t, line))
+            }
+            Act::Destroy(x) => format!("w->rt->destroy(w, {});", self.expr(x, line)),
+            Act::Add(p, x) => {
+                let (t, rows) = (self.item(p).0, self.rows(p));
+                let (p, x) = (self.place(p, 0, line), self.expr(x, line));
+                format!(
+                    "{{ const {t} n_ = {x}; VItems *const l_ = &{p}; const int i_ = v_one_more(w, l_, &{rows}); (({t} *)l_->at)[i_] = n_; }}"
+                )
+            }
+            Act::Remove(p, x) => {
+                let (t, kind) = self.item(p);
+                let (p, x) = (self.place(p, 0, line), self.expr(x, line));
+                format!("{{ const {t} n_ = {x}; w->rt->remove(w, &{p}, &n_, {kind}); }}")
+            }
+            Act::Empty(p) => format!("w->rt->empty(w, &{});", self.place(p, 0, line)),
+            Act::Resize(p, n) => {
+                let rows = self.rows(p);
+                let (n, p) = (self.expr(n, line), self.place(p, 0, line));
+                format!("w->rt->resize(w, &{p}, {n}, &{rows}, {line});")
+            }
+            Act::Start(who, to, args) => {
+                let args: Vec<String> = args.iter().map(|a| self.expr(a, line)).collect();
+                let one = |c: &Self, k: usize, i: usize, owner: &str| {
+                    let id = c.p.kinds[k].tasks[i].fun;
+                    let f = &c.p.funs[id];
+                    let (mut first, mut then) = (String::new(), String::new());
+                    for (l, a) in args.iter().enumerate() {
+                        let _ = write!(first, "{} a{l}_ = {a}; ", c_type(f.locals[l].1));
+                        let _ = write!(then, " n_->{} = a{l}_;", local(f, l));
+                    }
+                    let keep = if args.is_empty() { String::new() } else { format!("L{id} *n_ = ") };
+                    format!("{{ {first}{keep}w->rt->start(w, b, {}, {owner}, {line});{then} }}", c.tasks[k] + i)
+                };
+                self.each_who(who, to, line, one)
+            }
+            Act::Stop(who, to) => {
+                let one = |c: &Self, k: usize, i: usize, owner: &str| {
+                    format!("w->rt->stop(w, b, {}, {owner});", c.tasks[k] + i)
+                };
+                self.each_who(who, to, line, one)
+            }
+        };
+        self.line(line, &s);
+        if matches!(a, Act::Start(..) | Act::Stop(..)) {
+            self.over()
+        }
+    }
+    fn each_who(
+        &mut self,
+        who: &Who,
+        to: &[(usize, usize)],
+        line: u32,
+        one: impl Fn(&Self, usize, usize, &str) -> String,
+    ) -> String {
+        match who {
+            Who::Me => one(self, to[0].0, to[0].1, &format!("v_me(w, b, {}, row_)", to[0].0)),
+            Who::Link(l) => {
+                let l = self.expr(l, line);
+                let all: String =
+                    to.iter().map(|(k, i)| format!("case {k}: {} break; ", one(self, *k, *i, &l))).collect();
+                format!("switch (v_kind(w, b, {l})) {{ {all}default: {} }}", gone(line))
+            }
+        }
+    }
+    /// What a list holds, in C and for the runtime.
+    fn item(&self, p: &Place) -> (&'static str, &'static str) {
+        match self.p.kinds[p.at[0].0].columns[p.at[0].1].store {
+            Store::Nums => ("float", "V_NUMS"),
+            Store::Vecs => ("VVec", "V_VECS"),
+            _ => ("VLink", "V_LINKS"),
+        }
+    }
+    fn rows(&self, p: &Place) -> String {
+        match self.p.kinds[p.at[0].0].columns[p.at[0].1].store {
+            Store::Parts(r) => format!("rows{r}"),
+            Store::Nums => "V_ROWS_OF_NUMBERS".into(),
+            Store::Vecs => "V_ROWS_OF_VECTORS".into(),
+            _ => "V_ROWS_OF_LINKS".into(),
+        }
+    }
+    /// Changes something in a list, and writes down what it was if this can be part of a step that fails, and if the
+    /// step has not got the memory for this list itself.
+    fn set_in(&self, keeps: &str, to: &str, v: &str) -> String {
+        if self.fun().facts.undo { format!("V_PUT(w, {keeps}, {to}, {v});") } else { format!("{to} = {v};") }
+    }
+    fn item_store(&self, i: &Item) -> Store {
+        match (self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store, i.field) {
+            (Store::Parts(r), Some(f)) => self.p.rows[r].fields[f].store,
+            _ => Store::Num,
+        }
+    }
+    /// One single value in a list, or one of the three of a vector.
+    fn item_at(&mut self, i: &Item, axis: usize, line: u32) -> String {
+        let store = self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store;
+        let (list, field) = (self.list(&i.list, line).0, i.field.unwrap_or(0) + axis);
+        let at = format!("v_at(w, {list}.count, {}, {line})", self.expr(&i.at, line));
+        match store {
+            Store::Parts(r) => {
+                let t = stored(self.item_store(i));
+                format!("V_FIELD({t}, &{list}, {})[{at}]", self.p.rows[r].offset(field))
+            }
+            Store::Vecs => format!("((float *){list}.at)[{at} * 3 + {field}]"),
+            _ => format!("((float *){list}.at)[{at}]"),
+        }
+    }
+    /// One single value, or one of the three of a vector.
+    fn place(&mut self, p: &Place, axis: usize, line: u32) -> String {
+        match &p.who {
+            Who::Me => {
+                let (k, c) = p.at[0];
+                if self.many {
+                    return format!("c{}_[row_]", c + axis);
+                }
+                if let Some(known) = &mut self.fields {
+                    known.insert(c + axis);
+                    return format!("(*f{}_)", c + axis);
+                }
+                format!("V_AT({}, {k}, {})[row_]", stored(self.p.kinds[k].columns[c].store), c + axis)
+            }
+            Who::Link(l) => {
+                let l = self.expr(l, line);
+                let at = p.at.iter().map(|a| (a.0, a.1 + axis)).collect();
+                format!("(*{}(w, b, {l}, {line}))", self.reach(at, false))
+            }
+        }
+    }
+    /// Whether a link leads to one of these kinds. After a live edit it can lead to an object that has lost the part.
+    fn is_one(&mut self, kinds: &[usize], l: &str) -> String {
+        if let [k] = kinds {
+            return format!("(v_kind(w, b, {l}) == {k})");
+        }
+        let n = self.reach.len();
+        let id = *self.reach.entry((kinds.iter().map(|k| (*k, usize::MAX)).collect(), false)).or_insert(n);
+        if id == n {
+            let all: String = kinds.iter().map(|k| format!("case {k}: ")).collect();
+            let _ = writeln!(
+                self.helpers,
+                "static inline _Bool is{id}(VWorld *w, const VBound *b, VLink l) {{\n    switch (v_kind(w, b, l)) {{ {all}return 1; default: return 0; }}\n}}"
+            );
+        }
+        format!("is{id}(w, b, {l})")
+    }
+    fn reach(&mut self, at: Vec<(usize, usize)>, vec: bool) -> String {
+        let n = self.reach.len();
+        let id = *self.reach.entry((at.clone(), vec)).or_insert(n);
+        if id == n {
+            let store = stored(self.p.kinds[at[0].0].columns[at[0].1].store);
+            let get = |k: usize, c: usize| format!("V_AT({store}, {k}, {c})[v_row(w, l)]");
+            let all: String = at
+                .iter()
+                .map(|(k, c)| match vec {
+                    false => format!("    case {k}: return &{};\n", get(*k, *c)),
+                    true => format!(
+                        "    case {k}: return v_vec({}, {}, {});\n",
+                        get(*k, *c),
+                        get(*k, c + 1),
+                        get(*k, c + 2)
+                    ),
+                })
+                .collect();
+            let gives = if vec { "VVec ".to_string() } else { format!("{store} *") };
+            let _ = writeln!(
+                self.helpers,
+                "static inline {gives}at{id}(VWorld *w, const VBound *b, VLink l, int line) {{\n    switch (v_kind(w, b, l)) {{\n{all}    \
+                 default: w->rt->fault(w, line, V_GONE);\n    }}\n}}"
+            );
+        }
+        format!("at{id}")
+    }
+    fn expr(&mut self, x: &Expr, line: u32) -> String {
+        macro_rules! e {
+            ($x:expr) => {
+                self.expr($x, line)
+            };
+        }
+        match x {
+            Expr::Num(v) => number(*v),
+            Expr::Bool(b) => format!("{}", *b as u8),
+            Expr::Text(t) => format!("{}", Quoted(&self.p.texts[*t])),
+            Expr::Nobody => "(VLink)0".into(),
+            Expr::Me => format!("v_me(w, b, {}, row_)", self.fun().kind.expect("kind")),
+            Expr::Dt if self.many => "dt_".into(),
+            Expr::Dt => "w->dt".into(),
+            Expr::Local(i) => self.local(*i),
+            Expr::Get(p) => self.place(p, 0, line),
+            Expr::GetVec(p) => match &p.who {
+                Who::Me => {
+                    format!("v_vec({}, {}, {})", self.place(p, 0, line), self.place(p, 1, line), self.place(p, 2, line))
+                }
+                Who::Link(l) => {
+                    let l = e!(l);
+                    format!("{}(w, b, {l}, {line})", self.reach(p.at.clone(), true))
+                }
+            },
+            Expr::Vec(v) => format!("v_vec({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),
+            Expr::Axis(v, i) => format!("v_axis({}, {i})", e!(v)),
+            Expr::Bin(op, a, b) => {
+                let op = match op {
+                    Op::Add => "+",
+                    Op::Sub => "-",
+                    Op::Mul => "*",
+                    Op::Div => "/",
+                    Op::Eq => "==",
+                    Op::Ne => "!=",
+                    Op::Lt => "<",
+                    Op::Gt => ">",
+                    Op::Le => "<=",
+                    Op::Ge => ">=",
+                };
+                format!("({} {op} {})", e!(a), e!(b))
+            }
+            Expr::VecBin(op, a, b) => {
+                format!("{}({}, {})", if *op == Op::Add { "v_add" } else { "v_sub" }, e!(a), e!(b))
+            }
+            Expr::Scale(op, a, b) => {
+                format!("{}({}, {})", if *op == Op::Mul { "v_mul" } else { "v_div" }, e!(a), e!(b))
+            }
+            Expr::Same(t, a, b) => match t {
+                Ty::Vec => format!("v_vec_same({}, {})", e!(a), e!(b)),
+                Ty::Text => format!("(strcmp({}, {}) == 0)", e!(a), e!(b)),
+                Ty::Link => format!("v_same(w, {}, {})", e!(a), e!(b)),
+                _ => format!("({} == {})", e!(a), e!(b)),
+            },
+            Expr::And(a, b) => format!("({} && {})", e!(a), e!(b)),
+            Expr::Or(a, b) => format!("({} || {})", e!(a), e!(b)),
+            Expr::Not(a) => format!("(!{})", e!(a)),
+            Expr::Neg(a) => format!("(-{})", e!(a)),
+            Expr::NegVec(a) => format!("v_neg({})", e!(a)),
+            Expr::Min(a, b) => format!("v_min({}, {})", e!(a), e!(b)),
+            Expr::Max(a, b) => format!("v_max({}, {})", e!(a), e!(b)),
+            Expr::Lerp(v) => format!("v_lerp({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),
+            Expr::LerpVec(v) => format!("v_lerp_vec({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),
+            Expr::IsZero(v) => format!("v_is_zero({})", e!(v)),
+            Expr::Normalized(v) => format!("v_normalized({})", e!(v)),
+            Expr::Far(v) => format!("v_length({})", e!(v)),
+            Expr::Exists(l, kinds) => {
+                let l = e!(l);
+                self.is_one(kinds, &l)
+            }
+            // whoever is gone does not count
+            Expr::Length(p) if self.p.kinds[p.at[0].0].columns[p.at[0].1].store == Store::Links => {
+                format!("w->rt->length(w, &{})", self.place(p, 0, line))
+            }
+            Expr::Length(p) => format!("(float){}.count", self.place(p, 0, line)),
+            Expr::HowMany(kinds) => {
+                let all: Vec<_> = kinds.iter().map(|k| format!("w->kinds[b->rows[{k}]].alive")).collect();
+                format!("(float)({})", all.join(" + "))
+            }
+            Expr::Has(p, x) => {
+                let (t, kind) = self.item(p);
+                let (p, x) = (self.place(p, 0, line), e!(x));
+                format!("w->rt->has(w, &{p}, (const {t}[]){{ {x} }}, {kind})")
+            }
+            Expr::Within(p, d) => format!("v_within(w, {}, {})", self.place(p, 0, line), e!(d)),
+            Expr::Finished(p) => format!("(w->tick >= {})", self.place(p, 0, line)),
+            Expr::IsOn(p) => format!("v_is_on(w, &{})", self.place(p, 0, line)),
+            Expr::Amount(p) => format!("w->rt->amount(w, &{})", self.place(p, 0, line)),
+        }
+    }
+
+    /// What the world wants to know about this version of the game.
+    fn table(&mut self) {
+        let p = self.p;
+        let mut o = String::from("\n#line 1 \"juke\"\n");
+        for (k, kind) in p.kinds.iter().enumerate() {
+            let _ = writeln!(o, "static const VColumnInfo columns{k}[] = {{");
+            for c in &kind.columns {
+                let (first, tick) = match c.first {
+                    First::Num(v) => (number(v), 0),
+                    First::Bool(b) => (format!("{}", b as u8), 0),
+                    First::Never => ("0".into(), -1),
+                    First::Empty => ("0".into(), 0),
+                };
+                let (name, shown) = (Quoted(&c.name), Quoted(&c.shown));
+                let _ = writeln!(
+                    o,
+                    "    {{ {name}, {shown}, {}, {}, {}, {}, {first}, {tick}{} }},",
+                    code(c.store),
+                    c.role as u8,
+                    c.tuning as u8,
+                    c.line,
+                    if let Store::Parts(r) = c.store { format!(", &rows{r}") } else { String::new() }
+                );
+            }
+            o += "    { 0 }\n};\n"
+        }
+        for (k, kind) in p.kinds.iter().enumerate() {
+            for (i, (kinds, _)) in kind.touches.iter().enumerate() {
+                let all: String = kinds.iter().map(|k| format!("{k}, ")).collect();
+                let _ = writeln!(o, "static const int touched{k}_{i}[] = {{ {all}-1 }};");
+            }
+            let one = |(i, (_, f)): (usize, &(Vec<usize>, usize))| {
+                format!("{{ {}, touched{k}_{i}, {} }}, ", p.funs[*f].facts.can_fail as u8, self.name(*f))
+            };
+            let all: String = kind.touches.iter().enumerate().map(one).collect();
+            let _ = writeln!(o, "static const VTouchInfo touches{k}[] = {{ {all}{{ 0 }} }};");
+        }
+        o += "static const VKindInfo kinds[] = {\n";
+        for (k, kind) in p.kinds.iter().enumerate() {
+            let fails = kind.update.is_some_and(|u| p.funs[u].facts.can_fail) as u8;
+            let update = if kind.update.is_some() { format!("update{k}") } else { "0".into() };
+            let (name, columns, touches) = (Quoted(&kind.name), kind.columns.len(), kind.touches.len());
+            let _ = writeln!(o, "    {{ {name}, columns{k}, {columns}, {touches}, {fails}, {update}, touches{k} }},");
+        }
+        o += "    { 0 }\n};\n";
+        for t in p.kinds.iter().flat_map(|k| &k.tasks) {
+            let f = &p.funs[t.fun];
+            let one =
+                |u: &(usize, usize)| if u.1 == ANY { format!("{}, -1, ", u.0) } else { format!("{}, {}, ", u.0, u.1) };
+            let uses: String = f.facts.reaches.iter().map(one).collect();
+            let _ = writeln!(o, "static const int uses{}[] = {{ {uses}0 }};", t.fun);
+            let kind = |t: Ty| match t {
+                Ty::Num => "V_L_NUM",
+                Ty::Vec => "V_L_VEC",
+                Ty::Bool => "V_L_BOOL",
+                Ty::Text => "V_L_TEXT",
+                Ty::Link => "V_L_LINK",
+                Ty::Count => "V_L_COUNT",
+            };
+            let i = t.fun;
+            let all: String = (0..f.locals.len())
+                .map(|l| format!("{{ offsetof(L{i}, {}), {} }}, ", local(f, l), kind(f.locals[l].1)))
+                .collect();
+            let _ = writeln!(o, "static const VLocalInfo locals{i}[] = {{ {all}{{ 0 }} }};");
+        }
+        o += "static const VTaskInfo tasks[] = {\n";
+        for (k, kind) in p.kinds.iter().enumerate() {
+            for t in &kind.tasks {
+                let f = &p.funs[t.fun];
+                let (i, n) = (t.fun, f.facts.reaches.len());
+                let (name, turn, locals) = (Quoted(&f.shown), self.name(i), f.locals.len());
+                let _ = writeln!(o, "    {{ {name}, {k}, sizeof(L{i}), {n}, {locals}, {turn}, uses{i}, locals{i} }},");
+            }
+        }
+        o += "    { 0 }\n};\nstatic const char *const texts[] = { ";
+        for t in &p.texts {
+            let _ = write!(o, "{}, ", Quoted(t));
+        }
+        let count: usize = p.kinds.iter().map(|k| k.tasks.len()).sum();
+        let _ = writeln!(
+            o,
+            "0 }};\nstatic const VGame game = {{ JUKE_RT_ABI, {}, {count}, {}, {:#x}u, kinds, tasks, texts }};\n\
+             V_EXPORT const VGame *juke_game(void) {{ return &game; }}",
+            p.kinds.len(),
+            p.texts.len(),
+            p.id()
+        );
+        self.out += &o
+    }
+}
+fn gone(line: u32) -> String {
+    format!("w->rt->fault(w, {line}, V_GONE);")
+}

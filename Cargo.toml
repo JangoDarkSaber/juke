@@ -1,10 +1,33 @@
+# Juke itself is one package: the compiler as a library, the command `juke`, the tests of the language, and the benchmark
+# for gameplay. What needs an engine, or speaks to Juke through C, is a package of its own.
+[package]
+name = "juke"
+version = "0.1.0"
+edition = "2024"
+description = "Juke, a programming language for games, compiled to native code through C. Experimental."
+
+[lib]
+path = "compiler/lib.rs"
+
+[[bin]]
+name = "juke"
+path = "cli/main.rs"
+
+[[bench]]
+name = "gameplay"
+path = "benchmarks/gameplay/main.rs"
+harness = false
+
 [workspace]
 resolver = "3"
-members = ["runtime", "lab", "bevy_host", "rust_host", "lua_host", "native", "native/c", "bevy_native", "engine"]
-default-members = ["bevy_host"]
+members = [
+    "c_api", "integrations/bevy", "examples/gems", "benchmarks/sprites",
+    # What came before Juke. It may use what is above. Nothing above may use it.
+    "history/runtime", "history/lab", "history/bevy_host", "history/rust_host", "history/lua_host", "history/bevy_native",
+]
 
 [workspace.dependencies]
-# Only what the lab uses. Leaving out gamepads and native Wayland means Linux needs no extra packages.
+# Only what is used here. Leaving out gamepads and native Wayland means Linux needs no extra packages.
 bevy = { version = "0.20.1", default-features = false, features = [
     "std", "async_executor", "multi_threaded", "bevy_asset", "bevy_log", "bevy_state", "bevy_winit", "x11",
     "default_font", "2d_bevy_render", "ui_bevy_render", "bevy_picking", "ui_picking", "bevy_ui_widgets",

@@ -1,0 +1,10 @@
+[package]
+name = "jump_lab_native"
+version = "0.1.0"
+edition = "2024"
+description = "The jump lab with Juke, through the plugin that was written for the runtime from before it."
+
+[dependencies]
+juke_c = { path = "../../c_api" }
+lab = { path = "../lab" }
+bevy.workspace = true
