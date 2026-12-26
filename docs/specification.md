@@ -163,7 +163,8 @@ object Mage {
 
 - A field of a part's type **is** the part. It begins, lives and goes with its object, and cannot be replaced. `Health(most: 60)` gives values to its tuning, and to nothing else.
 - Inside of a part, its own fields are read by name. `self` is the part, and where a link is wanted, a link to whoever has it.
-- A part can have parts, up to 8 inside of each other. It cannot have events.
+- A part can have parts, up to 8 inside of each other, but not itself. It cannot have events.
+- Somebody has to have a part with functions or tasks. The compiler refuses one that nobody has, because it cannot say yet what they work with.
 - An object can have the same part twice, under two names. Then no link can lead to one of them, because it would not be clear to which.
 - A part in a [list](#lists-of-parts) follows the rules there.
 
@@ -215,20 +216,20 @@ A function can call itself, if a `return` further up has said what it gives back
 
 | | |
 | --- | --- |
-| `let way = target - place` | A new local. It can be changed later, and is known until the end of its block |
+| `let way = target - place` | A new local. It can be changed later, and is known until the end of its block. `none` alone does not say to what kind it leads, so a local cannot begin with it |
 | `x = 1`, `x += 1`, `-=`, `*=`, `/=` | Changes a local, a field, a field of somebody else, one axis of a vector, or something in a list |
 | `if a { ... } else if b { ... } else { ... }` | `else` can stand on the next line |
 | `while a { ... }` | Asks before every turn. `while true` needs a `wait`, a `break` or a `return` inside |
 | `for each i in 1 to 5 { ... }` | 1, 2, 3, 4, 5. Both ends are worked out once. If the first is larger, there is no turn. Changing `i` does not change the next turn |
 | `for each coin in coins { ... }` | Everything in a [list](#13-lists) |
-| `for each dog in all(Dog) { ... }` | Everyone of this kind, or everyone who has this part, in the [fixed order](#10-time-and-order). It goes through those who were there when the loop began, and leaves out whoever has left since |
+| `for each dog in all(Dog) { ... }` | Everyone of this kind, or everyone who has this part, in the [fixed order](#10-time-and-order). It goes through those who were there when the loop began |
 | `break`, `continue` | Leaves the innermost loop, or goes on with its next turn |
 | `return`, `return x` | Ends a function, an event or a task. Only a function can give something back |
 | `wait`, `start`, `stop`, `needs` | See [Tasks](#11-tasks) |
 | `make`, `destroy` | See [Making and destroying](#12-making-and-destroying) |
 | `hurt(5)` | Calls a function. What it gives back can be left alone |
 
-A loop over a list or over `all(...)` cannot wait. The other loops can, in a task. The compiler refuses a line that can never run.
+A loop over a list or over `all(...)` cannot wait. The other loops can, in a task. The compiler refuses a line that can never run, and one that does nothing, such as `1 + 1`.
 
 ## 9. Expressions
 
@@ -274,7 +275,7 @@ The world outside lets the game run in ticks of equal length. There are 60 in a 
 5. **Touches.** All pairs that have begun to touch are found first. Then `on touch` runs for each of them: by who is told, in the order of point 2, and then by whom it touches, in the same order.
 6. The memory of those who are gone is cleared up. Nobody can notice when.
 
-**Touching:** a body is a ball. Two bodies touch when their middles are not further apart than both radii together. A body without a radius touches nobody. `on touch(gem: Gem)` runs once, when the two begin to touch, and again only after they were apart. The type can be a part, for whoever has it. An object can have one for each type.
+**Touching:** a body is a ball. Two bodies touch when their middles are not further apart than both radii together. A body without a radius touches nobody. Only an object with a Body can have `on touch`. `on touch(gem: Gem)` runs once, when the two begin to touch, and again only after they were apart. The type can be a part, for whoever has it. An object can have one for each type, and one `on update`.
 
 **Newcomers** can be linked to and changed at once. Their own first turn, movement and touch are in the next tick.
 
@@ -378,6 +379,8 @@ object Bird {
 | `list of Dog`, where `Dog` is an object | Links to dogs that live in the level |
 | `list of Coin`, where `Coin` is a part | The coins themselves |
 
+There are no lists of `bool`, of lists, or of what is in the [library](#14-the-library).
+
 | | Numbers and vectors | Objects | Parts |
 | --- | --- | --- | --- |
 | `coins.count` | Yes | Without those who are gone | Yes |
@@ -390,7 +393,7 @@ object Bird {
 
 The first item is `coins[0]`. The number in brackets has to be a whole one, and has to be in the list. Otherwise the step ends with an error. A list of objects has no `dogs[3]`: whoever is gone leaves the list, so no place in it stays the same.
 
-**Loops:** `for each` goes through what was in the list when the loop began. What the loop adds waits for the next loop. Whoever is gone in the meantime is left out, and if a list of parts gets shorter, the loop ends where the list does.
+**Loops:** `for each` goes through what was in the list when the loop began, whatever happens to the list in the meantime. What is added waits for the next loop. A list of parts is different in one way: its loop goes from place to place. It finds what is there when its turn comes, and ends early if the list gets shorter.
 
 **A list keeps its memory** when it is cleared.
 
@@ -427,7 +430,7 @@ object Shop {
 }
 ```
 
-A part in a list is plain data: numbers, vectors, `bool`, and links such as `Shop?`. It can have functions, but no tuning, tasks, lists, parts or library types of its own. No link can lead to it, and it cannot be compared as a whole.
+A part in a list is plain data: numbers, vectors, `bool`, and links such as `Shop?`, at least one of them. It can have functions, but no tuning, tasks, lists, parts or library types of its own. No link can lead to it, and it cannot be compared as a whole.
 
 **A borrowed part:** `let coin = coins[1]` is a name for that place in the list. So is `coin` in `for each coin in coins`.
 
@@ -635,7 +638,7 @@ text       = '"' { any character but '"' and the end of the line } '"' .
 name       = letter { letter | digit } .        a letter is a to z, A to Z or _
 ```
 
-The last thing in a block needs no `LINE` before `}`. Code can be nested 100 deep.
+The last thing in a block needs no `LINE` before `}`. Code can be nested 100 deep, and at most 101 things can stand in a row with `+` and `-`, with `*` and `/`, with `and` or with `or` between them. The whole name of a field, such as `health.left`, has 80 characters at most.
 
 ## 20. What is not in the language
 

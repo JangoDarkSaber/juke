@@ -150,9 +150,9 @@ An engine opens a game from its text, makes the first object, and lets the game 
 | **Hosts** | Bevy 0.20, plain C, Rust | |
 | **Shipping a game** | Players need a C compiler | A packed game that needs none |
 
-**How fast it is.** Everyday gameplay code takes about 3 times as long as C written by hand without any checks, and 4.5 times with 20,000 objects. Preparing sprites takes 1.1 to 2.3 times as long as a tuned version in Rust. A first trial in C++, with a layout made for the job, suggests that the real distance is about 3 to 6 times. The next benchmark measures that properly. [benchmarks](benchmarks/README.md) has the numbers and how they were measured.
+**How fast it is.** Everyday gameplay code takes about 3 times as long as C written by hand without any checks, and 4.5 times with 20,000 objects. Preparing sprites takes 1.1 to 2.3 times as long as a tuned version in Rust. A first trial in C++, with a layout made for the job, suggests that Juke still takes about 3 to 6 times as long as native code can. The next benchmark measures that properly. [benchmarks](benchmarks/README.md) has the numbers and how they were measured.
 
-**Other limits.** Touching compares everyone with everyone, which is fine for some hundreds. Numbers have 32 bits, so a world gets coarse at about 8 kilometers from its center. An engine can only pass on a direction, a jump and a dash for each object. Nobody but its makers has written a game in Juke yet.
+**Other limits.** Touching compares everyone with everyone, which is fine for some hundreds. Numbers have 32 bits, so a world gets coarse at about 8 kilometers from its center. The only input that an engine passes on is a direction, a jump and a dash for each object. Everything else it has to write into fields, between two ticks. Nobody but its makers has written a game in Juke yet.
 
 [docs/specification.md](docs/specification.md) is the complete language as it is today.
 

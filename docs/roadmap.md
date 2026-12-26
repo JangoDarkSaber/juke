@@ -48,6 +48,7 @@
 ## Known mistakes and open questions
 
 - The compiler accepts `f() = 3`, which does nothing. It should be refused.
+- The compiler accepts the same value twice, as in `make Dog(age: 1, age: 2)`. It should be refused, as it is for a part in a list.
 - `juke c FILE | head` ends with an error about a broken pipe, because the command does not expect that nobody reads on.
 - A name for a place in a list means whatever is there now, if the same function clears the list and fills it again. That is safe, but it can surprise. Should the compiler refuse it?
 - Only effects that a task holds end by themselves. A plain `bool` that a task switches on stays on if the task does not get to the line that switches it off. For that, there is `Flag`.
