@@ -10,7 +10,7 @@ Scene, controls and physics are shared, and automatic tests keep the three behav
 
 ## Run it
 
-You need [Rust](https://rustup.rs) 1.97.1 or newer. On Windows, rustup also asks for the Visual Studio C++ build tools. On a Mac, run `xcode-select --install` once. Lua is compiled from C, so Linux needs a C compiler such as `gcc`.
+You need [Rust](https://rustup.rs) 1.97.1 or newer. On Windows, rustup also asks for the Visual Studio C++ build tools. On a Mac, run `xcode-select --install` once. Lua is compiled from C, so Linux needs a C compiler such as `gcc`. The tests of `native/` need `clang` or `gcc` on every system.
 
 ```
 cargo run -p volley_jump_lab
@@ -38,13 +38,14 @@ The `-` and `+` buttons edit the same file. Add `-- --log` to record every save 
 | `game/` | What a designer edits: the Volley and Lua gameplay, and the Rust version's settings. `types/` tells an editor what Lua code can use |
 | `lab/` | Everything the versions share: scene, controls, physics, file watching and test tools |
 | `runtime/` | Compiler, bytecode machine, tasks and reload, with no dependencies. Its only public interface is `include/volley.h` |
+| `native/` | An experiment: Volley as one language, compiled to native code through C. [Its README](native/README.md) says how far it is. `runtime/` is the reference that it is held against |
 | `bevy_host/` | The Volley version: `ffi.rs` wraps the C interface, `plugin.rs` runs ticks and reloads the code |
 | `rust_host/` | The Rust version: `gameplay.rs` moves the player, `tuning.rs` reloads the settings. Its `tests/` and `examples/` play all versions and compare them |
 | `lua_host/` | The Lua version: `gameplay.lua` is the library, `world.rs` wraps Lua, `plugin.rs` runs ticks and reloads the code |
 | `trial/` | Seven development tasks for testing the versions with real people |
 | `c_host/` | Two plain C programs. `replay.c` replays a recorded game, and `misuse.c` makes wrong calls on purpose |
 | `browser/` | The browser version of the runtime, used to check the Rust one. It has no library, so it plays `browser/player.vol`, the longer player from before there was one. `python3 browser/build.py` builds the playable page |
-| `docs/` | [What Volley promises about time](docs/principles.md), the language spec (Draft 2.1, from before the library) and the plan for testing with designers |
+| `docs/` | [What Volley promises about time](docs/principles.md), [the seven rules](docs/rules.md) of Volley as one language, the language spec (Draft 2.1, from before the library) and the plan for testing with designers |
 
 ## Test it
 

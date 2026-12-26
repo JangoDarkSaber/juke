@@ -1,0 +1,18 @@
+// Nothing but arithmetic on the object itself.
+object Spark {
+    tuning {
+        gravity = 10m/s^2
+        bounce = 0.8
+    }
+    place: Place
+    velocity: Velocity
+
+    on update {
+        velocity.y -= gravity * dt
+        place += velocity * dt
+        if place.y < 0m {
+            place.y = -place.y
+            velocity.y = -velocity.y * bounce
+        }
+    }
+}

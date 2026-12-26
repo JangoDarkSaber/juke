@@ -1,0 +1,45 @@
+// Everyday gameplay: links to others, a cooldown, a task that waits, and effects that end with it.
+part Health {
+    tuning { max = 100 }
+    amount = max
+    stunned: Flag
+
+    function hurt(damage: number) { amount -= damage }
+}
+object Mage {
+    health: Health
+    walked = 0m
+    on update {
+        if not health.stunned.is_on() { walked += 2m/s * dt }
+        if health.amount < 30 { health.amount = health.max }
+    }
+}
+object Guard {
+    tuning {
+        wind_up = 0.5s
+        time_between_attacks = 1s
+        damage = 10
+    }
+    target: Health?
+    delay = 0s
+    age = 0s
+    eyes_glow: Flag
+    cooldown: Countdown
+    hits = 0
+
+    on update {
+        age += dt
+        if target and age >= delay and cooldown.finished() {
+            cooldown.start(time_between_attacks)
+            start attack(target)
+        }
+    }
+    task attack(enemy: Health) {
+        needs enemy
+        eyes_glow.hold()
+        enemy.stunned.hold()
+        wait wind_up
+        enemy.hurt(damage)
+        hits += 1
+    }
+}

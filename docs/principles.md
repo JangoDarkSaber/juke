@@ -35,6 +35,6 @@ An error that keeps happening is one message, until it has stayed away for a sec
 
 ## Not yet
 
-- **A step that fails halfway keeps what it already changed.** If a task takes a gem from one player and fails before giving it to the other, the gem is lost.
+- **A step that fails halfway keeps what it already changed.** If a task takes a gem from one player and fails before giving it to the other, the gem is lost. The native compiler in `native/` puts it back.
 - **`needs` only takes someone, and not a condition.** "As long as I am not stunned" needs syntax.
 - **Only held effects end by themselves.** A plain `bool` that a task switches on stays on if the task does not get to the line that switches it off. Use a `Flag`.

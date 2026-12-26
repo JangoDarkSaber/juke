@@ -4938,8 +4938,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "volley_native"
+version = "0.1.0"
+
+[[package]]
 name = "volley_runtime"
 version = "0.2.1"
+dependencies = [
+ "volley_native",
+]
 
 [[package]]
 name = "warnings"

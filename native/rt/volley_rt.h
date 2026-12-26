@@ -1,0 +1,205 @@
+/* What compiled Volley code and the world around it know about each other.
+ *
+ * The world (volley_rt.c) keeps every object, task and message. Compiled code only reads and writes through what is
+ * here, so new code can take over while the game runs, and tasks that began in old code can finish in it. */
+#ifndef VOLLEY_RT_H
+#define VOLLEY_RT_H
+#include <math.h>
+#include <stddef.h>
+#include <stdint.h>
+#include <string.h>
+
+#define VOLLEY_RT_ABI 1
+#define V_NEVER_BACK __attribute__((noreturn))
+#ifdef _WIN32
+#define V_EXPORT __declspec(dllexport)
+#else
+#define V_EXPORT __attribute__((visibility("default")))
+#endif
+
+typedef struct VWorld VWorld;
+/* Someone in the level: the place in the upper half, and whose turn it is to have that place in the lower. */
+typedef uint64_t VLink;
+typedef struct VVec { float x, y, z; } VVec;
+typedef struct VEffect { int64_t name; uint64_t until; float amount; int32_t is_task; } VEffect;
+typedef struct VList { VEffect *at; int64_t count; } VList;
+
+enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST };
+enum { V_L_NUM, V_L_VEC, V_L_BOOL, V_L_TEXT, V_L_LINK, V_L_COUNT };
+enum { V_OWN, V_VELOCITY, V_GRAVITY, V_GROUND, V_PUSH, V_MOVES, V_DIRECTION, V_JUMP, V_DASH, V_ROLES };
+enum { V_DONE, V_LATER, V_OVER };
+enum { V_NEEDS = 4, V_DEPTH = 64, V_BUDGET = 20000 };
+
+/* One value that every object of a kind has. All of them stand next to each other. */
+typedef struct VColumn { void *data; } VColumn;
+struct VTask;
+struct VBound;
+typedef struct VColumnInfo { const char *name, *shown; int store, role, tuning, line; float first; int64_t tick; } VColumnInfo;
+typedef struct VKindInfo {
+    const char *name;
+    const VColumnInfo *columns;
+    int column_count, update_fails;
+    void (*update)(VWorld *, const struct VBound *, int from);
+} VKindInfo;
+/* One local that a task keeps while it waits, and what it is. */
+typedef struct VLocalInfo { int offset, type; } VLocalInfo;
+typedef struct VTaskInfo {
+    const char *name;
+    int kind, size, use_count, local_count;
+    int (*turn)(VWorld *, const struct VBound *, struct VTask *);
+    const int *uses; /* every value that it can touch: kind and column, in pairs */
+    const VLocalInfo *locals;
+} VTaskInfo;
+typedef struct VGame {
+    int abi, kind_count, task_count, text_count;
+    uint64_t code; /* a different number for every different program */
+    const VKindInfo *kinds;
+    const VTaskInfo *tasks;
+    const char *const *texts;
+} VGame;
+/* One version of the code, tied to a world. */
+typedef struct VBound {
+    const VGame *game;
+    VColumn *const *const *at; /* kind, then column */
+    const int *kind_of;        /* the world's kinds to those of this version, or -1 */
+    const int *rows;           /* the same the other way round: where to read how many there are */
+    const int64_t *texts;
+} VBound;
+typedef struct VTask {
+    uint64_t id; /* a number that only goes up, and in its last 24 bits where the task is kept */
+    /* The task it replaced. What that one held goes on until this one has had its first turn. */
+    uint64_t stands_in_for;
+    VLink owner, needs[V_NEEDS];
+    const VTaskInfo *info;
+    const VBound *bound;
+    void *locals;
+    int64_t wake, stepped;
+    int32_t state, phase, next;
+} VTask;
+typedef struct VPlace { uint32_t generation; int32_t kind, row, first_task; uint64_t host_id; char *name; } VPlace;
+/* Objects of one kind, the oldest first. Which place somebody got in memory decides nothing. */
+typedef struct VKind { int32_t rows; int32_t *place; } VKind;
+
+/* What compiled code can ask of the world. */
+typedef struct VRt {
+    void (*fault)(VWorld *, int line, const char *why) V_NEVER_BACK;
+    void (*keep_more)(VWorld *);
+    void (*finish_step)(VWorld *);
+    int (*holds)(VWorld *, uint64_t id);
+    void (*add_effect)(VWorld *, VList *, VEffect);
+    float (*amount)(VWorld *, const VList *);
+    void *(*start)(VWorld *, const VBound *, int task, VLink owner, int line);
+    void (*stop)(VWorld *, const VBound *, int task, VLink owner);
+    void (*need)(VWorld *, VLink, int line);
+    void (*say)(VWorld *, const char *);
+} VRt;
+
+struct VWorld {
+    const VRt *rt;
+    int64_t tick;
+    float dt;
+    int32_t hz, in_tasks, row, depth, budget;
+    /* Something has to be tidied up once this step is certain to stay. */
+    int32_t unfinished;
+    /* While a step can fail, what it changes is written down here first. */
+    int32_t careful;
+    char *log;
+    size_t log_used, log_room;
+    uint64_t running;
+    VTask *tasks;
+    VPlace *places;
+    int32_t place_count, kind_count;
+    VKind *kinds;
+};
+
+/* The compiler has made sure that this cannot happen. If it does, that is a mistake in Volley, and one step ends. */
+#define V_GONE "This leads to nobody"
+/* No two of these turns touch the same value. */
+#if defined(__clang__)
+#define V_MANY_AT_ONCE _Pragma("clang loop vectorize(assume_safety)")
+#else
+#define V_MANY_AT_ONCE _Pragma("GCC ivdep")
+#endif
+#define V_AT(T, k, c) ((T *)b->at[k][c]->data)
+static inline int v_exists(const VWorld *w, VLink l) {
+    uint32_t p = (uint32_t)(l >> 32);
+    return (uint32_t)l != 0 && p < (uint32_t)w->place_count && w->places[p].generation == (uint32_t)l && w->places[p].kind >= 0;
+}
+static inline int v_row(const VWorld *w, VLink l) { return w->places[l >> 32].row; }
+static inline int v_kind(const VWorld *w, const VBound *b, VLink l) { return v_exists(w, l) ? b->kind_of[w->places[l >> 32].kind] : -1; }
+static inline VLink v_me(const VWorld *w, const VBound *b, int kind, int row) {
+    uint32_t p = (uint32_t)w->kinds[b->rows[kind]].place[row];
+    return (VLink)p << 32 | w->places[p].generation;
+}
+static inline int v_same(const VWorld *w, VLink a, VLink c) { return (v_exists(w, a) ? a : 0) == (v_exists(w, c) ? c : 0); }
+/* The bytes, then how many and where they belong, so that they can be put back from the end. */
+static inline void v_keep(VWorld *w, void *at, size_t size) {
+    if (!w->careful) return;
+    size_t need = ((size + 7) & ~(size_t)7) + 16;
+    while (w->log_used + need > w->log_room) w->rt->keep_more(w);
+    char *p = w->log + w->log_used;
+    memcpy(p, at, size);
+    uint64_t n = size;
+    memcpy(p + need - 16, &at, sizeof at);
+    memcpy(p + need - 8, &n, 8);
+    w->log_used += need;
+}
+/* Changes a value in a step that can fail. */
+static inline void v_set_num(VWorld *w, float *at, float v) { v_keep(w, at, sizeof v); *at = v; }
+static inline void v_set_bool(VWorld *w, _Bool *at, _Bool v) { v_keep(w, at, sizeof v); *at = v; }
+static inline void v_set_link(VWorld *w, VLink *at, VLink v) { v_keep(w, at, sizeof v); *at = v; }
+static inline void v_set_tick(VWorld *w, int64_t *at, int64_t v) { v_keep(w, at, sizeof v); *at = v; }
+/* Whether the task that is running has just ended itself. */
+static inline int v_over(const VWorld *w) {
+    return w->running && (w->tasks[w->running & 0xffffff].id != w->running || w->tasks[w->running & 0xffffff].phase != 1);
+}
+/* The next object's turn. */
+static inline void v_begin(VWorld *w, int row) {
+    w->row = row;
+    w->log_used = 0;
+    w->depth = 0;
+    w->budget = V_BUDGET;
+    if (w->unfinished) w->rt->finish_step(w);
+}
+static inline int64_t v_ticks(VWorld *w, float d, int line) {
+    if (!(d < 1e6f)) w->rt->fault(w, line, "This duration is too long");
+    double t = ceil((double)d * (double)w->hz - 1e-3);
+    return t < 1 ? 1 : (int64_t)t;
+}
+static inline void v_enter(VWorld *w, int line) {
+    if (++w->depth > V_DEPTH) w->rt->fault(w, line, "Too many nested calls");
+    if (--w->budget < 0) w->rt->fault(w, line, "This ran too long and was stopped");
+}
+static inline int v_within(const VWorld *w, int64_t at, float d) { return at >= 0 && (double)(w->tick - at) <= (double)d * (double)w->hz + 0.5; }
+static inline int v_is_on(VWorld *w, const VList *l) { for (int64_t i = 0; i < l->count; i++) if (w->rt->holds(w, l->at[i].until)) return 1; return 0; }
+
+/* One of two values, without a jump, so that many objects can be done at once. */
+static inline int64_t v_pick_whole(_Bool c, int64_t a, int64_t b) { int64_t m = -(int64_t)c; return (a & m) | (b & ~m); }
+static inline float v_pick(_Bool c, float a, float b) {
+    uint32_t x, y, m = -(uint32_t)c;
+    memcpy(&x, &a, 4);
+    memcpy(&y, &b, 4);
+    x = (x & m) | (y & ~m);
+    memcpy(&a, &x, 4);
+    return a;
+}
+static inline VVec v_vec(float x, float y, float z) { VVec v = { x, y, z }; return v; }
+static inline float v_axis(VVec v, int i) { return i == 0 ? v.x : i == 1 ? v.y : v.z; }
+static inline VVec v_add(VVec a, VVec c) { return v_vec(a.x + c.x, a.y + c.y, a.z + c.z); }
+static inline VVec v_sub(VVec a, VVec c) { return v_vec(a.x - c.x, a.y - c.y, a.z - c.z); }
+static inline VVec v_mul(VVec a, float s) { return v_vec(a.x * s, a.y * s, a.z * s); }
+static inline VVec v_div(VVec a, float s) { return v_vec(a.x / s, a.y / s, a.z / s); }
+static inline VVec v_neg(VVec a) { return v_vec(-a.x, -a.y, -a.z); }
+static inline int v_vec_same(VVec a, VVec c) { return a.x == c.x && a.y == c.y && a.z == c.z; }
+static inline int v_is_zero(VVec a) { return a.x == 0 && a.y == 0 && a.z == 0; }
+static inline float v_min(float a, float c) { return a != a || c != c ? NAN : a < c ? a : c; }
+static inline float v_max(float a, float c) { return a != a || c != c ? NAN : a > c ? a : c; }
+static inline float v_lerp(float a, float c, float t) { return a + (c - a) * t; }
+static inline VVec v_lerp_vec(VVec a, VVec c, float t) { return v_vec(v_lerp(a.x, c.x, t), v_lerp(a.y, c.y, t), v_lerp(a.z, c.z, t)); }
+static inline VVec v_normalized(VVec v) {
+    double x = v.x, y = v.y, z = v.z, n = sqrt(x * x + y * y + z * z);
+    if (!(n != 0) || n != n) return v_vec(0, 0, 0);
+    return v_vec((float)(x / n), (float)(y / n), (float)(z / n));
+}
+static inline float v_eased(float t) { return t * (2.0f - t); }
+#endif

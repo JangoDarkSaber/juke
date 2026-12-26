@@ -1,0 +1,21 @@
+play module sparks
+@tuning
+struct Tuning {
+    gravity: Acceleration = 10mps2
+    bounce: f32 = 0.8
+}
+struct Spark {
+    tuning: Tuning
+    place: Displacement3
+    velocity: Velocity3
+}
+@on(Update)
+fn update(me: Handle<Spark>, input: Input, dt: Seconds) {
+    var s = me.get() else { return }
+    s.velocity.y -= s.tuning.gravity * dt
+    s.place += s.velocity * dt
+    if s.place.y < 0m {
+        s.place.y = -s.place.y
+        s.velocity.y = -s.velocity.y * s.tuning.bounce
+    }
+}

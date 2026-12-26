@@ -1,0 +1,475 @@
+//! Text to a syntax tree. Nothing here knows about types, and nothing about C.
+use std::rc::Rc;
+
+pub type Name = Rc<str>;
+#[derive(Clone, Copy, Default, PartialEq, Debug)]
+pub struct At {
+    pub line: u32,
+    pub col: u32,
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Error {
+    pub at: At,
+    pub message: String,
+}
+pub type Res<T> = Result<T, Error>;
+pub fn fail<T>(message: impl Into<String>, at: At) -> Res<T> {
+    Err(Error { at, message: message.into() })
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum Tok {
+    /// The digits, and the unit written against them.
+    Num(f64, &'static str),
+    Text(Name),
+    Name(Name),
+    Op(&'static str),
+    Line,
+    End,
+}
+const UNITS: [&str; 5] = ["m/s^2", "m/s", "ms", "s", "m"];
+const OPS: [&str; 24] = [
+    "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "<", ">", "=", ".", ",", ":", "?", "(", ")",
+    "{", "}", "^",
+];
+fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
+    let mut out = vec![];
+    for (n, text) in src.lines().enumerate() {
+        let mut i = 0;
+        while let Some(c) = text[i..].chars().next() {
+            let (rest, at) = (&text[i..], At { line: n as u32 + 1, col: text[..i].chars().count() as u32 + 1 });
+            let word = |s: &str| s.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(s.len());
+            if c.is_whitespace() {
+                i += c.len_utf8()
+            } else if rest.starts_with("//") {
+                break;
+            } else if c.is_ascii_digit() {
+                let whole = rest.find(|c: char| !c.is_ascii_digit()).unwrap_or(rest.len());
+                let more = rest[whole..]
+                    .strip_prefix('.')
+                    .map_or(0, |f| f.find(|c: char| !c.is_ascii_digit()).unwrap_or(f.len()));
+                let len = if more > 0 { whole + 1 + more } else { whole };
+                let after = &rest[len..];
+                let unit = UNITS.into_iter().find(|u| {
+                    after
+                        .strip_prefix(u)
+                        .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))
+                });
+                if unit.is_none() && word(after) > 0 {
+                    return fail(
+                        format!(
+                            "there is no unit called {}. Volley knows m, s, ms, m/s and m/s^2",
+                            &after[..word(after)]
+                        ),
+                        at,
+                    );
+                }
+                out.push((Tok::Num(rest[..len].parse().expect("digits"), unit.unwrap_or("")), at));
+                i += len + unit.map_or(0, str::len)
+            } else if word(rest) > 0 {
+                if word(rest) > 40 {
+                    return fail("a name can have 40 letters at most", at);
+                }
+                out.push((Tok::Name(rest[..word(rest)].into()), at));
+                i += word(rest)
+            } else if let Some(t) = rest.strip_prefix('"') {
+                let Some(end) = t.find('"') else { return fail("this text has no end", at) };
+                out.push((Tok::Text(t[..end].into()), at));
+                i += end + 2
+            } else if let Some(op) = OPS.into_iter().find(|o| rest.starts_with(o)) {
+                out.push((Tok::Op(op), at));
+                i += op.len()
+            } else {
+                return fail(format!("{c} does not belong here"), at);
+            }
+        }
+        out.push((Tok::Line, At { line: n as u32 + 1, col: text.chars().count() as u32 + 1 }))
+    }
+    let at = At { line: src.lines().count().max(1) as u32, col: 1 };
+    out.push((Tok::End, at));
+    Ok(out)
+}
+
+#[derive(Clone, Debug)]
+pub struct Expr {
+    pub at: At,
+    pub kind: Ex,
+}
+#[derive(Clone, Debug)]
+pub enum Ex {
+    Num(f64, &'static str),
+    Text(Name),
+    Name(Name),
+    Dot(Box<Expr>, Name),
+    Call(Box<Expr>, Vec<Expr>),
+    Neg(Box<Expr>),
+    Not(Box<Expr>),
+    Bin(&'static str, Box<Expr>, Box<Expr>),
+}
+#[derive(Clone, Debug)]
+pub struct Stmt {
+    pub at: At,
+    pub kind: St,
+}
+#[derive(Clone, Debug)]
+pub enum St {
+    Let(Name, Expr),
+    Set(Expr, &'static str, Expr),
+    If(Expr, Vec<Stmt>, Vec<Stmt>),
+    Return(Option<Expr>),
+    Wait(Expr),
+    Start(Expr),
+    Stop(Expr),
+    Needs(Expr),
+    Do(Expr),
+}
+#[derive(Clone, PartialEq, Debug)]
+pub struct Type {
+    pub name: Name,
+    pub maybe: bool,
+    pub at: At,
+}
+#[derive(Clone, Debug)]
+pub struct Field {
+    pub name: Name,
+    pub ty: Option<Type>,
+    pub value: Option<Expr>,
+    /// Tuning values for this one use of a part, as in `Health(max: 60)`.
+    pub given: Vec<(Name, Expr)>,
+    pub at: At,
+}
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum FunKind {
+    On,
+    Task,
+    Function,
+}
+#[derive(Clone, Debug)]
+pub struct Fun {
+    pub kind: FunKind,
+    pub name: Name,
+    pub params: Vec<(Name, Type)>,
+    pub body: Vec<Stmt>,
+    pub at: At,
+}
+/// An object or a part. They are written the same way.
+#[derive(Clone, Debug)]
+pub struct Thing {
+    pub name: Name,
+    pub is_part: bool,
+    pub tuning: Vec<Field>,
+    pub fields: Vec<Field>,
+    pub funs: Vec<Fun>,
+    pub at: At,
+}
+
+struct Parser {
+    toks: Vec<(Tok, At)>,
+    i: usize,
+    depth: u32,
+}
+const MAX_DEPTH: u32 = 100;
+
+pub fn parse(src: &str) -> Res<Vec<Thing>> {
+    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0 };
+    let mut out = vec![];
+    loop {
+        p.lines();
+        if *p.tok() == Tok::End {
+            return Ok(out);
+        }
+        out.push(p.thing()?)
+    }
+}
+impl Parser {
+    fn tok(&self) -> &Tok {
+        &self.toks[self.i].0
+    }
+    fn at(&self) -> At {
+        self.toks[self.i].1
+    }
+    fn next(&mut self) -> Tok {
+        let t = self.toks[self.i].0.clone();
+        self.i = (self.i + 1).min(self.toks.len() - 1);
+        t
+    }
+    fn lines(&mut self) {
+        while *self.tok() == Tok::Line {
+            self.i += 1
+        }
+    }
+    fn is(&self, w: &str) -> bool {
+        match self.tok() {
+            Tok::Op(o) => *o == w,
+            Tok::Name(n) => &**n == w,
+            _ => false,
+        }
+    }
+    fn take(&mut self, w: &str) -> bool {
+        let yes = self.is(w);
+        if yes {
+            self.i += 1
+        }
+        yes
+    }
+    fn found(&self) -> String {
+        match self.tok() {
+            Tok::Num(..) => "a number".into(),
+            Tok::Text(t) => format!("\"{t}\""),
+            Tok::Name(n) => n.to_string(),
+            Tok::Op(o) => o.to_string(),
+            Tok::Line => "the end of the line".into(),
+            Tok::End => "the end of the file".into(),
+        }
+    }
+    fn want(&mut self, w: &'static str) -> Res<()> {
+        if self.take(w) { Ok(()) } else { fail(format!("expected {w}, but found {}", self.found()), self.at()) }
+    }
+    fn name(&mut self) -> Res<Name> {
+        let (at, found) = (self.at(), self.found());
+        match self.next() {
+            Tok::Name(n) if !WORDS.contains(&&*n) => Ok(n),
+            _ => fail(format!("expected a name, but found {found}"), at),
+        }
+    }
+    /// After a dot every word is only a name, as in `pause.start(1s)`.
+    fn any_name(&mut self) -> Res<Name> {
+        if let Tok::Name(n) = self.tok().clone() {
+            self.next();
+            return Ok(n);
+        }
+        self.name()
+    }
+    /// A comma or a new line between the things in brackets.
+    fn list<T>(&mut self, end: &'static str, mut one: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
+        let mut out = vec![];
+        loop {
+            self.lines();
+            if self.take(end) {
+                return Ok(out);
+            }
+            out.push(one(self)?);
+            let new_line = *self.tok() == Tok::Line;
+            self.lines();
+            if !self.take(",") && !self.is(end) && !new_line {
+                return fail(format!("expected {end}, but found {}", self.found()), self.at());
+            }
+        }
+    }
+    fn ty(&mut self) -> Res<Type> {
+        let at = self.at();
+        Ok(Type { name: self.name()?, maybe: self.take("?"), at })
+    }
+    fn thing(&mut self) -> Res<Thing> {
+        let at = self.at();
+        let is_part = self.take("part");
+        if !is_part && !self.take("object") {
+            return fail(format!("a file holds objects and parts, but this is {}", self.found()), at);
+        }
+        let mut t = Thing { name: self.name()?, is_part, tuning: vec![], fields: vec![], funs: vec![], at };
+        self.want("{")?;
+        loop {
+            self.lines();
+            let at = self.at();
+            if self.take("}") {
+                return Ok(t);
+            }
+            if self.take("tuning") {
+                self.want("{")?;
+                loop {
+                    self.lines();
+                    if self.take("}") {
+                        break;
+                    }
+                    let at = self.at();
+                    let name = self.name()?;
+                    self.want("=")?;
+                    t.tuning.push(Field { name, ty: None, value: Some(self.expr()?), given: vec![], at });
+                    self.end_of_line()?
+                }
+                continue;
+            }
+            let kind = [("on", FunKind::On), ("task", FunKind::Task), ("function", FunKind::Function)]
+                .into_iter()
+                .find(|k| self.is(k.0) && matches!(self.toks[self.i + 1].0, Tok::Name(_)));
+            if let Some((_, kind)) = kind {
+                self.i += 1;
+                let name = self.name()?;
+                let params = if self.take("(") {
+                    self.list(")", |p| {
+                        let n = p.name()?;
+                        p.want(":")?;
+                        Ok((n, p.ty()?))
+                    })?
+                } else {
+                    vec![]
+                };
+                t.funs.push(Fun { kind, name, params, body: self.block()?, at });
+                self.end_of_line()?;
+                continue;
+            }
+            let mut f = Field { name: self.name()?, ty: None, value: None, given: vec![], at };
+            if self.take(":") {
+                f.ty = Some(self.ty()?);
+                if self.take("(") {
+                    f.given = self.list(")", |p| {
+                        let n = p.name()?;
+                        p.want(":")?;
+                        Ok((n, p.expr()?))
+                    })?
+                }
+                if self.take("=") {
+                    f.value = Some(self.expr()?)
+                }
+            } else {
+                self.want("=")?;
+                f.value = Some(self.expr()?)
+            }
+            t.fields.push(f);
+            self.end_of_line()?
+        }
+    }
+    fn end_of_line(&mut self) -> Res<()> {
+        if matches!(self.tok(), Tok::Line | Tok::End) || self.is("}") {
+            Ok(())
+        } else {
+            fail(format!("this line should end here, but there is more: {}", self.found()), self.at())
+        }
+    }
+    fn block(&mut self) -> Res<Vec<Stmt>> {
+        self.deeper()?;
+        self.want("{")?;
+        let mut out = vec![];
+        loop {
+            self.lines();
+            if self.take("}") {
+                self.depth -= 1;
+                return Ok(out);
+            }
+            out.push(self.stmt()?);
+            self.end_of_line()?
+        }
+    }
+    fn deeper(&mut self) -> Res<()> {
+        self.depth += 1;
+        if self.depth > MAX_DEPTH { fail("this is nested too deeply", self.at()) } else { Ok(()) }
+    }
+    fn stmt(&mut self) -> Res<Stmt> {
+        let at = self.at();
+        let kind = if self.take("let") {
+            let n = self.name()?;
+            self.want("=")?;
+            St::Let(n, self.expr()?)
+        } else if self.take("if") {
+            let c = self.expr()?;
+            let a = self.block()?;
+            // "else" may be on the line below
+            let i = self.i;
+            self.lines();
+            let b = if !self.take("else") {
+                self.i = i;
+                vec![]
+            } else if self.is("if") {
+                self.deeper()?;
+                let s = self.stmt()?;
+                self.depth -= 1;
+                vec![s]
+            } else {
+                self.block()?
+            };
+            St::If(c, a, b)
+        } else if self.take("return") {
+            St::Return(if matches!(self.tok(), Tok::Line) || self.is("}") { None } else { Some(self.expr()?) })
+        } else if self.take("wait") {
+            St::Wait(self.expr()?)
+        } else if self.take("start") {
+            St::Start(self.expr()?)
+        } else if self.take("stop") {
+            St::Stop(self.expr()?)
+        } else if self.take("needs") {
+            St::Needs(self.expr()?)
+        } else {
+            let a = self.expr()?;
+            match ["=", "+=", "-=", "*=", "/="].into_iter().find(|o| self.take(o)) {
+                Some(op) => St::Set(a, op, self.expr()?),
+                None => St::Do(a),
+            }
+        };
+        Ok(Stmt { at, kind })
+    }
+    fn expr(&mut self) -> Res<Expr> {
+        self.binary(0)
+    }
+    fn binary(&mut self, level: usize) -> Res<Expr> {
+        const LEVELS: [&[&str]; 5] = [&["or"], &["and"], &["==", "!=", "<", ">", "<=", ">="], &["+", "-"], &["*", "/"]];
+        if level == 2 && self.is("not") {
+            let at = self.at();
+            self.i += 1;
+            self.deeper()?;
+            let x = self.binary(2)?;
+            self.depth -= 1;
+            return Ok(Expr { at, kind: Ex::Not(Box::new(x)) });
+        }
+        if level == LEVELS.len() {
+            return self.unary();
+        }
+        let mut a = self.binary(level + 1)?;
+        let mut terms = 0;
+        loop {
+            // a long condition may go on with "and" or "or" on the next line
+            let i = self.i;
+            if level < 2 {
+                self.lines()
+            }
+            let at = self.at();
+            let Some(op) = LEVELS[level].iter().find(|o| self.take(o)) else {
+                self.i = i;
+                return Ok(a);
+            };
+            self.lines();
+            if level == 2 && terms > 0 {
+                return fail("compare two things at a time, with \"and\" between them", at);
+            }
+            terms += 1;
+            if terms > 100 {
+                return fail("this has too many terms", at);
+            }
+            let b = self.binary(level + 1)?;
+            a = Expr { at, kind: Ex::Bin(op, Box::new(a), Box::new(b)) }
+        }
+    }
+    fn unary(&mut self) -> Res<Expr> {
+        self.deeper()?;
+        let (at, found) = (self.at(), self.found());
+        let kind = match self.next() {
+            Tok::Op("-") => Ex::Neg(Box::new(self.unary()?)),
+            Tok::Num(v, u) => Ex::Num(v, u),
+            Tok::Text(t) => Ex::Text(t),
+            Tok::Op("(") => {
+                self.lines();
+                let x = self.expr()?;
+                self.lines();
+                self.want(")")?;
+                x.kind
+            }
+            Tok::Name(n) if !WORDS.contains(&&*n) => Ex::Name(n),
+            _ => return fail(format!("{found} does not belong here"), at),
+        };
+        let mut x = Expr { at, kind };
+        loop {
+            let at = self.at();
+            if self.take(".") {
+                x = Expr { at, kind: Ex::Dot(Box::new(x), self.any_name()?) }
+            } else if self.take("(") {
+                x = Expr { at, kind: Ex::Call(Box::new(x), self.list(")", |p| p.expr())?) }
+            } else {
+                self.depth -= 1;
+                return Ok(x);
+            }
+        }
+    }
+}
+const WORDS: [&str; 19] = [
+    "part", "object", "tuning", "task", "function", "let", "if", "else", "return", "wait", "start", "stop", "needs",
+    "and", "or", "not", "while", "for", "in",
+];
