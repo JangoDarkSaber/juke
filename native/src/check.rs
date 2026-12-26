@@ -654,7 +654,7 @@ impl<'a> Checker<'a> {
             let takes = match &*f.name {
                 "update" => 0,
                 "touch" => 1,
-                _ => return fail(format!("there is no event called {}. Volley knows update and touch", f.name), f.at),
+                _ => return fail(format!("there is no event called {}. Juke knows update and touch", f.name), f.at),
             };
             if f.params.len() != takes {
                 let how = ["update hands over nothing", "touch hands over whom it touches, as in on touch(gem: Gem)"];

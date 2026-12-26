@@ -1,12 +1,12 @@
 //! A recorded game that has to go the same way on every machine, to the last bit. The tests run on Linux, Mac and
 //! Windows, on processors from two families, and all of them are held against the one recording in replay.txt.
 //!
-//! `RECORD=1 cargo test -p volley_native --test replay` records it again, which is right after a change that is meant
+//! `RECORD=1 cargo test -p juke --test replay` records it again, which is right after a change that is meant
 //! to change the game. `moves` is only about how far everyone went. If `state` changes and `moves` does not, then what
 //! happened is still the same, and only what a world remembers about it is not.
-use volley_native::{Event, Input, Link, Options, Speed, World};
+use juke::{Event, Input, Link, Options, Speed, World};
 
-const GAME: &str = include_str!("replay.volley");
+const GAME: &str = include_str!("replay.jk");
 const EDITS: [(&str, &str); 5] = [
     ("run_speed = 6m/s", "run_speed = 7.3m/s"),
     ("wait wind_up\n", "wait wind_up * 1.7\n"),
@@ -61,7 +61,7 @@ fn play(speed: Speed) -> String {
         for g in &guards {
             if p.below(40) == 0 && !runners.is_empty() {
                 let who = runners[p.below(runners.len() as u64) as usize];
-                assert!(w.set(*g, "target", volley_native::Value::Link(who)))
+                assert!(w.set(*g, "target", juke::Value::Link(who)))
             }
         }
         let inputs: Vec<_> = runners

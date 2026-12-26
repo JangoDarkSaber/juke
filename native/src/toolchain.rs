@@ -89,16 +89,15 @@ impl Drop for Library {
     }
 }
 
-/// The C compiler: what VOLLEY_CC says, or clang, or else whatever is called cc or gcc.
+/// The C compiler: what JUKE_CC says, or clang, or else whatever is called cc or gcc.
 pub fn compiler() -> Result<&'static str, String> {
     static FOUND: OnceLock<Option<String>> = OnceLock::new();
     let works = |c: &String| Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success());
-    let find =
-        || std::env::var("VOLLEY_CC").ok().into_iter().chain(["clang", "cc", "gcc"].map(String::from)).find(works);
+    let find = || std::env::var("JUKE_CC").ok().into_iter().chain(["clang", "cc", "gcc"].map(String::from)).find(works);
     FOUND
         .get_or_init(find)
         .as_deref()
-        .ok_or_else(|| "no C compiler was found. Install clang, or say where one is in the variable VOLLEY_CC".into())
+        .ok_or_else(|| "no C compiler was found. Install clang, or say where one is in the variable JUKE_CC".into())
 }
 
 /// A folder of our own that goes away with the last thing that is loaded from it.
@@ -106,7 +105,7 @@ pub struct Folder(pub PathBuf);
 impl Folder {
     pub fn new() -> Result<Folder, String> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!("volley-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
+        let name = format!("juke-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
         let p = std::env::temp_dir().join(name);
         std::fs::create_dir(&p).map_err(|e| format!("cannot make {}: {e}", p.display()))?;
         Ok(Folder(p))
@@ -121,7 +120,7 @@ impl Drop for Folder {
 pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathBuf, String> {
     let (from, to) = (folder.join(format!("{name}.c")), folder.join(format!("{name}{}", std::env::consts::DLL_SUFFIX)));
     let write = |p: &Path, s: &str| std::fs::write(p, s).map_err(|e| format!("cannot write {}: {e}", p.display()));
-    write(&folder.join("volley_rt.h"), c::HEADER)?;
+    write(&folder.join("juke_rt.h"), c::HEADER)?;
     write(&from, c)?;
     let mut run = Command::new(compiler()?);
     run.args(ALWAYS).arg(if speed == Speed::Play { "-O2" } else { "-O0" }).arg("-shared");
@@ -135,7 +134,7 @@ pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathB
     let out = run.output().map_err(|e| format!("cannot run {}: {e}", compiler().unwrap_or("clang")))?;
     if !out.status.success() {
         return Err(format!(
-            "the C compiler refused what Volley made. That is a mistake in Volley:\n{}",
+            "the C compiler refused what Juke made. That is a mistake in Juke:\n{}",
             String::from_utf8_lossy(&out.stderr)
         ));
     }

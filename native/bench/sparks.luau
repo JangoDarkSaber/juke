@@ -1,6 +1,6 @@
 --!native
 --!strict
--- sparks.volley in Luau, the way the Lua version of the jump lab is written: one table for each object.
+-- sparks.jk in Luau, the way the Lua version of the jump lab is written: one table for each object.
 local values = require("./values")
 local DT, GRAVITY, BOUNCE = 1 / 60, 10, 0.8
 type Spark = { x: number, y: number, z: number, vx: number, vy: number, vz: number }

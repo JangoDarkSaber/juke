@@ -1,4 +1,4 @@
-/* guards.volley by hand, for a game in which nobody ever leaves: no links to check, no errors, no live edits. */
+/* guards.jk by hand, for a game in which nobody ever leaves: no links to check, no errors, no live edits. */
 #include <stdint.h>
 #include <stdlib.h>
 #define API __attribute__((visibility("default")))

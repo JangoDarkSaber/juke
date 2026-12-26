@@ -1,8 +1,7 @@
-//! The C interface of native worlds: runtime/include/volley.h, and more in native/include/volley_native.h. The names
-//! are the same as in the reference runtime, so a program can only be linked with one of the two.
+//! The C interface of Juke: native/include/juke.h. At the end, all of it under its old names as well.
+use juke::{Event, Input, Link, Message, Move, Options, Refusal, Speed, Tuning, Value, World, check};
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use volley_native::{Event, Input, Link, Message, Move, Options, Refusal, Speed, Tuning, Value, World, check};
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -47,7 +46,6 @@ struct VMove {
 #[repr(C)]
 struct VMessage {
     is_fault: u32,
-    /// Reserved in version 1.
     was_undone: u32,
     tick: u64,
     text: [u8; 256],
@@ -162,11 +160,11 @@ unsafe fn give<T>(list: &[T], out: *mut *const T, count: *mut usize) -> Status {
 }
 
 #[unsafe(no_mangle)]
-extern "C" fn volley_abi_version() -> u32 {
+extern "C" fn juke_abi_version() -> u32 {
     1
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_check(src: *const c_char, len: usize, why: *mut VDiagnostic) -> Status {
+unsafe extern "C" fn juke_check(src: *const c_char, len: usize, why: *mut VDiagnostic) -> Status {
     safe(|| unsafe {
         let Some(s) = text(src, len) else { return Status::BadArgument };
         match check::check(s) {
@@ -180,7 +178,7 @@ unsafe extern "C" fn volley_check(src: *const c_char, len: usize, why: *mut VDia
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_open(
+unsafe extern "C" fn juke_open(
     src: *const c_char,
     len: usize,
     how: *const VOptions,
@@ -210,7 +208,7 @@ unsafe extern "C" fn volley_open(
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_world_create(
+unsafe extern "C" fn juke_world_create(
     src: *const c_char,
     len: usize,
     hz: u32,
@@ -221,16 +219,16 @@ unsafe extern "C" fn volley_world_create(
     if hz == 0 || max_tasks == 0 {
         return Status::BadArgument;
     }
-    unsafe { volley_open(src, len, &VOptions { hz, max_tasks, ..Default::default() }, out, why) }
+    unsafe { juke_open(src, len, &VOptions { hz, max_tasks, ..Default::default() }, out, why) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_world_destroy(w: *mut VWorld) {
+unsafe extern "C" fn juke_world_destroy(w: *mut VWorld) {
     if !w.is_null() {
         let _ = catch_unwind(AssertUnwindSafe(|| drop(unsafe { Box::from_raw(w) })));
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_spawn(
+unsafe extern "C" fn juke_spawn(
     w: *mut VWorld,
     kind: *const c_char,
     kind_len: usize,
@@ -252,11 +250,11 @@ unsafe extern "C" fn volley_spawn(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_despawn(w: *mut VWorld, h: VHandle) -> Status {
+unsafe extern "C" fn juke_despawn(w: *mut VWorld, h: VHandle) -> Status {
     unsafe { with(w, |w| if w.world.despawn(h.into()) { Status::Ok } else { Status::StaleHandle }) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_tick(w: *mut VWorld, inputs: *const VInput, n: usize) -> Status {
+unsafe extern "C" fn juke_tick(w: *mut VWorld, inputs: *const VInput, n: usize) -> Status {
     unsafe {
         with(w, |w| {
             if inputs.is_null() && n > 0 {
@@ -282,11 +280,11 @@ unsafe extern "C" fn volley_tick(w: *mut VWorld, inputs: *const VInput, n: usize
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_moves(w: *mut VWorld, out: *mut *const VMove, count: *mut usize) -> Status {
+unsafe extern "C" fn juke_moves(w: *mut VWorld, out: *mut *const VMove, count: *mut usize) -> Status {
     unsafe { with(w, |w| give(&w.moves, out, count)) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_events(w: *mut VWorld, out: *mut *const VEvent, count: *mut usize) -> Status {
+unsafe extern "C" fn juke_events(w: *mut VWorld, out: *mut *const VEvent, count: *mut usize) -> Status {
     unsafe {
         with(w, |w| {
             w.events.clear();
@@ -306,11 +304,11 @@ unsafe extern "C" fn volley_events(w: *mut VWorld, out: *mut *const VEvent, coun
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_set_host_id(w: *mut VWorld, h: VHandle, id: u64) -> Status {
+unsafe extern "C" fn juke_set_host_id(w: *mut VWorld, h: VHandle, id: u64) -> Status {
     unsafe { with(w, |w| if w.world.set_host_id(h.into(), id) { Status::Ok } else { Status::StaleHandle }) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_objects(
+unsafe extern "C" fn juke_objects(
     w: *mut VWorld,
     kind: *const c_char,
     len: usize,
@@ -327,7 +325,7 @@ unsafe extern "C" fn volley_objects(
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_numbers(
+unsafe extern "C" fn juke_numbers(
     w: *const VWorld,
     kind: *const c_char,
     kind_len: usize,
@@ -345,7 +343,7 @@ unsafe extern "C" fn volley_numbers(
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_places(
+unsafe extern "C" fn juke_places(
     w: *const VWorld,
     kind: *const c_char,
     len: usize,
@@ -362,7 +360,7 @@ unsafe extern "C" fn volley_places(
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_radii(
+unsafe extern "C" fn juke_radii(
     w: *const VWorld,
     kind: *const c_char,
     len: usize,
@@ -376,13 +374,7 @@ unsafe extern "C" fn volley_radii(
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_get(
-    w: *const VWorld,
-    h: VHandle,
-    name: *const c_char,
-    len: usize,
-    out: *mut f32,
-) -> Status {
+unsafe extern "C" fn juke_get(w: *const VWorld, h: VHandle, name: *const c_char, len: usize, out: *mut f32) -> Status {
     let (Some(n), Some(out)) = (unsafe { (text(name, len), out.as_mut()) }) else { return Status::BadArgument };
     look(w, Status::BadArgument, |w| {
         *out = match w.get(h.into(), n) {
@@ -395,7 +387,7 @@ unsafe extern "C" fn volley_get(
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_set(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize, v: f32) -> Status {
+unsafe extern "C" fn juke_set(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize, v: f32) -> Status {
     unsafe {
         with(w, |w| {
             let Some(n) = text(name, len) else { return Status::BadArgument };
@@ -410,7 +402,7 @@ unsafe extern "C" fn volley_set(w: *mut VWorld, h: VHandle, name: *const c_char,
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_reload(w: *mut VWorld, src: *const c_char, len: usize, why: *mut VDiagnostic) -> Status {
+unsafe extern "C" fn juke_reload(w: *mut VWorld, src: *const c_char, len: usize, why: *mut VDiagnostic) -> Status {
     unsafe {
         with(w, |w| match text(src, len).map(|s| w.world.reload(s)) {
             None => Status::BadArgument,
@@ -432,11 +424,11 @@ fn own_name<'a>(w: &World, who: Link, name: &'a str) -> &'a str {
     }
 }
 #[unsafe(no_mangle)]
-extern "C" fn volley_tuning_count(w: *const VWorld) -> usize {
+extern "C" fn juke_tuning_count(w: *const VWorld) -> usize {
     look(w, 0, |w| w.tunings().len())
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_tuning_at(w: *const VWorld, i: usize, out: *mut VTuning) -> Status {
+unsafe extern "C" fn juke_tuning_at(w: *const VWorld, i: usize, out: *mut VTuning) -> Status {
     let Some(out) = (unsafe { out.as_mut() }) else { return Status::BadArgument };
     look(w, Status::BadArgument, |w| {
         let Some(t) = w.tunings().get(i) else { return Status::BadArgument };
@@ -447,7 +439,7 @@ unsafe extern "C" fn volley_tuning_at(w: *const VWorld, i: usize, out: *mut VTun
     })
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_get_tuning(
+unsafe extern "C" fn juke_get_tuning(
     w: *const VWorld,
     h: VHandle,
     name: *const c_char,
@@ -486,17 +478,11 @@ unsafe fn tune(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize, v: O
     }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_set_override(
-    w: *mut VWorld,
-    h: VHandle,
-    name: *const c_char,
-    len: usize,
-    v: f32,
-) -> Status {
+unsafe extern "C" fn juke_set_override(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize, v: f32) -> Status {
     unsafe { tune(w, h, name, len, Some(v)) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_clear_override(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize) -> Status {
+unsafe extern "C" fn juke_clear_override(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize) -> Status {
     unsafe { tune(w, h, name, len, None) }
 }
 unsafe fn next(w: *mut VWorld, out: *mut VMessage, from: fn(&mut World) -> Option<Message>) -> u32 {
@@ -510,18 +496,60 @@ unsafe fn next(w: *mut VWorld, out: *mut VMessage, from: fn(&mut World) -> Optio
     (unsafe { with(w, tell) } == Status::Ok) as u32
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_next_message(w: *mut VWorld, out: *mut VMessage) -> u32 {
+unsafe extern "C" fn juke_next_message(w: *mut VWorld, out: *mut VMessage) -> u32 {
     unsafe { next(w, out, World::next_message) }
 }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn volley_next_ending(w: *mut VWorld, out: *mut VMessage) -> u32 {
+unsafe extern "C" fn juke_next_ending(w: *mut VWorld, out: *mut VMessage) -> u32 {
     unsafe { next(w, out, World::next_ending) }
 }
 #[unsafe(no_mangle)]
-extern "C" fn volley_live_tasks(w: *const VWorld) -> u32 {
+extern "C" fn juke_live_tasks(w: *const VWorld) -> u32 {
     look(w, 0, |w| w.live_tasks() as u32)
 }
 #[unsafe(no_mangle)]
-extern "C" fn volley_state_hash(w: *const VWorld) -> u64 {
+extern "C" fn juke_state_hash(w: *const VWorld) -> u64 {
     look(w, 0, World::hash)
+}
+
+/// Juke was called Volley until December 2026. A host that was written for runtime/include/volley.h, or for
+/// native/include/volley_native.h, only has to be linked again. Because of these names, a program can be linked with the
+/// reference runtime or with this library, and not with both.
+macro_rules! old_names {
+    ($($old:ident = $new:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => {$(
+        #[unsafe(no_mangle)]
+        unsafe extern "C" fn $old($($a: $t),*) -> $r {
+            #[allow(unused_unsafe)] // some of them are safe
+            unsafe { $new($($a),*) }
+        }
+    )*};
+}
+old_names! {
+    volley_abi_version = juke_abi_version() -> u32;
+    volley_check = juke_check(src: *const c_char, len: usize, why: *mut VDiagnostic) -> Status;
+    volley_open = juke_open(src: *const c_char, len: usize, how: *const VOptions, out: *mut *mut VWorld, why: *mut VDiagnostic) -> Status;
+    volley_world_create = juke_world_create(src: *const c_char, len: usize, hz: u32, max_tasks: u32, out: *mut *mut VWorld, why: *mut VDiagnostic) -> Status;
+    volley_world_destroy = juke_world_destroy(w: *mut VWorld) -> ();
+    volley_spawn = juke_spawn(w: *mut VWorld, kind: *const c_char, kind_len: usize, name: *const c_char, name_len: usize, host_id: u64, out: *mut VHandle) -> Status;
+    volley_despawn = juke_despawn(w: *mut VWorld, h: VHandle) -> Status;
+    volley_tick = juke_tick(w: *mut VWorld, inputs: *const VInput, n: usize) -> Status;
+    volley_moves = juke_moves(w: *mut VWorld, out: *mut *const VMove, count: *mut usize) -> Status;
+    volley_events = juke_events(w: *mut VWorld, out: *mut *const VEvent, count: *mut usize) -> Status;
+    volley_set_host_id = juke_set_host_id(w: *mut VWorld, h: VHandle, id: u64) -> Status;
+    volley_objects = juke_objects(w: *mut VWorld, kind: *const c_char, len: usize, out: *mut *const VObject, count: *mut usize) -> Status;
+    volley_numbers = juke_numbers(w: *const VWorld, kind: *const c_char, kind_len: usize, field: *const c_char, field_len: usize, out: *mut *const f32, count: *mut usize) -> Status;
+    volley_places = juke_places(w: *const VWorld, kind: *const c_char, len: usize, out: *mut [*const f32; 3], count: *mut usize) -> Status;
+    volley_radii = juke_radii(w: *const VWorld, kind: *const c_char, len: usize, out: *mut *const f32, count: *mut usize) -> Status;
+    volley_get = juke_get(w: *const VWorld, h: VHandle, name: *const c_char, len: usize, out: *mut f32) -> Status;
+    volley_set = juke_set(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize, v: f32) -> Status;
+    volley_reload = juke_reload(w: *mut VWorld, src: *const c_char, len: usize, why: *mut VDiagnostic) -> Status;
+    volley_tuning_count = juke_tuning_count(w: *const VWorld) -> usize;
+    volley_tuning_at = juke_tuning_at(w: *const VWorld, i: usize, out: *mut VTuning) -> Status;
+    volley_get_tuning = juke_get_tuning(w: *const VWorld, h: VHandle, name: *const c_char, len: usize, value: *mut f32, is_own: *mut u32) -> Status;
+    volley_set_override = juke_set_override(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize, v: f32) -> Status;
+    volley_clear_override = juke_clear_override(w: *mut VWorld, h: VHandle, name: *const c_char, len: usize) -> Status;
+    volley_next_message = juke_next_message(w: *mut VWorld, out: *mut VMessage) -> u32;
+    volley_next_ending = juke_next_ending(w: *mut VWorld, out: *mut VMessage) -> u32;
+    volley_live_tasks = juke_live_tasks(w: *const VWorld) -> u32;
+    volley_state_hash = juke_state_hash(w: *const VWorld) -> u64;
 }

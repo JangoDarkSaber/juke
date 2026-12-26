@@ -1,5 +1,5 @@
 //! What the native compiler takes, what it refuses and what it says about that, and what happens when code goes wrong.
-use volley_native::{Input, Link, Options, Refusal, Value, World, check::check};
+use juke::{Input, Link, Options, Refusal, Value, World, check::check};
 
 fn world(src: &str) -> World {
     sized(src, 64)
@@ -489,7 +489,7 @@ fn broken_code_never_breaks_the_compiler() {
         seed ^= seed << 17;
         (seed >> 11) as usize % n
     };
-    let player = include_str!("../../game/player.volley");
+    let player = include_str!("../../game/player.jk");
     let words: Vec<&str> = GUARDS
         .split_inclusive([' ', '\n', '(', ')', '.'])
         .chain(player.split_inclusive([' ', '\n', '(', ')', '.']))
@@ -514,7 +514,7 @@ fn broken_code_never_breaks_the_compiler() {
         }
         match check(&parts.concat()) {
             Ok(p) => {
-                volley_native::c::write(&p, "x");
+                juke::c::write(&p, "x");
                 fine += 1
             }
             Err(e) => {
@@ -631,7 +631,7 @@ object Bomb {
 #[test]
 fn the_same_inputs_give_the_same_game() {
     let play = || {
-        let mut w = world(include_str!("../../game/player.volley"));
+        let mut w = world(include_str!("../../game/player.jk"));
         let p = w.spawn("Player", "Ada", 1).unwrap();
         (0..300)
             .map(|t| {

@@ -1,9 +1,9 @@
 //! A game that makes and destroys its own objects, inside Bevy and without a window.
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
+use juke_bevy::{Cue, First, GamePlugin, Juke, Object, Place};
 use lab::{Controls, LabPlugin, Note, Saved};
 use std::path::PathBuf;
-use volley_bevy_native::{Cue, First, GamePlugin, Object, Place, ffi::Volley};
 
 const SRC: &str = "
 object Nest {
@@ -40,7 +40,7 @@ struct Game {
 }
 impl Game {
     fn new(name: &str, src: &str) -> Game {
-        let path = std::env::temp_dir().join(format!("volley-game-{}-{name}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("juke-game-{}-{name}", std::process::id()));
         std::fs::write(&path, src).unwrap();
         let mut app = App::new();
         app.add_plugins((
@@ -65,7 +65,7 @@ impl Game {
     }
     fn left(&self) -> f32 {
         let w = self.app.world();
-        w.non_send::<Volley>().get(w.resource::<First>().0, "left").unwrap()
+        w.non_send::<Juke>().get(w.resource::<First>().0, "left").unwrap()
     }
     fn save(&mut self, text: &str) -> Vec<Saved> {
         std::thread::sleep(std::time::Duration::from_millis(15));

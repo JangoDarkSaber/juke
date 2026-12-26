@@ -1,6 +1,7 @@
 #!/bin/sh
 # Checks that three hosts agree: the browser version, and the Rust runtime driven from plain C.
-# Then the same for native code: a whole game played from plain C has to go as native/tests/gems.txt says.
+# Then the same for Juke, compiled to native code: a whole game played from plain C has to go as native/tests/gems.txt says,
+# and programs with the names from when it was called Volley have to work with it.
 set -e
 cd "$(dirname "$0")"
 work=$(mktemp -d); trap 'rm -rf "$work"' EXIT
@@ -15,11 +16,12 @@ node browser/record.js 12000 "$work"
 cmp "$work/expected.txt" "$work/got.txt"
 echo "The C host and the browser version agree on $(wc -l < "$work/got.txt") lines of output."
 
-cargo build -p volley_native_c --release
-for name in misuse gems; do
-    cc -std=c11 -Wall -Wextra -Wno-unused-result -O1 "c_host/$name.c" "${CARGO_TARGET_DIR:-target}/release/libvolley_native_c.a" -lm -lpthread -ldl -o "$work/$name-native"
+cargo build -p juke_c --release
+for name in misuse names gems; do
+    cc -std=c11 -Wall -Wextra -Wno-unused-result -O1 "c_host/$name.c" "${CARGO_TARGET_DIR:-target}/release/libjuke_c.a" -lm -lpthread -ldl -o "$work/$name-native"
 done
-"$work/misuse-native" game/player.volley 7
-"$work/gems-native" game/gems.volley > "$work/gems.txt"
+"$work/misuse-native" game/player.jk 7
+"$work/names-native" game/gems.jk
+"$work/gems-native" game/gems.jk > "$work/gems.txt"
 sed '1,/^lazy$/d' native/tests/gems.txt | cmp - "$work/gems.txt"
 echo "The C host plays the whole game as it was recorded."

@@ -1,8 +1,8 @@
-/* The world that compiled Volley code runs in: objects, tasks, effects, errors, tuning and live edits.
+/* The world that compiled Juke code runs in: objects, tasks, effects, errors, tuning and live edits.
  *
  * runtime/ is the reference for all of it. The one intended difference is what an error leaves behind: here a step
  * that fails has changed nothing. */
-#include "volley_rt.h"
+#include "juke_rt.h"
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -79,12 +79,12 @@ typedef struct World {
 
 static void *get(size_t n) {
     void *p = calloc(1, n ? n : 1);
-    if (!p) { fputs("Volley: out of memory\n", stderr); abort(); }
+    if (!p) { fputs("Juke: out of memory\n", stderr); abort(); }
     return p;
 }
 static void *more(void *old, size_t n) {
     void *p = realloc(old, n ? n : 1);
-    if (!p) { fputs("Volley: out of memory\n", stderr); abort(); }
+    if (!p) { fputs("Juke: out of memory\n", stderr); abort(); }
     return p;
 }
 static const size_t WIDTH[] = { sizeof(float), sizeof(_Bool), sizeof(VLink), sizeof(int64_t), sizeof(VList), sizeof(VItems), sizeof(VItems), sizeof(VItems) };
@@ -956,8 +956,8 @@ static const VColumnInfo *column_info(const VKindInfo *k, const char *name) {
 V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
     VWorld *v = &w->v;
     memset(why, 0, sizeof *why);
-    if (g->abi != VOLLEY_RT_ABI) {
-        COPY(why->message, "This was compiled for another version of Volley");
+    if (g->abi != JUKE_RT_ABI) {
+        COPY(why->message, "This was compiled for another version of Juke");
         return 0;
     }
     /* everything is checked before anything changes */

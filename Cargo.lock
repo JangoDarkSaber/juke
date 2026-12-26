@@ -2966,6 +2966,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "juke"
+version = "0.1.0"
+
+[[package]]
+name = "juke_bevy"
+version = "0.1.0"
+dependencies = [
+ "bevy",
+ "juke_c",
+ "lab",
+]
+
+[[package]]
+name = "juke_c"
+version = "0.1.0"
+dependencies = [
+ "juke",
+]
+
+[[package]]
 name = "konst"
 version = "0.2.20"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4929,15 +4949,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0b928f33d975fc6ad9f86c8f283853ad26bdd5b10b7f1542aa2fa15e2289105a"
 
 [[package]]
-name = "volley_bevy_native"
-version = "0.1.0"
-dependencies = [
- "bevy",
- "lab",
- "volley_native_c",
-]
-
-[[package]]
 name = "volley_jump_lab"
 version = "0.2.1"
 dependencies = [
@@ -4947,21 +4958,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "volley_native"
-version = "0.1.0"
-
-[[package]]
-name = "volley_native_c"
-version = "0.1.0"
-dependencies = [
- "volley_native",
-]
-
-[[package]]
 name = "volley_runtime"
 version = "0.2.1"
 dependencies = [
- "volley_native",
+ "juke",
 ]
 
 [[package]]

@@ -1,8 +1,8 @@
-//! The small complete game in game/gems.volley, played from beginning to end by simple players that only see what the
+//! The small complete game in game/gems.jk, played from beginning to end by simple players that only see what the
 //! world outside can see. Two whole evenings of it are recorded in gems.txt, and have to go the same way everywhere.
-use volley_native::{Event, Input, Link, Options, Speed, Value, World};
+use juke::{Event, Input, Link, Options, Speed, Value, World};
 
-const GAME: &str = include_str!("../../game/gems.volley");
+const GAME: &str = include_str!("../../game/gems.jk");
 const KINDS: [&str; 7] = ["Game", "Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"];
 
 struct Play {
@@ -212,7 +212,7 @@ fn the_game_can_be_changed_while_it_is_played() {
 }
 
 /// One game after the other, for 100 seconds with each player. c_host/gems.c plays the second evening through the C
-/// interface, and has to come to the same lines. `RECORD=1 cargo test -p volley_native --test gems` records them again.
+/// interface, and has to come to the same lines. `RECORD=1 cargo test -p juke --test gems` records them again.
 #[test]
 fn two_recorded_evenings_go_the_same_way_on_every_machine() {
     let evening = |how: Player, speed: Speed| {

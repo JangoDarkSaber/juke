@@ -1,6 +1,6 @@
 //! Loops, lists, making and destroying objects, and touching: that they do what they say, in a fixed order, and that
 //! nothing of them stays behind when a step fails.
-use volley_native::{Event, Link, Options, Value, World, check::check};
+use juke::{Event, Link, Options, Value, World, check::check};
 
 fn world(src: &str) -> World {
     World::new(src, Options::default()).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))

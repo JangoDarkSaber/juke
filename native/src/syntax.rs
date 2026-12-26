@@ -58,7 +58,7 @@ fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
                 if unit.is_none() && word(after) > 0 {
                     return fail(
                         format!(
-                            "there is no unit called {}. Volley knows m, s, ms, m/s and m/s^2",
+                            "there is no unit called {}. Juke knows m, s, ms, m/s and m/s^2",
                             &after[..word(after)]
                         ),
                         at,

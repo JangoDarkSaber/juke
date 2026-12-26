@@ -1,15 +1,15 @@
-/* What compiled Volley code and the world around it know about each other.
+/* What compiled Juke code and the world around it know about each other.
  *
- * The world (volley_rt.c) keeps every object, task and message. Compiled code only reads and writes through what is
+ * The world (juke_rt.c) keeps every object, task and message. Compiled code only reads and writes through what is
  * here, so new code can take over while the game runs, and tasks that began in old code can finish in it. */
-#ifndef VOLLEY_RT_H
-#define VOLLEY_RT_H
+#ifndef JUKE_RT_H
+#define JUKE_RT_H
 #include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
 
-#define VOLLEY_RT_ABI 1
+#define JUKE_RT_ABI 1
 #define V_NEVER_BACK __attribute__((noreturn))
 #ifdef _WIN32
 #define V_EXPORT __declspec(dllexport)
@@ -156,7 +156,7 @@ struct VWorld {
     VKind *kinds;
 };
 
-/* The compiler has made sure that this cannot happen. If it does, that is a mistake in Volley, and one step ends. */
+/* The compiler has made sure that this cannot happen. If it does, that is a mistake in Juke, and one step ends. */
 #define V_GONE "This leads to nobody"
 /* No two of these turns touch the same value. */
 #if defined(__clang__)

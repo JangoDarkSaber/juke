@@ -98,7 +98,7 @@ macro_rules! runtime {
         struct Runtime { _library: Library, _folder: Folder, $($name: unsafe extern "C" fn($($arg),*) $(-> $ret)?),* }
         impl Runtime {
             fn load(library: Library, folder: Folder) -> Runtime {
-                // SAFETY: these are the functions of volley_rt.c, with the types that they have there.
+                // SAFETY: these are the functions of juke_rt.c, with the types that they have there.
                 unsafe { Runtime { $($name: std::mem::transmute::<*mut c_void, unsafe extern "C" fn($($arg),*) $(-> $ret)?>(library.find(stringify!($name)))),*, _library: library, _folder: folder } }
             }
         }
@@ -143,7 +143,7 @@ fn runtime() -> Result<Arc<Runtime>, String> {
         return Ok(r);
     }
     let folder = Folder::new()?;
-    let library = Library::open(&compile(&folder.0, "volley_rt", c::RUNTIME, Speed::Play)?)?;
+    let library = Library::open(&compile(&folder.0, "juke_rt", c::RUNTIME, Speed::Play)?)?;
     let r = Arc::new(Runtime::load(library, folder));
     *now = Arc::downgrade(&r);
     Ok(r)
@@ -187,9 +187,9 @@ fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
         let folder = Folder::new()?;
         let library = Library::open(&compile(&folder.0, "game", &c::write(&p, file), speed)?)?;
         // SAFETY: every game has this function, and it hands over a table that lives as long as the library.
-        let game = unsafe {
-            std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("volley_game"))
-        }();
+        let game =
+            unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("juke_game")) }(
+            );
         let tuning = p.kinds.iter().flat_map(|k| {
             k.columns.iter().filter(|c| c.tuning).filter_map(|c| {
                 let ir::First::Num(first) = c.first else { return None };
@@ -221,14 +221,7 @@ pub struct Options {
 }
 impl Default for Options {
     fn default() -> Options {
-        Options {
-            hz: 60,
-            max_tasks: 1024,
-            max_objects: 65536,
-            speed: Speed::Edit,
-            file: "game.volley".into(),
-            undo: true,
-        }
+        Options { hz: 60, max_tasks: 1024, max_objects: 65536, speed: Speed::Edit, file: "game.jk".into(), undo: true }
     }
 }
 pub struct World {

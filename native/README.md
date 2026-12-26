@@ -1,15 +1,20 @@
-# Volley, compiled to native code
+# Juke
 
 One language for gameplay and engine code, translated to C and compiled by an ordinary C compiler. This is an experiment. The runtime in `runtime/` stays the reference: wherever the two disagree, this one is wrong, unless the difference is in the list below.
 
-[docs/rules.md](../docs/rules.md) has the seven rules that it follows. `game/gems.volley` is a small complete game, and `cargo run -p volley_bevy_native` plays it. `game/player.volley` is the jump lab's player in the new form, next to `game/player.vol` in the old one.
+[docs/rules.md](../docs/rules.md) has the seven rules that it follows. `game/gems.jk` is a small complete game, and `cargo run -p juke_bevy` plays it. `game/player.jk` is the jump lab's player in the new form, next to `game/player.vol` in the old one.
 
 ```
-cargo run -p volley_native -- check game/player.volley    # what is wrong with a file
-cargo run -p volley_native -- steps game/player.volley    # the form between the language and C
-cargo run -p volley_native -- c game/player.volley        # the C that it becomes
-cargo test -p volley_native                               # needs clang or gcc
+cargo install --path native    # the command juke
+juke check game/gems.jk        # says whether a file is fine, or what is wrong and where
+juke c game/gems.jk            # prints the C that it becomes
+juke steps game/gems.jk        # prints the form between the language and C
+cargo test -p juke             # needs clang or gcc
 ```
+
+Without installing it, `cargo run -p juke -- check game/gems.jk` does the same.
+
+Juke was called Volley until December 2026. `runtime/` keeps that name. Inside of the C that is generated, and in the runtime that goes with it, names still begin with `v` or `V`, as in `v_keep`. Nobody who writes a game or a host sees them.
 
 ## How it is built
 
@@ -20,9 +25,9 @@ cargo test -p volley_native                               # needs clang or gcc
 | The form in between: every name found, every step in order | `src/ir.rs` | No |
 | That form to C | `src/c.rs` | Yes |
 | Finding and running the C compiler | `src/toolchain.rs` | Yes |
-| Objects, tasks, effects, errors, tuning, live edits | `rt/volley_rt.c`, `rt/volley_rt.h` | Written in it |
+| Objects, tasks, effects, errors, tuning, live edits | `rt/juke_rt.c`, `rt/juke_rt.h` | Written in it |
 | Using it from Rust | `src/world.rs` | No |
-| Using it from anything else, through C | `c/`, `include/volley_native.h` | Only the interface |
+| Using it from anything else, through C | `c/`, `include/juke.h` | Only the interface |
 
 Another backend would replace `c.rs` and `toolchain.rs`, and leave the first three alone.
 
@@ -62,12 +67,14 @@ Beyond that:
 
 - **Errors.** An error ends one step, and that step has changed nothing. The message names the line.
 - **Live edits and tuning.** They work as in the reference, with the same refusals. Tasks that are running finish in the code they started with.
-- **Debugging.** A debugger such as `gdb` stops at lines of the `.volley` file and shows Volley's own names.
+- **Debugging.** A debugger such as `gdb` stops at lines of the `.jk` file and shows Juke's own names.
 - **Many at once.** If an update only calculates with its own object, the compiler does several objects at a time. Nobody has to ask for it, and it changes no result.
 
 ## Using it from an engine
 
-`c/` is a library with the interface of the reference, `runtime/include/volley.h`. A host that was written for that one only has to be linked with this one instead. `include/volley_native.h` adds what a game needs that makes its own objects: what was made and destroyed, cues, where everyone is, and reading fields. Volley still never calls the host.
+`c/` is the library, and `include/juke.h` is all of its interface: opening a world, one step at a time, what was made and destroyed, cues, where everyone is, reading fields, tuning and live edits. Juke never calls the host.
+
+A host that was written for `runtime/include/volley.h`, or for `include/volley_native.h`, only has to be linked with this library. Every function is there under its old name too, and `c_host/names.c` mixes both in one world.
 
 `bevy_native/` uses only that. `GamePlugin` runs a whole game: it spawns one object, and from then on every object that gameplay code makes gets an entity, which follows it and goes when it goes. The game file can be changed while it runs.
 
@@ -88,7 +95,7 @@ Beyond that:
 | --- | --- |
 | Its tests pass | 21 of its 22 tests of tasks and the library are in `tests/reference.rs`. The other one plays random games, and the next row does that with both at once. The Bevy plugin of `bevy_host/` runs on native code without a change, and `bevy_native/tests/jump_lab.rs` has its tests. `c_host/misuse.c` makes the same wrong calls to both |
 | It behaves the same when things go wrong | `runtime/src/vm/native.rs` writes random games in both forms, plays them with random inputs, edits, overrides and departures, and compares every value after every tick, bit for bit. `GAMES=1000` plays more. What the reference does not have, such as loops, lists and making objects, is compared in the same way with a second, much simpler implementation in `tests/model`, which copies the whole world before every step |
-| A small complete game runs on it | `game/gems.volley`, 322 lines without comments and empty ones: waves of two kinds of enemies, health, gems, a dash, a blast, winning, losing and starting over. Simple players win and lose it in `tests/gems.rs`, also while it is being changed, and nothing goes on after the end. A host in Rust, one in plain C and one in Bevy come to the same recorded hashes |
+| A small complete game runs on it | `game/gems.jk`, 322 lines without comments and empty ones: waves of two kinds of enemies, health, gems, a dash, a blast, winning, losing and starting over. Simple players win and lose it in `tests/gems.rs`, also while it is being changed, and nothing goes on after the end. A host in Rust, one in plain C and one in Bevy come to the same recorded hashes |
 
 Whether it goes, and when, is not decided here.
 

@@ -1,6 +1,6 @@
 --!native
 --!strict
--- guards.volley in Luau, with a coroutine for each attack, as the Lua version's library does it.
+-- guards.jk in Luau, with a coroutine for each attack, as the Lua version's library does it.
 local values = require("./values")
 local DT = 1 / 60
 type Mage = { amount: number, walked: number, stunned: number, gone: boolean }

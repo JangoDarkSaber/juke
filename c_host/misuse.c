@@ -1,5 +1,5 @@
 /* Every wrong call must return an error, never crash.
- * Both libraries are tried: the reference with browser/player.vol, and the native one with game/player.volley and the
+ * Both libraries are tried: the reference with browser/player.vol, and the native one with game/player.jk and the
  * number of tuning values in it. */
 #include "../runtime/include/volley.h"
 #include <math.h>

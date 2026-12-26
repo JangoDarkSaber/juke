@@ -1,6 +1,6 @@
-# The seven rules of Volley as one language
+# The seven rules of Juke
 
-Volley is one language for gameplay and engine code. The plan with two tiers is dropped. The direction of these rules was approved on 25 December 2026, and the refinements asked for then are worked in. Changing one later would break programs. `native/` follows them, and "Not yet" says where it does not reach that far.
+Juke is one language for gameplay and engine code. The plan with two tiers is dropped. The direction of these rules was approved on 25 December 2026, and the refinements asked for then are worked in. Changing one later would break programs. `native/` follows them, and "Not yet" says where it does not reach that far.
 
 ## 1. There is one language
 
@@ -64,7 +64,7 @@ Volley is one language for gameplay and engine code. The plan with two tiers is 
 
 **Destroying:** as soon as the step that destroys someone is over, that one is gone. Links are empty, turns that were still to come are left out, and tasks that belong to it or need it end. Its memory is cleared up at the end of the tick, and nobody can notice when.
 
-**Touching:** a body is a ball, and its `radius` goes from the middle to the edge. Two bodies touch when their middles are not further apart than both radii together. The same radius is what a host draws, what keeps a body inside the level, and what `volley_radii` hands over in C. After everyone has moved, all who have begun to touch are found first. Then they have their turns, in the same order as everyone else. If two destroy each other, the first one does it, and the other has no turn anymore.
+**Touching:** a body is a ball, and its `radius` goes from the middle to the edge. Two bodies touch when their middles are not further apart than both radii together. The same radius is what a host draws, what keeps a body inside the level, and what `juke_radii` hands over in C. After everyone has moved, all who have begun to touch are found first. Then they have their turns, in the same order as everyone else. If two destroy each other, the first one does it, and the other has no turn anymore.
 
 **Loops over objects:** they go through those who were there when the loop began, in this order, and leave out whoever has left since.
 

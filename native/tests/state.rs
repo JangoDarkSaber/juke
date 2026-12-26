@@ -1,5 +1,5 @@
 //! What the hash of a world sees, and that a recorded game goes the same way on every machine.
-use volley_native::{Link, Options, Value, World};
+use juke::{Link, Options, Value, World};
 
 fn world(src: &str) -> World {
     World::new(src, Options::default()).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))

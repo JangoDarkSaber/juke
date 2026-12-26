@@ -1,17 +1,17 @@
-//! Gems and wolves, the small complete game in game/gems.volley. Everything that happens is decided there. This file
+//! Gems and wolves, the small complete game in game/gems.jk. Everything that happens is decided there. This file
 //! only draws it, passes on the keys, and shows a cue as a flash, a ring or a word.
 //!
 //! No rule of the game is repeated here. What a blast costs, how many lives there are, how big the level and everyone
 //! in it is: all of it is read from the game, so it can be changed there while the game runs. The numbers below are
 //! only about looks.
 //!
-//! Open game/gems.volley in any editor, change it and save: the game goes on with the new version.
-use crate::{Cue, First, GamePlugin, Object, Place, ffi::Volley};
+//! Open game/gems.jk in any editor, change it and save: the game goes on with the new version.
+use crate::{Cue, First, GamePlugin, Juke, Object, Place};
 use bevy::{camera::ScalingMode, prelude::*, window::WindowResolution};
 use lab::{Controls, LabPlugin, Note, Saved};
 use std::path::{Path, PathBuf};
 
-pub const BUILT_IN: &str = include_str!("../../game/gems.volley");
+pub const BUILT_IN: &str = include_str!("../../game/gems.jk");
 const NIGHT: Color = Color::srgb_u8(13, 21, 51);
 const FIELD: Color = Color::srgb_u8(23, 38, 96);
 const LINE: Color = Color::srgb_u8(44, 66, 148);
@@ -22,8 +22,8 @@ const WHITE: Color = Color::WHITE;
 
 pub fn run() -> AppExit {
     let path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
-        let here = PathBuf::from("game/gems.volley");
-        if here.exists() { here } else { Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/gems.volley") }
+        let here = PathBuf::from("game/gems.jk");
+        if here.exists() { here } else { Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/gems.jk") }
     });
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {
@@ -107,15 +107,15 @@ struct Say {
 }
 
 /// The hero, if there is one, and what the game knows about it.
-fn hero(volley: &Volley, objects: &Query<&Object>, field: &str) -> Option<f32> {
-    volley.get(objects.iter().find(|o| o.kind == "Hero")?.handle, field)
+fn hero(juke: &Juke, objects: &Query<&Object>, field: &str) -> Option<f32> {
+    juke.get(objects.iter().find(|o| o.kind == "Hero")?.handle, field)
 }
 fn camera(mut commands: Commands) {
     commands.spawn(Camera2d);
 }
 /// Draws the ground as big as the game says, and moves the camera so that all of it can be seen.
 fn level(
-    volley: NonSend<Volley>,
+    juke: NonSend<Juke>,
     first: Res<First>,
     mut now: Local<Vec2>,
     old: Query<Entity, With<Ground>>,
@@ -124,7 +124,7 @@ fn level(
     mut meshes: ResMut<Assets<Mesh>>,
     mut paints: ResMut<Assets<ColorMaterial>>,
 ) {
-    let side = |name| volley.get(first.0, name).unwrap_or(1.0).max(1.0);
+    let side = |name| juke.get(first.0, name).unwrap_or(1.0).max(1.0);
     let size = Vec2::new(side("width"), side("height"));
     if *now == size {
         return;
@@ -315,7 +315,7 @@ fn turn(
 
 fn show_cues(
     mut cues: MessageReader<Cue>,
-    volley: NonSend<Volley>,
+    juke: NonSend<Juke>,
     objects: Query<&Object>,
     mut looks: Query<(&Object, &mut Look)>,
     mut commands: Commands,
@@ -335,7 +335,7 @@ fn show_cues(
             "gem" => ring(MINT, 0.6, 0.25),
             "fell" => ring(CORAL, 0.9, 0.35),
             "dash" => ring(YELLOW, 0.7, 0.3),
-            "blast" => ring(MINT, hero(&volley, &objects, "blasted").unwrap_or(0.0), 0.5),
+            "blast" => ring(MINT, hero(&juke, &objects, "blasted").unwrap_or(0.0), 0.5),
             _ => {}
         }
         if let Some((o, mut look)) = c.from.and_then(|e| looks.get_mut(e).ok()) {
@@ -343,7 +343,7 @@ fn show_cues(
                 "hurt" => look.flash = 1.0,
                 "growl" | "aim" => {
                     look.swell = 1.0;
-                    look.swells_for = volley.tuned(o.handle, "wind_up").map_or(0.0, |t| t.0)
+                    look.swells_for = juke.tuned(o.handle, "wind_up").map_or(0.0, |t| t.0)
                 }
                 _ => {}
             }
@@ -371,14 +371,14 @@ fn fade(
 
 /// One for every life that the hero can have.
 fn hearts(
-    volley: NonSend<Volley>,
+    juke: NonSend<Juke>,
     objects: Query<&Object>,
     row: Query<Entity, With<Hearts>>,
     mut hearts: Query<(Entity, &Heart, &mut BackgroundColor)>,
     mut commands: Commands,
 ) {
-    let most = tuned(&volley, &objects, "health.most").clamp(0.0, 50.0) as usize;
-    let left = hero(&volley, &objects, "health.left").unwrap_or(0.0);
+    let most = tuned(&juke, &objects, "health.most").clamp(0.0, 50.0) as usize;
+    let left = hero(&juke, &objects, "health.left").unwrap_or(0.0);
     let there = hearts.iter().count();
     for (e, h, mut c) in &mut hearts {
         c.set_if_neq(BackgroundColor(if (h.0 as f32) < left { YELLOW } else { LINE }));
@@ -395,25 +395,25 @@ fn hearts(
     }
 }
 /// What the hero uses, or what the next one will start with while there is none.
-fn tuned(volley: &Volley, objects: &Query<&Object>, name: &str) -> f32 {
-    let own = objects.iter().find(|o| o.kind == "Hero").and_then(|o| volley.tuned(o.handle, name));
-    let first = || volley.tuning().into_iter().find(|t| t.name == name || t.name == format!("Hero.{name}"));
+fn tuned(juke: &Juke, objects: &Query<&Object>, name: &str) -> f32 {
+    let own = objects.iter().find(|o| o.kind == "Hero").and_then(|o| juke.tuned(o.handle, name));
+    let first = || juke.tuning().into_iter().find(|t| t.name == name || t.name == format!("Hero.{name}"));
     own.map(|t| t.0).or_else(|| first().map(|t| t.value)).unwrap_or(0.0)
 }
 
 /// The words. All numbers in them are read from the game.
 fn count(
-    volley: NonSend<Volley>,
+    juke: NonSend<Juke>,
     first: Res<First>,
     say: Res<Say>,
     objects: Query<&Object>,
     mut words: Query<(&Word, &mut Text)>,
     mut shade: Query<&mut Visibility, With<Shade>>,
 ) {
-    let game = |field: &str| volley.get(first.0, field).unwrap_or(0.0);
+    let game = |field: &str| juke.get(first.0, field).unwrap_or(0.0);
     let (playing, won, wave) = (game("playing") > 0.0, game("won") > 0.0, game("wave"));
-    let (waves, price) = (game("waves"), tuned(&volley, &objects, "blast_price"));
-    let gems = hero(&volley, &objects, "gems").unwrap_or(0.0);
+    let (waves, price) = (game("waves"), tuned(&juke, &objects, "blast_price"));
+    let gems = hero(&juke, &objects, "gems").unwrap_or(0.0);
     let all = |n: f32| format!("{n} gem{}", if n == 1.0 { "" } else { "s" });
     for (w, mut t) in &mut words {
         let new = match w {

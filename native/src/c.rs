@@ -4,8 +4,8 @@ use crate::ir::*;
 use std::collections::BTreeMap;
 use std::fmt::Write;
 
-pub const HEADER: &str = include_str!("../rt/volley_rt.h");
-pub const RUNTIME: &str = include_str!("../rt/volley_rt.c");
+pub const HEADER: &str = include_str!("../rt/juke_rt.h");
+pub const RUNTIME: &str = include_str!("../rt/juke_rt.c");
 
 struct C<'a> {
     p: &'a Program,
@@ -25,7 +25,7 @@ struct C<'a> {
     many: bool,
 }
 
-/// Writes the whole game as one C file. `file` is what a debugger should call the Volley source.
+/// Writes the whole game as one C file. `file` is what a debugger should call the Juke source.
 pub fn write(p: &Program, file: &str) -> String {
     let mut tasks = vec![];
     let mut n = 0;
@@ -59,7 +59,7 @@ pub fn write(p: &Program, file: &str) -> String {
         }
     }
     c.table();
-    let mut top = String::from("#include \"volley_rt.h\"\n\n");
+    let mut top = String::from("#include \"juke_rt.h\"\n\n");
     for (i, f) in p.funs.iter().enumerate() {
         if f.is_task {
             let _ = writeln!(top, "typedef struct L{i} {{");
@@ -791,7 +791,7 @@ impl C<'_> {
     /// What the world wants to know about this version of the game.
     fn table(&mut self) {
         let p = self.p;
-        let mut o = String::from("\n#line 1 \"volley\"\n");
+        let mut o = String::from("\n#line 1 \"juke\"\n");
         for (k, kind) in p.kinds.iter().enumerate() {
             let _ = writeln!(o, "static const VColumnInfo columns{k}[] = {{");
             for c in &kind.columns {
@@ -865,8 +865,8 @@ impl C<'_> {
         let count: usize = p.kinds.iter().map(|k| k.tasks.len()).sum();
         let _ = writeln!(
             o,
-            "0 }};\nstatic const VGame game = {{ VOLLEY_RT_ABI, {}, {count}, {}, {:#x}u, kinds, tasks, texts }};\n\
-             V_EXPORT const VGame *volley_game(void) {{ return &game; }}",
+            "0 }};\nstatic const VGame game = {{ JUKE_RT_ABI, {}, {count}, {}, {:#x}u, kinds, tasks, texts }};\n\
+             V_EXPORT const VGame *juke_game(void) {{ return &game; }}",
             p.kinds.len(),
             p.texts.len(),
             p.id()

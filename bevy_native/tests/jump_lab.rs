@@ -1,7 +1,7 @@
-//! The jump lab in Bevy with native Volley. The plugin is the one that the reference runtime has, file for file, and
+//! The jump lab in Bevy with native Juke. The plugin is the one that the reference runtime has, file for file, and
 //! these are its tests, with the code in the new form.
+use juke_bevy::{BUILT_IN, Juke, JumpLabPlugin};
 use lab::{Saved, testing::Game};
-use volley_bevy_native::{BUILT_IN, JumpLabPlugin, ffi::Volley};
 
 fn game(source: &str) -> Game {
     Game::new(60, source, |path| JumpLabPlugin { path })
@@ -79,7 +79,7 @@ fn the_same_inputs_give_the_same_state() {
             .map(|_| {
                 r = r * 48271 % 2147483647;
                 g.press((r % 3) as f32 - 1.0, r % 41 == 0, r % 67 == 0);
-                (g.app.world().non_send::<Volley>().hash(), g.at(g.ada).to_array().map(f32::to_bits))
+                (g.app.world().non_send::<Juke>().hash(), g.at(g.ada).to_array().map(f32::to_bits))
             })
             .collect::<Vec<_>>()
     };
@@ -90,10 +90,10 @@ fn the_same_inputs_give_the_same_state() {
 fn a_player_who_leaves_takes_their_dash_along() {
     let mut g = game(BUILT_IN);
     g.press(1.0, false, true);
-    assert_eq!(g.app.world().non_send::<Volley>().live_tasks(), 2);
+    assert_eq!(g.app.world().non_send::<Juke>().live_tasks(), 2);
     let ada = g.ada;
     g.app.world_mut().despawn(ada);
-    assert_eq!(g.app.world().non_send::<Volley>().live_tasks(), 1);
+    assert_eq!(g.app.world().non_send::<Juke>().live_tasks(), 1);
 }
 
 #[test]

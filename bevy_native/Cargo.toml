@@ -1,11 +1,11 @@
 [package]
-name = "volley_bevy_native"
+name = "juke_bevy"
 version = "0.1.0"
 edition = "2024"
-description = "Volley games in Bevy, compiled to native code, and reached only through the C interface."
+description = "Juke games in Bevy, compiled to native code, and reached only through the C interface."
 default-run = "gems"
 
 [dependencies]
-volley_native_c = { path = "../native/c" }
+juke_c = { path = "../native/c" }
 lab = { path = "../lab" }
 bevy.workspace = true

@@ -2,16 +2,16 @@
 //! Space comes to the same lines as in native/tests/gems.txt, which a host in Rust and one in C have to reach as well.
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
+use juke_bevy::{Cue, First, GamePlugin, Juke, Object, Place};
 use lab::{Controls, LabPlugin, Note};
 use std::collections::BTreeMap;
-use volley_bevy_native::{Cue, First, GamePlugin, Object, Place, ffi::Volley};
 
-const GAME: &str = include_str!("../../game/gems.volley");
+const GAME: &str = include_str!("../../game/gems.jk");
 const RECORDED: &str = include_str!("../../native/tests/gems.txt");
 
 #[test]
 fn a_whole_game_goes_as_it_was_recorded() {
-    let path = std::env::temp_dir().join(format!("volley-gems-{}", std::process::id()));
+    let path = std::env::temp_dir().join(format!("juke-gems-{}", std::process::id()));
     std::fs::write(&path, GAME).unwrap();
     let mut app = App::new();
     app.add_plugins((
@@ -26,7 +26,7 @@ fn a_whole_game_goes_as_it_was_recorded() {
     for t in 1..=3000 {
         let get = |app: &App, field: &str| {
             let w = app.world();
-            w.non_send::<Volley>().get(w.resource::<First>().0, field).unwrap()
+            w.non_send::<Juke>().get(w.resource::<First>().0, field).unwrap()
         };
         let jump = get(&app, "playing") == 0.0;
         app.world_mut().resource_mut::<Controls>().jump = jump;
@@ -35,7 +35,7 @@ fn a_whole_game_goes_as_it_was_recorded() {
         cues += w.resource_mut::<Messages<Cue>>().drain().count();
         let notes: Vec<_> = w.resource_mut::<Messages<Note>>().drain().map(|n| n.text).collect();
         assert!(notes.is_empty(), "{notes:?}");
-        // everyone in the Volley world has exactly one entity, in the right place
+        // everyone in the Juke world has exactly one entity, in the right place
         let mut entities: BTreeMap<String, Vec<[f32; 3]>> = BTreeMap::new();
         for (o, p) in w.query::<(&Object, &Place)>().iter(w) {
             entities.entry(o.kind.clone()).or_default().push(p.now.to_array())
@@ -47,12 +47,12 @@ fn a_whole_game_goes_as_it_was_recorded() {
             };
             let drawn = sorted(entities.remove(kind).unwrap_or_default());
             *seen.entry(kind.into()).or_default() += drawn.len();
-            assert_eq!(drawn, sorted(w.non_send::<Volley>().places(kind).unwrap()), "{kind} in tick {t}");
+            assert_eq!(drawn, sorted(w.non_send::<Juke>().places(kind).unwrap()), "{kind} in tick {t}");
         }
         assert!(entities.is_empty());
         if t % 200 == 0 {
             let [wave, score, best] = ["wave", "score", "best"].map(|f| get(&app, f));
-            let hash = app.world().non_send::<Volley>().hash();
+            let hash = app.world().non_send::<Juke>().hash();
             lines += &format!("{t} {hash:016x} wave {wave} score {score} best {best} cues {cues}\n")
         }
     }
@@ -65,8 +65,8 @@ fn a_whole_game_goes_as_it_was_recorded() {
 /// The screen repeats no rule of the game: whoever changes one in the game file sees the new one everywhere.
 #[test]
 fn the_screen_reads_every_rule_from_the_game() {
-    use volley_bevy_native::gems::{Heart, Word, Words};
-    let path = std::env::temp_dir().join(format!("volley-words-{}", std::process::id()));
+    use juke_bevy::gems::{Heart, Word, Words};
+    let path = std::env::temp_dir().join(format!("juke-words-{}", std::process::id()));
     std::fs::write(&path, GAME).unwrap();
     let mut app = App::new();
     app.add_plugins((
@@ -110,7 +110,7 @@ fn the_screen_reads_every_rule_from_the_game() {
         let w = app.world_mut();
         w.query::<&Object>().iter(w).find(|o| o.kind == "Hero").unwrap().handle
     };
-    assert!(app.world_mut().non_send_mut::<Volley>().set(hero, "gems", 1.0));
+    assert!(app.world_mut().non_send_mut::<Juke>().set(hero, "gems", 1.0));
     assert_eq!(look(&mut app, false).0[2], "1 gem   Space: blast");
     let _ = std::fs::remove_file(path);
 }
@@ -129,8 +129,8 @@ fn drawn(app: &mut App, e: Entity) -> (f32, f32) {
 /// The circle that is drawn is the circle that touches, and the hero stops where its edge meets the edge of the level.
 #[test]
 fn everyone_is_drawn_exactly_as_big_as_it_touches() {
-    use volley_bevy_native::gems::{Figures, Ground, Look};
-    let path = std::env::temp_dir().join(format!("volley-figures-{}", std::process::id()));
+    use juke_bevy::gems::{Figures, Ground, Look};
+    let path = std::env::temp_dir().join(format!("juke-figures-{}", std::process::id()));
     std::fs::write(&path, GAME).unwrap();
     let mut app = App::new();
     app.add_plugins((
@@ -161,7 +161,7 @@ fn everyone_is_drawn_exactly_as_big_as_it_touches() {
         let ground: Vec<Entity> = w.query_filtered::<Entity, With<Ground>>().iter(w).collect();
         let width = {
             let w = app.world();
-            w.non_send::<Volley>().get(w.resource::<First>().0, "width").unwrap()
+            w.non_send::<Juke>().get(w.resource::<First>().0, "width").unwrap()
         };
         for (e, kind, p) in all {
             let radius = match &kind[..] {

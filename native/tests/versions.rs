@@ -1,6 +1,6 @@
 //! Many live edits, one after the other. An older version of the code stays for as long as a task runs in it, and
 //! nothing else may stay behind, however often somebody saves.
-use volley_native::{Event, Kept, Link, Options, Value, World};
+use juke::{Event, Kept, Link, Options, Value, World};
 
 fn world(src: &str) -> World {
     World::new(src, Options::default()).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))

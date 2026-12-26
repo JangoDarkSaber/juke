@@ -1,11 +1,11 @@
 //! Random games with everything in them: loops in loops, lists, objects that make and destroy each other, touching,
 //! tasks, effects and errors. Compiled code and the simple model in model/mod.rs play them side by side, and after
-//! every tick everything has to be the same, bit for bit. `GAMES=1000 cargo test -p volley_native --test busy` plays
+//! every tick everything has to be the same, bit for bit. `GAMES=1000 cargo test -p juke --test busy` plays
 //! more of them, and `FROM=500` begins at another one.
 #[path = "model/mod.rs"]
 mod model;
+use juke::{Link, Options, Speed, Value, World, check::check};
 use model::{Cell, Event, Id, Model};
-use volley_native::{Link, Options, Speed, Value, World, check::check};
 
 struct Rng(u64);
 impl Rng {
@@ -548,7 +548,7 @@ impl Pair {
             }
         }
         let moves = self.world.moves();
-        let same_move = |a: &(Id, [f32; 3]), b: &volley_native::Move| {
+        let same_move = |a: &(Id, [f32; 3]), b: &juke::Move| {
             // whoever has left after moving is known by nobody any more
             (known(a.0) == b.object || !self.model.exists(a.0)) && (0..3).all(|i| same(a.1[i], b.d[i]))
         };
@@ -560,10 +560,10 @@ impl Pair {
             Event::Gone(_) => "-".into(),
             Event::Cue(_, name) => name.clone(),
         };
-        let short2 = |e: volley_native::Event| match e {
-            volley_native::Event::Made { .. } => "+".to_string(),
-            volley_native::Event::Gone { .. } => "-".into(),
-            volley_native::Event::Cue { name, .. } => name,
+        let short2 = |e: juke::Event| match e {
+            juke::Event::Made { .. } => "+".to_string(),
+            juke::Event::Gone { .. } => "-".into(),
+            juke::Event::Cue { name, .. } => name,
         };
         let (a, b): (Vec<_>, Vec<_>) =
             (self.model.events().iter().map(short).collect(), self.world.events().into_iter().map(short2).collect());
@@ -677,7 +677,7 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
             made += g.model.events().iter().filter(|e| matches!(e, Event::Made(_))).count();
             gone += g.model.events().iter().filter(|e| matches!(e, Event::Gone(_))).count();
             g.compare().unwrap_or_else(|e| {
-                let file = std::env::temp_dir().join("volley-busy.volley");
+                let file = std::env::temp_dir().join("juke-busy.jk");
                 let _ = std::fs::write(&file, &src);
                 panic!("game {seed}, tick {t}, written to {}: {e}", file.display())
             })
