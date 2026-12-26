@@ -241,18 +241,22 @@ static inline void v_spend(VWorld *w, int line) {
     if (--w->budget < 0) w->rt->fault(w, line, w->given < V_BUDGET ? V_ALL_TOO_LONG : V_TOO_LONG);
 }
 /* The place of an item that has been found before. The list can have become shorter since. */
-static inline int64_t v_at(VWorld *w, const VItems *l, int64_t i, int line) {
-    if ((uint64_t)i >= (uint64_t)l->count) w->rt->no_item(w, line, i, l->count);
+static inline int64_t v_at(VWorld *w, int count, int64_t i, int line) {
+    if ((uint64_t)i >= (uint64_t)count) w->rt->no_item(w, line, i, count);
     return i;
 }
 #define V_MOST_ITEMS 16777216.0f /* up to here, every whole number has a float of its own */
-static inline int64_t v_find(VWorld *w, const VItems *l, float at, int line) {
+static inline int64_t v_find(VWorld *w, int count, float at, int line) {
     if (!(at >= 0 && at < V_MOST_ITEMS) || (float)(int32_t)at != at) w->rt->fault(w, line, "An item is found by a whole number from 0 on");
-    return v_at(w, l, (int32_t)at, line);
+    return v_at(w, count, (int32_t)at, line);
 }
 /* Whether a change to an item has to be written down first. */
 static inline int v_keeps(const VWorld *w, const VItems *l) { return w->careful && V_BLOCK(l)->new_in != w->step; }
-#define V_PUT(w, l, to, v) do { if (v_keeps(w, l)) v_keep(w, &(to), sizeof(to)); (to) = (v); } while (0)
+#define V_PUT(w, keeps, to, v) do { if (keeps) v_keep(w, &(to), sizeof(to)); (to) = (v); } while (0)
+/* A list for as long as nobody makes it longer or shorter. The compiler has made sure of that, so where it is and how
+ * long it is does not have to be asked for in every turn of a loop. */
+typedef struct VHeld { void *at; int32_t count, room, keeps; } VHeld;
+static inline VHeld v_hold(const VWorld *w, const VItems *l) { return (VHeld){ l->at, l->count, l->room, l->at && v_keeps(w, l) }; }
 static const VFieldInfo v_a_number = { "", "", V_NUM, 0, 0 }, v_a_vector = { "", "", V_VECS, 0, 0 }, v_a_link = { "", "", V_LINKS, 0, 0 };
 static const VRows V_ROWS_OF_NUMBERS = { 1, sizeof(float), &v_a_number }, V_ROWS_OF_VECTORS = { 1, sizeof(VVec), &v_a_vector },
                    V_ROWS_OF_LINKS = { 1, sizeof(VLink), &v_a_link };

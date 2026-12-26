@@ -1,7 +1,7 @@
 //! The intermediate form to C. Everything that knows about C is in here, in rt/ and in toolchain.rs, so another
 //! backend can stand next to it without touching the language.
 use crate::ir::*;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
 pub const HEADER: &str = include_str!("../rt/juke_rt.h");
@@ -23,7 +23,13 @@ struct C<'a> {
     out_of: Vec<Option<u32>>,
     /// Inside of a loop that does many objects at once, where the start of every column is already at hand.
     many: bool,
+    /// For each function, the lists that can become longer or shorter in it, or in whatever it calls.
+    shapes: Vec<Lists>,
+    /// Lists of the object whose turn it is that stay as long as they are around here, and what they are called in C.
+    held: Vec<((usize, usize), String)>,
 }
+/// By kind and column.
+type Lists = BTreeSet<(usize, usize)>;
 
 /// Writes the whole game as one C file. `file` is what a debugger should call the Juke source.
 pub fn write(p: &Program, file: &str) -> String {
@@ -45,7 +51,16 @@ pub fn write(p: &Program, file: &str) -> String {
         states: 0,
         out_of: vec![],
         many: false,
+        shapes: vec![Lists::new(); p.funs.len()],
+        held: vec![],
     };
+    loop {
+        let all: Vec<_> = p.funs.iter().map(|f| c.reshaped(&f.body)).collect();
+        if all == c.shapes {
+            break;
+        }
+        c.shapes = all
+    }
     for f in 0..p.funs.len() {
         c.f = f;
         if !is_simple(p, f) {
@@ -193,6 +208,9 @@ impl C<'_> {
             f.gives.map_or("void", c_type),
             self.name(i)
         );
+        if self.list_of(i).is_some() {
+            s += ", const VHeld *l_"
+        }
         for l in 0..f.params {
             let _ = write!(s, ", {} {}", c_type(f.locals[l].1), local(f, l));
         }
@@ -224,6 +242,8 @@ impl C<'_> {
             self.put(&mine.join("\n"))
         }
         let p = self.p;
+        let mine = self.list_of(self.f).filter(|l| !self.shapes[self.f].contains(l));
+        self.held = mine.into_iter().map(|l| (l, "(*l_)".to_string())).collect();
         self.block(&p.funs[self.f].body);
         if is_task {
             self.put("}")
@@ -232,6 +252,7 @@ impl C<'_> {
         if itself {
             let f = self.fun();
             let args: String = (0..f.params).map(|l| format!(", {}", local(f, l))).collect();
+            let args = if self.list_of(self.f).is_some() { format!(", l_{args}") } else { args };
             let call = format!("{}_inner(w, b, row_{args})", self.name(self.f));
             let (keep, give) = match f.gives {
                 Some(t) => (format!("{} r_ = ", c_type(t)), "return r_;"),
@@ -267,6 +288,98 @@ impl C<'_> {
         }
         self.put("}\n}")
     }
+    /// For code of a part that a list keeps: which list that is.
+    fn list_of(&self, i: usize) -> Option<(usize, usize)> {
+        let kind = self.p.funs[i].kind?;
+        let (list, _) = self.p.funs[i].name.split_once("[].")?;
+        let list = list.strip_prefix(&*self.p.kinds[kind].name)?.strip_prefix('.')?;
+        Some((kind, self.p.kinds[kind].columns.iter().position(|c| c.name == list)?))
+    }
+    /// The lists that can become longer or shorter in here, whoever has them.
+    fn reshaped(&self, b: &[Stmt]) -> Lists {
+        let mut out = Lists::new();
+        for s in b {
+            match &s.kind {
+                St::Do(Act::Add(p, _) | Act::Remove(p, _) | Act::Empty(p) | Act::Resize(p, _))
+                | St::PutItem { list: p, at: None, .. } => out.extend(p.at.iter().copied()),
+                St::Call(_, c) => c.funs.iter().for_each(|f| out.extend(self.shapes[f.1].iter().copied())),
+                _ => {}
+            }
+            s.kind.inner().into_iter().for_each(|b| out.extend(self.reshaped(b)))
+        }
+        out
+    }
+    /// The same, together with those in which something is written.
+    fn rewritten(&self, b: &[Stmt]) -> Lists {
+        let mut out = self.reshaped(b);
+        for s in b {
+            match &s.kind {
+                St::SetItem(i, _) | St::SetItemVec(i, _) => out.extend(i.list.at.iter().copied()),
+                St::PutItem { list, .. } => out.extend(list.at.iter().copied()),
+                St::Call(_, c) => {
+                    c.funs.iter().for_each(|f| out.extend(self.p.funs[f.1].facts.changes.iter().copied()))
+                }
+                _ => {}
+            }
+            s.kind.inner().into_iter().for_each(|b| out.extend(self.rewritten(b)))
+        }
+        out
+    }
+    /// The object's own lists that are looked into in here.
+    fn looked_into(&self, b: &[Stmt], out: &mut Lists) {
+        for s in b {
+            match &s.kind {
+                St::Find { list, .. }
+                | St::Look(_, Item { list, .. })
+                | St::SetItem(Item { list, .. }, _)
+                | St::SetItemVec(Item { list, .. }, _)
+                | St::PutItem { list, at: Some(_), .. }
+                | St::Items { list, .. }
+                    if matches!(list.who, Who::Me) =>
+                {
+                    out.insert(list.at[0]);
+                }
+                St::Call(_, c) if matches!(c.who, Who::Me) => {
+                    out.extend(c.funs.iter().filter_map(|f| self.list_of(f.1)))
+                }
+                _ => {}
+            }
+            s.kind.inner().into_iter().for_each(|b| self.looked_into(b, out))
+        }
+    }
+    /// Asks once where the lists are that a loop looks into, and how long they are. Only for those that the loop cannot
+    /// make longer or shorter, and not in a loop that waits.
+    fn hold(&mut self, s: &Stmt) {
+        fn waits(b: &[Stmt]) -> bool {
+            let one = |s: &Stmt| matches!(s.kind, St::Wait(_) | St::Slide { .. });
+            b.iter().any(|s| one(s) || s.kind.inner().into_iter().any(waits))
+        }
+        let all = std::slice::from_ref(s);
+        if waits(all) {
+            return;
+        }
+        let mut lists = Lists::new();
+        self.looked_into(all, &mut lists);
+        let changed = self.reshaped(all);
+        for l in lists.into_iter().filter(|l| !changed.contains(l)) {
+            if !self.held.iter().any(|h| h.0 == l) {
+                self.states += 1;
+                let name = format!("h{}_", self.states);
+                self.put(&format!("const VHeld {name} = v_hold(w, &V_AT(VItems, {}, {})[row_]);", l.0, l.1));
+                self.held.push((l, name))
+            }
+        }
+    }
+    /// A list, to look into: what it is called, and whether changes have to be written down.
+    fn list(&mut self, p: &Place, line: u32) -> (String, String) {
+        match self.held.iter().find(|h| matches!(p.who, Who::Me) && h.0 == p.at[0]) {
+            Some((_, name)) => (name.clone(), format!("{name}.keeps")),
+            None => {
+                let l = self.place(p, 0, line);
+                (l.clone(), format!("v_keeps(w, &{l})"))
+            }
+        }
+    }
     /// The inside of something that is one loop in C as well.
     fn inside(&mut self, b: &[Stmt]) {
         self.out_of.push(None);
@@ -275,7 +388,17 @@ impl C<'_> {
     }
     fn block(&mut self, b: &[Stmt]) {
         for s in b {
-            self.stmt(s)
+            if s.kind.inner().is_empty() || matches!(s.kind, St::If(..)) {
+                self.stmt(s);
+                continue;
+            }
+            // a loop
+            let before = self.held.len();
+            self.put("{");
+            self.hold(s);
+            self.stmt(s);
+            self.put("}");
+            self.held.truncate(before)
         }
     }
     /// An `if` that only decides which value is kept becomes just that, so that a processor can do many at once.
@@ -392,17 +515,30 @@ impl C<'_> {
             }
             St::Call(into, c) => {
                 let args: String = c.args.iter().map(|a| format!(", {}", self.expr(a, line))).collect();
+                // code of a part in a list is told which list it is
+                let list = |c: &Self, f: usize, row: &str| match c.list_of(f) {
+                    Some(l) => match c.held.iter().find(|h| h.0 == l && row == "row_") {
+                        Some(h) => format!(", &{}", h.1),
+                        None => format!(", (const VHeld[1]){{ v_hold(w, &V_AT(VItems, {}, {})[{row}]) }}", l.0, l.1),
+                    },
+                    None => String::new(),
+                };
                 let into = into.map(|i| format!("{} = ", self.local(i))).unwrap_or_default();
                 match &c.who {
-                    Who::Me => self.line(line, &format!("{into}{}(w, b, row_{args});", self.name(c.funs[0].1))),
+                    Who::Me => {
+                        let f = c.funs[0].1;
+                        let list = list(self, f, "row_");
+                        self.line(line, &format!("{into}{}(w, b, row_{list}{args});", self.name(f)))
+                    }
                     Who::Link(l) => {
                         let l = self.expr(l, line);
                         let all: String = c
                             .funs
                             .iter()
                             .map(|(k, f)| {
+                                let list = list(self, *f, &format!("v_row(w, {l})"));
                                 format!(
-                                    "case {}: {into}{}(w, b, v_row(w, {l}){args}); break; ",
+                                    "case {}: {into}{}(w, b, v_row(w, {l}){list}{args}); break; ",
                                     k.expect("kind"),
                                     self.name(*f)
                                 )
@@ -480,6 +616,9 @@ impl C<'_> {
             }
             St::Each { item, list, kinds, body } => {
                 let store = self.p.kinds[list.at[0].0].columns[list.at[0].1].store;
+                // the loop goes through the list as it is now, and needs a copy only if that can change
+                let changed = self.rewritten(body);
+                let copy = list.at.iter().any(|l| changed.contains(l));
                 let (list, item) = (self.place(list, 0, line), self.local(*item));
                 self.states += 1;
                 let n = self.states;
@@ -491,8 +630,9 @@ impl C<'_> {
                 self.line(
                     line,
                     &format!(
-                        "{{ VItems l{n}_ = {list}; const {t} *const at{n}_ = w->rt->copy(w, &l{n}_, sizeof({t}));\n\
-                         for (int i{n}_ = 0; i{n}_ < l{n}_.count; i{n}_++) {{\nv_spend(w, {line});\n{item} = at{n}_[i{n}_];{skip}"
+                        "{{ const VItems l{n}_ = {list}; const {t} *const at{n}_ = {};\n\
+                         for (int i{n}_ = 0; i{n}_ < l{n}_.count; i{n}_++) {{\nv_spend(w, {line});\n{item} = at{n}_[i{n}_];{skip}",
+                        if copy { format!("w->rt->copy(w, &l{n}_, sizeof({t}))") } else { format!("l{n}_.at") }
                     ),
                 );
                 self.inside(body);
@@ -526,7 +666,7 @@ impl C<'_> {
                 self.put("}")
             }
             St::Items { item, list, body } => {
-                let (list, item) = (self.place(list, 0, line), self.local(*item));
+                let (list, item) = (self.list(list, line).0, self.local(*item));
                 self.states += 1;
                 let n = self.states;
                 self.line(
@@ -540,8 +680,8 @@ impl C<'_> {
                 self.put("} }")
             }
             St::Find { into, list, index } => {
-                let (list, index) = (self.place(list, 0, line), self.expr(index, line));
-                self.line(line, &format!("{} = v_find(w, &{list}, {index}, {line});", self.local(*into)))
+                let (list, index) = (self.list(list, line).0, self.expr(index, line));
+                self.line(line, &format!("{} = v_find(w, {list}.count, {index}, {line});", self.local(*into)))
             }
             St::Look(i, item) => {
                 let what = if self.fun().locals[*i].1 == Ty::Vec {
@@ -554,15 +694,15 @@ impl C<'_> {
             }
             St::SetItem(item, x) => {
                 let (x, to) = (self.expr(x, line), self.item_at(item, 0, line));
-                let (t, list) = (stored(self.item_store(item)), self.place(&item.list, 0, line));
-                self.line(line, &format!("{{ const {t} n_ = {x}; {} }}", self.set_in(&list, &to, "n_")))
+                let (t, keeps) = (stored(self.item_store(item)), self.list(&item.list, line).1);
+                self.line(line, &format!("{{ const {t} n_ = {x}; {} }}", self.set_in(&keeps, &to, "n_")))
             }
             St::SetItemVec(item, x) => {
                 let x = self.expr(x, line);
                 let all = [0, 1, 2].map(|a| self.item_at(item, a, line));
-                let list = self.place(&item.list, 0, line);
+                let keeps = self.list(&item.list, line).1;
                 let sets: String =
-                    (0..3).map(|i| self.set_in(&list, &all[i], ["n_.x", "n_.y", "n_.z"][i]) + " ").collect();
+                    (0..3).map(|i| self.set_in(&keeps, &all[i], ["n_.x", "n_.y", "n_.z"][i]) + " ").collect();
                 self.line(line, &format!("{{ const VVec n_ = {x}; {sets}}}"))
             }
             St::PutItem { list, at, values } => {
@@ -576,16 +716,26 @@ impl C<'_> {
                         let to = format!("V_FIELD({t}, l_, {})[i_]", rows.offset(f + j));
                         let v = if *vec { format!("a{i}_.{axis}") } else { format!("a{i}_") };
                         // nobody has seen what is new, so there is nothing to put back
-                        let set = if at.is_some() { self.set_in("*l_", &to, &v) } else { format!("{to} = {v};") };
+                        let set = if at.is_some() { self.set_in("keeps_", &to, &v) } else { format!("{to} = {v};") };
                         let _ = write!(then, " {set}");
                     }
                 }
-                let list = self.place(list, 0, line);
-                let i = match at {
-                    Some(at) => format!("v_at(w, l_, {}, {line})", self.expr(at, line)),
-                    None => format!("v_one_more(w, l_, &rows{r})"),
+                let s = match at {
+                    Some(at) => {
+                        let ((list, keeps), at) = (self.list(list, line), self.expr(at, line));
+                        let then = then.replace(" l_,", &format!(" &{list},"));
+                        format!(
+                            "{{ {first}const int64_t i_ = v_at(w, {list}.count, {at}, {line}); const int keeps_ = {keeps}; (void)keeps_;{then} }}"
+                        )
+                    }
+                    None => {
+                        let list = self.place(list, 0, line);
+                        format!(
+                            "{{ {first}VItems *const l_ = &{list}; const int i_ = v_one_more(w, l_, &rows{r});{then} }}"
+                        )
+                    }
                 };
-                self.line(line, &format!("{{ {first}VItems *const l_ = &{list}; const int64_t i_ = {i};{then} }}"))
+                self.line(line, &s)
             }
             St::Break => match self.out_of.last() {
                 Some(Some(n)) => self.line(line, &format!("goto out{n}_;")),
@@ -756,8 +906,8 @@ impl C<'_> {
     }
     /// Changes something in a list, and writes down what it was if this can be part of a step that fails, and if the
     /// step has not got the memory for this list itself.
-    fn set_in(&self, list: &str, to: &str, v: &str) -> String {
-        if self.fun().facts.undo { format!("V_PUT(w, &{list}, {to}, {v});") } else { format!("{to} = {v};") }
+    fn set_in(&self, keeps: &str, to: &str, v: &str) -> String {
+        if self.fun().facts.undo { format!("V_PUT(w, {keeps}, {to}, {v});") } else { format!("{to} = {v};") }
     }
     fn item_store(&self, i: &Item) -> Store {
         match (self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store, i.field) {
@@ -768,8 +918,8 @@ impl C<'_> {
     /// One single value in a list, or one of the three of a vector.
     fn item_at(&mut self, i: &Item, axis: usize, line: u32) -> String {
         let store = self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store;
-        let (list, field) = (self.place(&i.list, 0, line), i.field.unwrap_or(0) + axis);
-        let at = format!("v_at(w, &{list}, {}, {line})", self.expr(&i.at, line));
+        let (list, field) = (self.list(&i.list, line).0, i.field.unwrap_or(0) + axis);
+        let at = format!("v_at(w, {list}.count, {}, {line})", self.expr(&i.at, line));
         match store {
             Store::Parts(r) => {
                 let t = stored(self.item_store(i));
