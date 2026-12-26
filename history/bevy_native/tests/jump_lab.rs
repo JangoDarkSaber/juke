@@ -1,6 +1,6 @@
 //! The jump lab in Bevy with native Juke. The plugin is the one that the reference runtime has, file for file, and
 //! these are its tests, with the code in the new form.
-use juke_bevy::{BUILT_IN, Juke, JumpLabPlugin};
+use jump_lab_native::{BUILT_IN, Juke, JumpLabPlugin};
 use lab::{Saved, testing::Game};
 
 fn game(source: &str) -> Game {

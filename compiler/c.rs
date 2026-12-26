@@ -1,11 +1,11 @@
-//! The intermediate form to C. Everything that knows about C is in here, in rt/ and in toolchain.rs, so another
+//! The intermediate form to C. Everything that knows about C is in here, in ../runtime and in toolchain.rs, so another
 //! backend can stand next to it without touching the language.
 use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
-pub const HEADER: &str = include_str!("../rt/juke_rt.h");
-pub const RUNTIME: &str = include_str!("../rt/juke_rt.c");
+pub const HEADER: &str = include_str!("../runtime/juke_rt.h");
+pub const RUNTIME: &str = include_str!("../runtime/juke_rt.c");
 
 struct C<'a> {
     p: &'a Program,

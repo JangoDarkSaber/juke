@@ -1,8 +1,8 @@
-//! The small complete game in game/gems.jk, played from beginning to end by simple players that only see what the
-//! world outside can see. Two whole evenings of it are recorded in gems.txt, and have to go the same way everywhere.
+//! The small complete game in examples/gems, played from beginning to end by simple players that only see what the
+//! world outside can see. Two whole evenings of it are in recorded.txt, and have to go the same way everywhere.
 use juke::{Event, Input, Link, Options, Speed, Value, World};
 
-const GAME: &str = include_str!("../../game/gems.jk");
+const GAME: &str = include_str!("../examples/gems/gems.jk");
 const KINDS: [&str; 7] = ["Game", "Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"];
 
 struct Play {
@@ -211,7 +211,7 @@ fn the_game_can_be_changed_while_it_is_played() {
     }
 }
 
-/// One game after the other, for 100 seconds with each player. c_host/gems.c plays the second evening through the C
+/// One game after the other, for 100 seconds with each player. examples/gems/gems.c plays the second evening through the C
 /// interface, and has to come to the same lines. `RECORD=1 cargo test -p juke --test gems` records them again.
 #[test]
 fn two_recorded_evenings_go_the_same_way_on_every_machine() {
@@ -229,7 +229,7 @@ fn two_recorded_evenings_go_the_same_way_on_every_machine() {
         out
     };
     let both = |speed| format!("careful\n{}lazy\n{}", evening(Player::Careful, speed), evening(Player::Lazy, speed));
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/gems.txt");
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/gems/recorded.txt");
     let quick = both(Speed::Edit);
     if std::env::var("RECORD").is_ok() {
         std::fs::write(file, &quick).unwrap()

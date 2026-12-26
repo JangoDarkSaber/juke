@@ -71,8 +71,14 @@ struct Facing(f32);
 struct Log(Option<fs::File>);
 #[derive(Resource)]
 struct FileName(&'static str);
+impl FileName {
+    fn shown(&self) -> String {
+        self.0.strip_prefix("../../").map_or_else(|| format!("game/{}", self.0), String::from)
+    }
+}
 
-/// Opens the window and plays. `file` is the game file's name inside `game/`, unless a path is given on the command line.
+/// Opens the window and plays. `file` is where the game file is, from `game/` on, unless a path is given on the command
+/// line.
 pub fn run<P: Plugin>(title: &str, file: &'static str, gameplay: impl FnOnce(PathBuf) -> P) -> AppExit {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let path = args.iter().find(|a| !a.starts_with("--")).map(PathBuf::from).unwrap_or_else(|| {
@@ -284,7 +290,7 @@ fn panel(mut commands: Commands, file: Res<FileName>) {
             Node { margin: UiRect::left(auto()), flex_shrink: 1.0, ..default() },
         ));
     });
-    commands.spawn((Status, bar(vh(88), vh(12)), BackgroundColor(INK))).with_child((StatusText, Text::new(format!("Running. Open game/{} in any text editor, change jump_speed and save. Bo has his own value, so only Ada should change.", file.0)), font(17.0), TextColor(WHITE)));
+    commands.spawn((Status, bar(vh(88), vh(12)), BackgroundColor(INK))).with_child((StatusText, Text::new(format!("Running. Open {} in any text editor, change jump_speed and save. Bo has his own value, so only Ada should change.", file.shown())), font(17.0), TextColor(WHITE)));
 }
 
 /* ---------- playing ---------- */

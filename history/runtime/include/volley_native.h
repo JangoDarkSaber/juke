@@ -1,12 +1,12 @@
 /* Volley, compiled to native code: what it offers beyond version 1 of the interface.
  *
- * All of runtime/include/volley.h works here as well, with the same meaning, so a host that was written for the
+ * All of volley.h works here as well, with the same meaning, so a host that was written for the
  * reference runtime only has to be linked with this library instead. The functions below are for games that make and
  * destroy objects themselves. The rules from volley.h hold for them too: Volley never calls the host, one thread at a
  * time uses a world, and a list that is handed out is valid until the next call that changes this world. */
 #ifndef VOLLEY_NATIVE_H
 #define VOLLEY_NATIVE_H
-#include "../../runtime/include/volley.h"
+#include "volley.h"
 #ifdef __cplusplus
 extern "C" {
 #endif

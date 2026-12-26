@@ -1,4 +1,4 @@
-//! The C interface of Juke: native/include/juke.h. At the end, all of it under its old names as well.
+//! The C interface of Juke: include/juke.h. At the end, all of it under its old names as well.
 use juke::{Event, Input, Link, Message, Move, Options, Refusal, Speed, Tuning, Value, World, check};
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -552,9 +552,9 @@ extern "C" fn juke_state_hash(w: *const VWorld) -> u64 {
     look(w, 0, World::hash)
 }
 
-/// Juke was called Volley until December 2026. A host that was written for runtime/include/volley.h, or for
-/// native/include/volley_native.h, only has to be linked again. Because of these names, a program can be linked with the
-/// reference runtime or with this library, and not with both.
+/// Juke was called Volley until December 2026. A host that was written for volley.h or volley_native.h, which are kept in
+/// history/runtime/include, only has to be linked again. Because of these names, a program can be linked with the
+/// runtime from before Juke or with this library, and not with both.
 macro_rules! old_names {
     ($($old:ident = $new:ident($($a:ident: $t:ty),*) -> $r:ty;)*) => {$(
         #[unsafe(no_mangle)]

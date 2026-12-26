@@ -1,4 +1,4 @@
-//! The native compiler in ../native, held against this runtime. The same game is written in both forms of the
+//! Juke, in the root of the repository, held against this runtime. The same game is written in both forms of the
 //! language, gets the same inputs and edits, and has to give the same result after every tick, down to the last bit.
 //! `GAMES=1000 cargo test -p volley_runtime native --release` plays more of them.
 use super::*;
@@ -229,7 +229,7 @@ impl Both {
     }
 }
 
-const PLAYER: [&str; 2] = [include_str!("../../../game/player.vol"), include_str!("../../../game/player.jk")];
+const PLAYER: [&str; 2] = [include_str!("../../../game/player.vol"), include_str!("../../../../examples/player.jk")];
 /// Edits that somebody could make while the jump lab runs, in both forms of the language.
 const EDITS: [[(&str, &str); 2]; 6] = [
     [("run_speed: Speed = 6mps", "run_speed: Speed = 9.5mps"), ("run_speed = 6m/s", "run_speed = 9.5m/s")],

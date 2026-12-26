@@ -2,7 +2,7 @@
 //!
 //! `syntax` reads the text, `check` gives every name a meaning and hands over the form in `ir`, which knows nothing
 //! about C. `c` writes that as C, `toolchain` has it compiled, and `world` runs it. The runtime that the compiled code
-//! needs is in rt/. All of it is held against the reference runtime in ../runtime.
+//! needs is in ../runtime. docs/specification.md says what all of it has to do.
 pub mod c;
 pub mod check;
 pub mod ir;

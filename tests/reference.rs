@@ -1,6 +1,7 @@
 //! The reference runtime's own tests, in the new form of the language: what the library promises (from
-//! bevy_host/tests/library.rs), and when tasks end and what they leave behind (from runtime/src/vm/tests.rs).
-//! Its random games are not here, because runtime/src/vm/native.rs plays random games in both at once.
+//! history/bevy_host/tests/library.rs), and when tasks end and what they leave behind (from
+//! history/runtime/src/vm/tests.rs). Its random games are not here, because history/runtime/src/vm/native.rs plays random
+//! games in both at once.
 use juke::{Input, Link, Options, Value, World, check::check};
 
 const BASE: &str = "

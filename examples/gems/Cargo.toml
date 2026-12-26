@@ -1,0 +1,10 @@
+[package]
+name = "gems"
+version = "0.1.0"
+edition = "2024"
+description = "Gems and wolves, a small complete game: the rules in Juke, the drawing in Bevy."
+
+[dependencies]
+juke_bevy = { path = "../../integrations/bevy" }
+lab = { path = "../../history/lab" }
+bevy.workspace = true

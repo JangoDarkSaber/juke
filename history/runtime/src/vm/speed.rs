@@ -117,10 +117,10 @@ fn old_num(w: &World, h: Handle, field: &str) -> u32 {
 fn sparks(n: usize, ticks: usize) {
     const FIELDS: [&str; 6] = ["place.x", "place.y", "place.z", "velocity.x", "velocity.y", "velocity.z"];
     let (mut old, mut new) = (
-        old_world(include_str!("../../../native/bench/sparks.vol")),
-        native_world(include_str!("../../../native/bench/sparks.jk"), true, Speed::Play),
+        old_world(include_str!("../../bench/sparks.vol")),
+        native_world(include_str!("../../../../benchmarks/gameplay/sparks.jk"), true, Speed::Play),
     );
-    let (_folder, c) = by_hand("sparks", include_str!("../../../native/bench/sparks.c"));
+    let (_folder, c) = by_hand("sparks", include_str!("../../../../benchmarks/gameplay/sparks.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, f32) -> *mut c_void);
     let set = c_fn!(c, "set", extern "C" fn(*mut c_void, i32, *const f32));
     let get = c_fn!(c, "get", extern "C" fn(*mut c_void, i32, i32, i32) -> f32);
@@ -169,17 +169,17 @@ fn sparks(n: usize, ticks: usize) {
         }
     }
     println!("  every value is the same in all of these");
-    luau("sparks", include_str!("../../../native/bench/sparks.luau"), &values, ticks, |i| {
+    luau("sparks", include_str!("../../../../benchmarks/gameplay/sparks.luau"), &values, ticks, |i| {
         ["place.x", "place.y", "place.z"].map(|f| f32::from_bits(old_num(&old, all[i].0, f)))
     })
 }
 
 fn guards(n: usize, ticks: usize) {
     let (mut old, src) =
-        (old_world(include_str!("../../../native/bench/guards.vol")), include_str!("../../../native/bench/guards.jk"));
+        (old_world(include_str!("../../bench/guards.vol")), include_str!("../../../../benchmarks/gameplay/guards.jk"));
     let mut new = [(true, Speed::Play), (false, Speed::Play), (true, Speed::Edit)]
         .map(|(undo, speed)| native_world(src, undo, speed));
-    let (_folder, c) = by_hand("guards", include_str!("../../../native/bench/guards.c"));
+    let (_folder, c) = by_hand("guards", include_str!("../../../../benchmarks/gameplay/guards.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, f32) -> *mut c_void);
     let set = c_fn!(c, "set", extern "C" fn(*mut c_void, i32, i32, f32));
     let get = c_fn!(c, "get", extern "C" fn(*mut c_void, i32, i32) -> f32);
@@ -239,7 +239,7 @@ fn guards(n: usize, ticks: usize) {
         }
     }
     println!("  every value is the same in all of these, after {hits} hits");
-    luau("guards", include_str!("../../../native/bench/guards.luau"), &values, ticks, |i| {
+    luau("guards", include_str!("../../../../benchmarks/gameplay/guards.luau"), &values, ticks, |i| {
         let of = |h, f| f32::from_bits(old_num(&old, h, f));
         [of(mages[i].0, "amount"), of(mages[i].0, "walked"), of(guards[i].0, "hits")]
     })
@@ -248,9 +248,9 @@ fn guards(n: usize, ticks: usize) {
 fn players(n: usize, ticks: usize) {
     let (mut old, mut new) = (
         old_world(include_str!("../../../game/player.vol")),
-        native_world(include_str!("../../../game/player.jk"), true, Speed::Play),
+        native_world(include_str!("../../../../examples/player.jk"), true, Speed::Play),
     );
-    let (_folder, c) = by_hand("player", include_str!("../../../native/bench/player.c"));
+    let (_folder, c) = by_hand("player", include_str!("../../../../benchmarks/gameplay/player.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, i32) -> *mut c_void);
     let tick = c_fn!(c, "tick", extern "C" fn(*mut c_void, *const native::Input) -> *const [f32; 3]);
     let hand = make(n as i32, HZ as i32);
@@ -303,8 +303,8 @@ fn players(n: usize, ticks: usize) {
 
 /// From a changed text to the new code running.
 fn edits() {
-    let small = include_str!("../../../game/player.jk").to_string();
-    let guards = include_str!("../../../native/bench/guards.jk");
+    let small = include_str!("../../../../examples/player.jk").to_string();
+    let guards = include_str!("../../../../benchmarks/gameplay/guards.jk");
     let many: Vec<_> = (0..40)
         .map(|i| ["Health", "Mage", "Guard"].iter().fold(guards.to_string(), |s, n| s.replace(n, &format!("{n}{i}"))))
         .collect();

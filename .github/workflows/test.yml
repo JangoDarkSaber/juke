@@ -23,4 +23,4 @@ jobs:
         run: ./check.sh
       - name: Check that every trial task can be done in every version
         if: runner.os == 'Linux'
-        run: ./trial/check-solutions.sh
+        run: ./history/trial/check-solutions.sh

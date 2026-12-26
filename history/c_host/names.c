@@ -1,8 +1,8 @@
 /* Juke was called Volley until December 2026. A program that was written for the old names has to go on working when it
  * is linked with the new library: this one uses all of the old names that c_host/misuse.c does not, and mixes them with
  * the new ones in the same world. */
-#include "../native/include/juke.h"
-#include "../native/include/volley_native.h"
+#include "../../c_api/include/juke.h"
+#include "../runtime/include/volley_native.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

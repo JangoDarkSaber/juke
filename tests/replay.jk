@@ -1,4 +1,4 @@
-// A game for native/tests/replay.rs. It has a little of everything, so that every machine has to agree on everything.
+// A game for tests/replay.rs. It has a little of everything, so that every machine has to agree on everything.
 part Health {
     tuning { max = 100 }
     amount = max

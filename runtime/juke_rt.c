@@ -1,7 +1,7 @@
 /* The world that compiled Juke code runs in: objects, tasks, effects, errors, tuning and live edits.
  *
- * runtime/ is the reference for all of it. The one intended difference is what an error leaves behind: here a step
- * that fails has changed nothing. */
+ * docs/specification.md says what it has to do. The runtime from before Juke, history/runtime, is what it is held
+ * against, except for what an error leaves behind: here a step that fails has changed nothing. */
 #include "juke_rt.h"
 #include <setjmp.h>
 #include <stdio.h>

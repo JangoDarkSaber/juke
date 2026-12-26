@@ -489,7 +489,7 @@ fn broken_code_never_breaks_the_compiler() {
         seed ^= seed << 17;
         (seed >> 11) as usize % n
     };
-    let player = include_str!("../../game/player.jk");
+    let player = include_str!("../examples/player.jk");
     let words: Vec<&str> = GUARDS
         .split_inclusive([' ', '\n', '(', ')', '.'])
         .chain(player.split_inclusive([' ', '\n', '(', ')', '.']))
@@ -631,7 +631,7 @@ object Bomb {
 #[test]
 fn the_same_inputs_give_the_same_game() {
     let play = || {
-        let mut w = world(include_str!("../../game/player.jk"));
+        let mut w = world(include_str!("../examples/player.jk"));
         let p = w.spawn("Player", "Ada", 1).unwrap();
         (0..300)
             .map(|t| {

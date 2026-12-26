@@ -1,13 +1,13 @@
 //! The small complete game inside Bevy, without a window. A host may not change how it goes, so whoever only ever presses
-//! Space comes to the same lines as in native/tests/gems.txt, which a host in Rust and one in C have to reach as well.
+//! Space comes to the same lines as in recorded.txt, which a host in Rust and one in C have to reach as well.
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use juke_bevy::{Cue, First, GamePlugin, Juke, Object, Place};
 use lab::{Controls, LabPlugin, Note};
 use std::collections::BTreeMap;
 
-const GAME: &str = include_str!("../../game/gems.jk");
-const RECORDED: &str = include_str!("../../native/tests/gems.txt");
+const GAME: &str = include_str!("../gems.jk");
+const RECORDED: &str = include_str!("../recorded.txt");
 
 #[test]
 fn a_whole_game_goes_as_it_was_recorded() {
@@ -65,7 +65,7 @@ fn a_whole_game_goes_as_it_was_recorded() {
 /// The screen repeats no rule of the game: whoever changes one in the game file sees the new one everywhere.
 #[test]
 fn the_screen_reads_every_rule_from_the_game() {
-    use juke_bevy::gems::{Heart, Word, Words};
+    use gems::{Heart, Word, Words};
     let path = std::env::temp_dir().join(format!("juke-words-{}", std::process::id()));
     std::fs::write(&path, GAME).unwrap();
     let mut app = App::new();
@@ -129,7 +129,7 @@ fn drawn(app: &mut App, e: Entity) -> (f32, f32) {
 /// The circle that is drawn is the circle that touches, and the hero stops where its edge meets the edge of the level.
 #[test]
 fn everyone_is_drawn_exactly_as_big_as_it_touches() {
-    use juke_bevy::gems::{Figures, Ground, Look};
+    use gems::{Figures, Ground, Look};
     let path = std::env::temp_dir().join(format!("juke-figures-{}", std::process::id()));
     std::fs::write(&path, GAME).unwrap();
     let mut app = App::new();

@@ -1,7 +1,7 @@
-/* A whole game in plain C, without any engine: game/gems.jk, played by somebody who only ever presses Space. It
- * prints how the game stands every 200 ticks. native/tests/gems.txt has the same lines from another host.
+/* A whole game in plain C, without any engine: examples/gems/gems.jk, played by somebody who only ever presses Space. It
+ * prints how the game stands every 200 ticks. recorded.txt has the same lines from another host.
  * Before that, it makes every wrong call that the functions in juke.h can get. */
-#include "../native/include/juke.h"
+#include "../../c_api/include/juke.h"
 #include <inttypes.h>
 #include <math.h>
 #include <stdio.h>

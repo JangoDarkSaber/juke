@@ -1,6 +1,6 @@
 //! Juke a second time, as simple as it can be: it walks through the checked program, and copies the whole world
 //! before every step, so that undoing is nothing but going back to the copy. It shares the checker with the compiler,
-//! and nothing else. The reference in runtime/ does not know loops, lists, making, destroying and touching, so for
+//! and nothing else. The reference in history/runtime does not know loops, lists, making, destroying and touching, so for
 //! those this is what the compiled code is held against.
 use juke::ir::{self, Act, Expr, Item, Op, Place, Program, Role, St, Stmt, Store, Who};
 use std::collections::BTreeMap;

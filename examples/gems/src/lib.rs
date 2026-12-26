@@ -1,17 +1,17 @@
-//! Gems and wolves, the small complete game in game/gems.jk. Everything that happens is decided there. This file
+//! Gems and wolves, the small complete game in gems.jk. Everything that happens is decided there. This file
 //! only draws it, passes on the keys, and shows a cue as a flash, a ring or a word.
 //!
 //! No rule of the game is repeated here. What a blast costs, how many lives there are, how big the level and everyone
 //! in it is: all of it is read from the game, so it can be changed there while the game runs. The numbers below are
 //! only about looks.
 //!
-//! Open game/gems.jk in any editor, change it and save: the game goes on with the new version.
-use crate::{Cue, First, GamePlugin, Juke, Object, Place};
+//! Open examples/gems/gems.jk in any editor, change it and save: the game goes on with the new version.
 use bevy::{camera::ScalingMode, prelude::*, window::WindowResolution};
+use juke_bevy::{Cue, First, GamePlugin, Juke, Object, Place};
 use lab::{Controls, LabPlugin, Note, Saved};
 use std::path::{Path, PathBuf};
 
-pub const BUILT_IN: &str = include_str!("../../game/gems.jk");
+pub const BUILT_IN: &str = include_str!("../gems.jk");
 const NIGHT: Color = Color::srgb_u8(13, 21, 51);
 const FIELD: Color = Color::srgb_u8(23, 38, 96);
 const LINE: Color = Color::srgb_u8(44, 66, 148);
@@ -22,8 +22,8 @@ const WHITE: Color = Color::WHITE;
 
 pub fn run() -> AppExit {
     let path = std::env::args().nth(1).map(PathBuf::from).unwrap_or_else(|| {
-        let here = PathBuf::from("game/gems.jk");
-        if here.exists() { here } else { Path::new(env!("CARGO_MANIFEST_DIR")).join("../game/gems.jk") }
+        let here = PathBuf::from("examples/gems/gems.jk");
+        if here.exists() { here } else { Path::new(env!("CARGO_MANIFEST_DIR")).join("gems.jk") }
     });
     App::new()
         .add_plugins(DefaultPlugins.set(WindowPlugin {

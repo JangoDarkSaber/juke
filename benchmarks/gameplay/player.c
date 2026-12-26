@@ -1,4 +1,4 @@
-/* game/player.jk by hand, with the movement that Juke's library does for a body. */
+/* examples/player.jk by hand, with the movement that Juke's library does for a body. */
 #include <math.h>
 #include <stdint.h>
 #include <stdlib.h>

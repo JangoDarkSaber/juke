@@ -32,7 +32,7 @@ struct Message {
     tick: u64,
     text: [u8; 256],
 }
-// as in native/include/juke.h
+// as in c_api/include/juke.h
 unsafe extern "C" {
     fn juke_open(s: *const c_char, n: usize, how: *const Options, out: *mut *mut c_void, why: *mut Why) -> i32;
     fn juke_world_destroy(w: *mut c_void);

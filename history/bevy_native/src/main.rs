@@ -1,4 +1,6 @@
-//! The jump lab with native Juke. Open game/player.jk in any editor, change it and save.
+//! The jump lab with native Juke. Open examples/player.jk in any editor, change it and save.
 fn main() -> bevy::app::AppExit {
-    lab::visuals::run("Juke jump lab, native", "player.jk", |path| juke_bevy::JumpLabPlugin { path })
+    lab::visuals::run("Juke jump lab, native", "../../examples/player.jk", |path| jump_lab_native::JumpLabPlugin {
+        path,
+    })
 }

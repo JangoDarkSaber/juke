@@ -1,4 +1,4 @@
-// The jump lab's player, in Volley as one language. game/player.vol is the same game for the reference runtime.
+// A character that runs, jumps and dashes. Change a number under "tuning" and save, and the game goes on with it.
 object Player {
     tuning {
         run_speed = 6m/s
