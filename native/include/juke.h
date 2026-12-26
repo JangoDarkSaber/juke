@@ -123,6 +123,15 @@ juke_status juke_radii(const juke_world *world, const char *kind, size_t length,
 juke_status juke_get(const juke_world *world, juke_handle object, const char *field, size_t length, float *value);
 juke_status juke_set(juke_world *world, juke_handle object, const char *field, size_t length, float value);
 
+/* All numbers in a list that an object has, without copying anything: "scores", or for a list of parts one of its fields,
+ * as in "sprites.x". Every field has an array of its own, in the order of the list. */
+juke_status juke_list(const juke_world *world, juke_handle object, const char *field, size_t length, const float **out,
+                      size_t *count);
+/* Copies these numbers into it. The list is as long as that from then on, and whatever is new in it begins with the first
+ * values of its other fields. */
+juke_status juke_set_list(juke_world *world, juke_handle object, const char *field, size_t length, const float *from,
+                          size_t count);
+
 /* --- Tuning --------------------------------------------------------------------------------------------------------- */
 
 /* The usual values come from the source, and an override belongs to one object. If several kinds of objects have a value

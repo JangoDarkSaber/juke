@@ -60,6 +60,27 @@ pub fn write(p: &Program, file: &str) -> String {
     }
     c.table();
     let mut top = String::from("#include \"juke_rt.h\"\n\n");
+    for (i, r) in p.rows.iter().enumerate() {
+        let first = |f: &Field| match f.first {
+            First::Num(v) => number(v),
+            First::Bool(v) => format!("{}", v as u8),
+            _ => "0".into(),
+        };
+        let one = |(i, f): (usize, &Field)| {
+            format!(
+                "{{ {}, {}, {}, {}, {} }}, ",
+                Quoted(&f.name),
+                Quoted(&f.shown),
+                code(f.store),
+                first(f),
+                r.offset(i)
+            )
+        };
+        let all: String = r.fields.iter().enumerate().map(one).collect();
+        let (n, size) = (r.fields.len(), r.offset(r.fields.len()));
+        let _ = writeln!(top, "static const VFieldInfo fields{i}[] = {{ {all}}};");
+        let _ = writeln!(top, "static const VRows rows{i} = {{ {n}, {size}, fields{i} }};");
+    }
     for (i, f) in p.funs.iter().enumerate() {
         if f.is_task {
             let _ = writeln!(top, "typedef struct L{i} {{");
@@ -110,7 +131,21 @@ fn stored(s: Store) -> &'static str {
         Store::Link => "VLink",
         Store::Tick => "int64_t",
         Store::Effects => "VList",
-        Store::Nums | Store::Vecs | Store::Links => "VItems",
+        Store::Nums | Store::Vecs | Store::Links | Store::Parts(_) => "VItems",
+    }
+}
+/// What the runtime calls it.
+fn code(s: Store) -> u8 {
+    match s {
+        Store::Num => 0,
+        Store::Bool => 1,
+        Store::Link => 2,
+        Store::Tick => 3,
+        Store::Effects => 4,
+        Store::Nums => 5,
+        Store::Vecs => 6,
+        Store::Links => 7,
+        Store::Parts(_) => 8,
     }
 }
 fn local(f: &Fun, i: usize) -> String {
@@ -146,7 +181,7 @@ impl C<'_> {
         &self.p.funs[self.f]
     }
     fn name(&self, i: usize) -> String {
-        format!("{}_{i}", self.p.funs[i].name.replace('.', "_"))
+        format!("{}_{i}", self.p.funs[i].name.replace("[]", "").replace('.', "_"))
     }
     fn head(&self, i: usize, inner: &str) -> String {
         let f = &self.p.funs[i];
@@ -490,6 +525,71 @@ impl C<'_> {
                 }
                 self.put("}")
             }
+            St::Items { item, list, body } => {
+                let (list, item) = (self.place(list, 0, line), self.local(*item));
+                self.states += 1;
+                let n = self.states;
+                self.line(
+                    line,
+                    &format!(
+                        "{{ const int n{n}_ = {list}.count;\n\
+                         for (int i{n}_ = 0; i{n}_ < n{n}_ && i{n}_ < {list}.count; i{n}_++) {{\nv_spend(w, {line});\n{item} = i{n}_;"
+                    ),
+                );
+                self.inside(body);
+                self.put("} }")
+            }
+            St::Find { into, list, index } => {
+                let (list, index) = (self.place(list, 0, line), self.expr(index, line));
+                self.line(line, &format!("{} = v_find(w, &{list}, {index}, {line});", self.local(*into)))
+            }
+            St::Look(i, item) => {
+                let what = if self.fun().locals[*i].1 == Ty::Vec {
+                    let all = [0, 1, 2].map(|a| self.item_at(item, a, line));
+                    format!("v_vec({})", all.join(", "))
+                } else {
+                    self.item_at(item, 0, line)
+                };
+                self.line(line, &format!("{} = {what};", self.local(*i)))
+            }
+            St::SetItem(item, x) => {
+                let (x, to) = (self.expr(x, line), self.item_at(item, 0, line));
+                let store = self.item_store(item);
+                self.line(line, &format!("{{ const {} n_ = {x}; {} }}", stored(store), self.set(store, &to, "n_")))
+            }
+            St::SetItemVec(item, x) => {
+                let x = self.expr(x, line);
+                let all = [0, 1, 2].map(|a| self.item_at(item, a, line));
+                let sets: String =
+                    (0..3).map(|i| self.set(Store::Num, &all[i], ["n_.x", "n_.y", "n_.z"][i]) + " ").collect();
+                self.line(line, &format!("{{ const VVec n_ = {x}; {sets}}}"))
+            }
+            St::PutItem { list, at, values } => {
+                let Store::Parts(r) = self.p.kinds[list.at[0].0].columns[list.at[0].1].store else { unreachable!() };
+                let rows = &self.p.rows[r];
+                let (mut first, mut then) = (String::new(), String::new());
+                for (i, (f, vec, x)) in values.iter().enumerate() {
+                    let (x, t) = (self.expr(x, line), stored(rows.fields[*f].store));
+                    let _ = write!(first, "const {} a{i}_ = {x}; ", if *vec { "VVec" } else { t });
+                    for (j, axis) in ["x", "y", "z"].iter().enumerate().take(if *vec { 3 } else { 1 }) {
+                        let to = format!("V_FIELD({t}, l_, {})[i_]", rows.offset(f + j));
+                        let v = if *vec { format!("a{i}_.{axis}") } else { format!("a{i}_") };
+                        // nobody has seen what is new, so there is nothing to put back
+                        let set = if at.is_some() {
+                            self.set(rows.fields[*f].store, &to, &v)
+                        } else {
+                            format!("{to} = {v};")
+                        };
+                        let _ = write!(then, " {set}");
+                    }
+                }
+                let list = self.place(list, 0, line);
+                let i = match at {
+                    Some(at) => format!("v_at(w, l_, {}, {line})", self.expr(at, line)),
+                    None => format!("w->rt->one_more(w, l_, &rows{r})"),
+                };
+                self.line(line, &format!("{{ {first}VItems *const l_ = &{list}; const int64_t i_ = {i};{then} }}"))
+            }
             St::Break => match self.out_of.last() {
                 Some(Some(n)) => self.line(line, &format!("goto out{n}_;")),
                 _ => self.line(line, "break;"),
@@ -586,6 +686,15 @@ impl C<'_> {
                 format!("{{ const {t} n_ = {x}; w->rt->{what}(w, &{p}, &n_, {kind}); }}")
             }
             Act::Empty(p) => format!("w->rt->empty(w, &{});", self.place(p, 0, line)),
+            Act::Resize(p, n) => {
+                let rows = match self.p.kinds[p.at[0].0].columns[p.at[0].1].store {
+                    Store::Parts(r) => format!("rows{r}"),
+                    Store::Nums => "V_ROWS_OF_NUMBERS".into(),
+                    _ => "V_ROWS_OF_VECTORS".into(),
+                };
+                let (n, p) = (self.expr(n, line), self.place(p, 0, line));
+                format!("w->rt->resize(w, &{p}, {n}, &{rows}, {line});")
+            }
             Act::Start(who, to, args) => {
                 let args: Vec<String> = args.iter().map(|a| self.expr(a, line)).collect();
                 let one = |c: &Self, k: usize, i: usize, owner: &str| {
@@ -636,6 +745,26 @@ impl C<'_> {
             Store::Nums => ("float", "V_NUMS"),
             Store::Vecs => ("VVec", "V_VECS"),
             _ => ("VLink", "V_LINKS"),
+        }
+    }
+    fn item_store(&self, i: &Item) -> Store {
+        match (self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store, i.field) {
+            (Store::Parts(r), Some(f)) => self.p.rows[r].fields[f].store,
+            _ => Store::Num,
+        }
+    }
+    /// One single value in a list, or one of the three of a vector.
+    fn item_at(&mut self, i: &Item, axis: usize, line: u32) -> String {
+        let store = self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store;
+        let (list, field) = (self.place(&i.list, 0, line), i.field.unwrap_or(0) + axis);
+        let at = format!("v_at(w, &{list}, {}, {line})", self.expr(&i.at, line));
+        match store {
+            Store::Parts(r) => {
+                let t = stored(self.item_store(i));
+                format!("V_FIELD({t}, &{list}, {})[{at}]", self.p.rows[r].offset(field))
+            }
+            Store::Vecs => format!("((float *){list}.at)[{at} * 3 + {field}]"),
+            _ => format!("((float *){list}.at)[{at}]"),
         }
     }
     /// One single value, or one of the three of a vector.
@@ -768,10 +897,11 @@ impl C<'_> {
                 let l = e!(l);
                 self.is_one(kinds, &l)
             }
-            Expr::Length(p) => {
-                let kind = self.item(p).1;
-                format!("w->rt->length(w, &{}, {kind})", self.place(p, 0, line))
+            // whoever is gone does not count
+            Expr::Length(p) if self.p.kinds[p.at[0].0].columns[p.at[0].1].store == Store::Links => {
+                format!("w->rt->length(w, &{})", self.place(p, 0, line))
             }
+            Expr::Length(p) => format!("(float){}.count", self.place(p, 0, line)),
             Expr::HowMany(kinds) => {
                 let all: Vec<_> = kinds.iter().map(|k| format!("w->kinds[b->rows[{k}]].alive")).collect();
                 format!("(float)({})", all.join(" + "))
@@ -804,8 +934,12 @@ impl C<'_> {
                 let (name, shown) = (Quoted(&c.name), Quoted(&c.shown));
                 let _ = writeln!(
                     o,
-                    "    {{ {name}, {shown}, {}, {}, {}, {}, {first}, {tick} }},",
-                    c.store as u8, c.role as u8, c.tuning as u8, c.line
+                    "    {{ {name}, {shown}, {}, {}, {}, {}, {first}, {tick}{} }},",
+                    code(c.store),
+                    c.role as u8,
+                    c.tuning as u8,
+                    c.line,
+                    if let Store::Parts(r) = c.store { format!(", &rows{r}") } else { String::new() }
                 );
             }
             o += "    { 0 }\n};\n"

@@ -20,6 +20,7 @@ typedef struct Col {
     int store, role, tuning;
     float first;
     int64_t tick;
+    VRows rows; /* for a list of parts, with names of its own */
 } Col;
 typedef struct Kind {
     char name[64];
@@ -74,6 +75,7 @@ typedef struct World {
     jmp_buf stop;
     int fault_line;
     const char *why;
+    char why_text[96];
     int undo;
 } World;
 
@@ -87,7 +89,7 @@ static void *more(void *old, size_t n) {
     if (!p) { fputs("Juke: out of memory\n", stderr); abort(); }
     return p;
 }
-static const size_t WIDTH[] = { sizeof(float), sizeof(_Bool), sizeof(VLink), sizeof(int64_t), sizeof(VList), sizeof(VItems), sizeof(VItems), sizeof(VItems) };
+static const size_t WIDTH[] = { sizeof(float), sizeof(_Bool), sizeof(VLink), sizeof(int64_t), sizeof(VList), sizeof(VItems), sizeof(VItems), sizeof(VItems), sizeof(VItems) };
 /* Room for one more at the end of an array. */
 #define ROOM(at, count, room) do { if ((count) == (room)) { (room) = (room) ? (room) * 2 : 16; (at) = more((at), (size_t)(room) * sizeof *(at)); } } while (0)
 #define NUM(col, row) (((float *)(col)->c.data)[row])
@@ -600,16 +602,63 @@ static int has(VWorld *v, const VItems *l, const void *item, int what) {
     spend(v, l);
     return find_item(l, item, what) >= 0;
 }
-static float length(VWorld *v, const VItems *l, int what) {
-    if (what != V_LINKS) return (float)l->count;
+static float length(VWorld *v, const VItems *l) {
     spend(v, l);
     int n = 0;
     for (int i = 0; i < l->count; i++) n += v_exists(v, LINK(l, i));
     return (float)n;
 }
 
+/* --- parts in lists ------------------------------------------------------------------------------------------------ */
+static V_NEVER_BACK void no_item(VWorld *v, int line, int64_t at, int count) {
+    World *w = (World *)v;
+    if (count) snprintf(w->why_text, sizeof w->why_text, "There is no item %d in this list. It has %d, and the first one is 0", (int)at, count);
+    else snprintf(w->why_text, sizeof w->why_text, "There is no item %d in this list. It is empty", (int)at);
+    fault(v, line, w->why_text);
+}
+static size_t wide(int store) { return store == V_VECS ? sizeof(VVec) : WIDTH[store]; }
+static char *array_of(const VItems *l, const VFieldInfo *f) { return (char *)l->at + (size_t)l->room * f->offset; }
+/* What these items begin with. */
+static void begin_with(const VItems *l, const VFieldInfo *f, int from, int to) {
+    char *at = array_of(l, f);
+    if (f->store == V_NUM && f->first != 0) for (int i = from; i < to; i++) ((float *)(void *)at)[i] = f->first;
+    else if (f->store == V_BOOL) memset(at + from, f->first != 0, (size_t)(to - from));
+    else memset(at + (size_t)from * wide(f->store), 0, (size_t)(to - from) * wide(f->store));
+}
+/* Another piece of memory for a list, with everything that was in it. */
+static void move_list(World *w, VItems *l, const VRows *r, int room) {
+    VItems new = { get((size_t)room * r->size), l->count, room };
+    for (int i = 0; l->count && i < r->count; i++)
+        memcpy(array_of(&new, &r->fields[i]), array_of(l, &r->fields[i]), (size_t)l->count * wide(r->fields[i].store));
+    spend(&w->v, l);
+    later(w, l->at, w->v.careful ? new.at : NULL);
+    KEEP(w, *l);
+    *l = new;
+}
+static int one_more(VWorld *v, VItems *l, const VRows *r) {
+    World *w = (World *)v;
+    if (l->count == l->room) move_list(w, l, r, l->room ? l->room * 2 : 4);
+    KEEP(w, l->count);
+    return l->count++;
+}
+static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
+    World *w = (World *)v;
+    if (!(want >= 0 && want <= V_MOST_ITEMS) || (float)(int32_t)want != want) fault(v, line, "A list cannot be this long");
+    const int count = (int32_t)want, before = l->count;
+    v->budget -= count >> 3;
+    if (count > l->room) move_list(w, l, r, count);
+    /* what is behind the end can be written over later in this step */
+    for (int i = 0; i < r->count && count < before; i++) {
+        const size_t size = wide(r->fields[i].store);
+        v_keep(v, array_of(l, &r->fields[i]) + (size_t)count * size, (size_t)(before - count) * size);
+    }
+    KEEP(w, l->count);
+    l->count = count;
+    for (int i = 0; i < r->count && count > before; i++) begin_with(l, &r->fields[i], before, count);
+}
+
 static const VRt RT = { fault, keep_more, finish_step, holds, add_effect, amount, start, stop, need, say,
-                        cue, make, destroy, copy, add, remove_item, empty, has, length };
+                        cue, make, destroy, copy, add, remove_item, empty, has, length, one_more, resize, no_item };
 
 /* --- time ----------------------------------------------------------------------------------------------------- */
 static void clear_order(World *w) {
@@ -928,6 +977,46 @@ static int refuse(World *w, VRefusal *why, const char *kind, const char *field, 
     }
     return 0;
 }
+static char *own_text(const char *from) { size_t n = strlen(from) + 1; return memcpy(get(n), from, n); }
+static void free_rows(const VRows *r) {
+    for (int i = 0; i < r->count; i++) free((void *)r->fields[i].name), free((void *)r->fields[i].shown);
+    free((void *)r->fields);
+}
+static VRows own_rows(const VRows *from) {
+    VFieldInfo *fields = get((size_t)from->count * sizeof *fields);
+    for (int i = 0; i < from->count; i++) {
+        fields[i] = from->fields[i];
+        fields[i].name = own_text(from->fields[i].name), fields[i].shown = own_text(from->fields[i].shown);
+    }
+    return (VRows){ from->count, from->size, fields };
+}
+static const VFieldInfo *field_info(const VRows *r, const char *name) {
+    for (int i = 0; i < r->count; i++) if (!strcmp(r->fields[i].name, name)) return &r->fields[i];
+    return NULL;
+}
+static int same_rows(const VRows *a, const VRows *b) {
+    int same = a->count == b->count;
+    for (int i = 0; same && i < a->count; i++) same = !strcmp(a->fields[i].name, b->fields[i].name) && a->fields[i].store == b->fields[i].store;
+    return same;
+}
+/* An edit has changed what a part in a list holds. Fields that are still there keep their values, and new ones begin. */
+static void change_rows(Col *c, const VRows *new, int lists) {
+    if (same_rows(&c->rows, new)) lists = 0;
+    for (int row = 0; row < lists; row++) {
+        VItems *l = &((VItems *)c->c.data)[row], to = { NULL, l->count, l->count };
+        if (!l->at) continue;
+        to.at = get((size_t)to.room * new->size);
+        for (int i = 0; i < new->count; i++) {
+            const VFieldInfo *f = &new->fields[i], *old = field_info(&c->rows, f->name);
+            if (old && old->store == f->store) memcpy(array_of(&to, f), array_of(l, old), (size_t)l->count * wide(f->store));
+            else begin_with(&to, f, 0, l->count);
+        }
+        free(l->at);
+        *l = to;
+    }
+    free_rows(&c->rows);
+    c->rows = own_rows(new);
+}
 static Col *new_col(const VColumnInfo *x, int room) {
     Col *c = get(sizeof *c);
     COPY(c->name, x->name);
@@ -937,12 +1026,14 @@ static Col *new_col(const VColumnInfo *x, int room) {
     c->tuning = x->tuning;
     c->c.data = get((size_t)room * WIDTH[c->store]);
     if (c->tuning) c->c.own = get((size_t)room);
+    if (x->rows) c->rows = own_rows(x->rows);
     return c;
 }
 static void drop_col(const Col *c, int rows) {
     for (int i = 0; i < rows; i++) drop_cell(c, i);
     free(c->c.data);
     free(c->c.own);
+    free_rows(&c->rows);
 }
 static const VKindInfo *kind_info(const VGame *g, const char *name) {
     for (int i = 0; i < g->kind_count; i++) if (!strcmp(g->kinds[i].name, name)) return &g->kinds[i];
@@ -987,6 +1078,17 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
             if (strcmp(n->shown, c->shown) || n->store != c->store) {
                 snprintf(why->message, sizeof why->message, "%s.%s changed from %s to %s, which needs a migration", old->name, c->name, c->shown, n->shown);
                 return refuse(w, why, old->name, c->name, NULL, n->line);
+            }
+            for (int f = 0; f < c->rows.count; f++) {
+                const VFieldInfo *was = &c->rows.fields[f], *is = field_info(n->rows, was->name);
+                if (!is || !strcmp(is->shown, was->shown)) continue;
+                snprintf(why->message, sizeof why->message, "%s.%s: %s changed from %s to %s, which needs a migration", old->name, c->name, was->name, was->shown, is->shown);
+                return refuse(w, why, old->name, c->name, NULL, n->line);
+            }
+            VTask *t = c->rows.count && !same_rows(&c->rows, n->rows) ? who_uses(w, k, c) : NULL;
+            if (t) {
+                snprintf(why->message, sizeof why->message, "%s.%s", old->name, c->name);
+                return refuse(w, why, old->name, c->name, t, n->line);
             }
             if (n->tuning != c->tuning) {
                 snprintf(why->message, sizeof why->message, "%s.%s cannot switch between tuning and state while the game runs", old->name, c->name);
@@ -1035,6 +1137,7 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
             int is_new = !cols[i];
             if (is_new) cols[i] = new_col(x, old->room);
             Col *c = cols[i];
+            if (x->rows && !is_new) change_rows(c, x->rows, v->kinds[k].rows);
             c->first = x->first;
             c->tick = x->tick;
             if (old->role[x->role] < 0) old->role[x->role] = i;
@@ -1131,17 +1234,50 @@ V_EXPORT void *vr_field(const World *w, VLink who, const char *name, int *store)
     *store = c->store;
     return (char *)c->c.data + (size_t)row * WIDTH[c->store];
 }
-/* The same for a list. Links in it can lead to someone who is gone. */
+/* For `sprites.place.x`: the list `sprites`, its column, and the field `place.x`. */
+static VItems *field_of(const World *w, VLink who, const char *name, Col **c, const VFieldInfo **f) {
+    char list[96];
+    int row;
+    COPY(list, name);
+    for (char *dot; (dot = strrchr(list, '.'));) {
+        *dot = 0;
+        if (!(*c = col_of(w, who, list, &row)) || (*c)->store != V_PARTS) continue;
+        *f = field_info(&(*c)->rows, name + (dot - list) + 1);
+        return *f ? &((VItems *)(*c)->c.data)[row] : NULL;
+    }
+    return NULL;
+}
+/* The same for a list, or for one field of a list of parts. Links in it can lead to someone who is gone. */
 V_EXPORT const void *vr_list(const World *w, VLink who, const char *name, int *store, size_t *count) {
     int row;
     Col *c = col_of(w, who, name, &row);
     *count = 0;
     *store = -1;
-    if (!c || c->store < V_NUMS) return NULL;
-    const VItems *l = &((const VItems *)c->c.data)[row];
-    *store = c->store;
+    if (c && c->store >= V_NUMS) {
+        const VItems *l = &((const VItems *)c->c.data)[row];
+        *store = c->store;
+        *count = (size_t)l->count;
+        return l->at;
+    }
+    const VFieldInfo *f;
+    const VItems *l = field_of(w, who, name, &c, &f);
+    if (!l) return NULL;
+    *store = f->store;
     *count = (size_t)l->count;
-    return l->at;
+    return array_of(l, f);
+}
+/* Gives a list of numbers, or a field of a list of parts, these values. The list is as long as that from then on. */
+V_EXPORT int vr_set_list(World *w, VLink who, const char *name, const float *from, size_t count) {
+    int row;
+    Col *c = col_of(w, who, name, &row);
+    const VFieldInfo *f = &v_a_number;
+    VItems *l = c && c->store == V_NUMS ? &((VItems *)c->c.data)[row] : NULL;
+    if (!l) l = field_of(w, who, name, &c, &f);
+    if (!l || f->store != V_NUM || count > (size_t)V_MOST_ITEMS) return 0;
+    w->v.budget = 0; /* nobody counts what the world outside does */
+    resize(&w->v, l, (float)count, c->store == V_NUMS ? &V_ROWS_OF_NUMBERS : &c->rows, 0);
+    if (count) memcpy(array_of(l, f), from, count * sizeof(float));
+    return 1;
 }
 /* Everyone of a kind, the oldest first. Gives back how many there are, and writes as many as there is room for. */
 V_EXPORT size_t vr_all(const World *w, const char *kind, VLink *to, size_t room) {
@@ -1247,6 +1383,15 @@ static uint64_t mix_items(uint64_t h, const World *w, const VItems *l, int what)
     }
     return mix_whole(h, -1);
 }
+static uint64_t mix_rows(uint64_t h, const World *w, const VItems *l, const VRows *r) {
+    for (int i = 0; i < r->count; i++) {
+        const VFieldInfo *f = &r->fields[i];
+        const char *at = array_of(l, f);
+        for (int j = 0; j < l->count; j++)
+            h = f->store == V_NUM ? mix_float(h, ((const float *)(const void *)at)[j]) : f->store == V_BOOL ? mix_whole(h, at[j] != 0) : mix_link(h, w, ((const VLink *)(const void *)at)[j]);
+    }
+    return mix_whole(h, l->count);
+}
 static uint64_t mix_task(uint64_t h, const World *w, const VTask *t) {
     h = mix_link(mix_text(mix_whole(h, (int64_t)t->bound->game->code), t->info->name), w, t->owner);
     h = mix_whole(mix_whole(mix_whole(h, t->wake), t->stepped), t->state);
@@ -1287,6 +1432,7 @@ V_EXPORT uint64_t vr_hash(World *w) {
                 case V_LINK: h = mix_link(h, w, *(const VLink *)(const void *)data); break;
                 case V_TICK: h = mix_whole(h, *(const int64_t *)(const void *)data); break;
                 case V_LIST: h = mix_effects(h, w, (const void *)data); break;
+                case V_PARTS: h = mix_rows(h, w, (const void *)data, &c->rows); break;
                 default: h = mix_items(h, w, (const void *)data, c->store);
                 }
                 /* a value of its own stays when the default changes */

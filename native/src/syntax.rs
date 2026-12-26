@@ -28,9 +28,9 @@ pub enum Tok {
     End,
 }
 const UNITS: [&str; 5] = ["m/s^2", "m/s", "ms", "s", "m"];
-const OPS: [&str; 24] = [
+const OPS: [&str; 26] = [
     "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "<", ">", "=", ".", ",", ":", "?", "(", ")",
-    "{", "}", "^",
+    "{", "}", "[", "]", "^",
 ];
 fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
     let mut out = vec![];
@@ -107,6 +107,10 @@ pub enum Ex {
     Bin(&'static str, Box<Expr>, Box<Expr>),
     /// `make Gem(worth: 5) at place`: what, its first values, and where.
     Make(Name, Vec<(Name, Expr)>, Option<Box<Expr>>),
+    /// `sprites[3]`
+    At(Box<Expr>, Box<Expr>),
+    /// `Sprite(image: 3)`: a part for a list, and its first values.
+    New(Name, Vec<(Name, Expr)>),
 }
 /// What a `for each` goes through.
 #[derive(Clone, Debug)]
@@ -345,6 +349,11 @@ impl Parser {
             self.end_of_line()?
         }
     }
+    /// Whether this is `(max: 60` or the like, and not `(60`.
+    fn names_values(&self) -> bool {
+        let mut next = self.toks[self.i + 1..].iter().map(|t| &t.0).skip_while(|t| **t == Tok::Line);
+        self.is("(") && matches!(next.next(), Some(Tok::Name(_))) && next.next() == Some(&Tok::Op(":"))
+    }
     /// `(max: 60, speed: 3m/s)`, or nothing.
     fn given(&mut self) -> Res<Vec<(Name, Expr)>> {
         if !self.take("(") {
@@ -521,6 +530,13 @@ impl Parser {
             let at = self.at();
             if self.take(".") {
                 x = Expr { at, kind: Ex::Dot(Box::new(x), self.any_name()?) }
+            } else if self.take("[") {
+                x = Expr { at, kind: Ex::At(Box::new(x), Box::new(self.expr()?)) };
+                self.want("]")?
+            } else if self.names_values()
+                && let Ex::Name(n) = &x.kind
+            {
+                x = Expr { at: x.at, kind: Ex::New(n.clone(), self.given()?) }
             } else if self.take("(") {
                 x = Expr { at, kind: Ex::Call(Box::new(x), self.list(")", |p| p.expr())?) }
             } else {
