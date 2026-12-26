@@ -243,6 +243,19 @@ const TUNING: [&str; 7] =
     ["run_speed", "jump_speed", "gravity", "dash_distance", "dash_time", "coyote_time", "jump_buffer"];
 
 /// Players that run, jump, dash, come and go, while somebody edits the code and the numbers of single players.
+/// Next to some files of this runtime there is one of Juke with the same name, and each is another language to the other.
+#[test]
+fn a_file_of_the_reference_is_not_taken_for_juke() {
+    for (old, new) in [
+        (PLAYER[0], PLAYER[1]),
+        (include_str!("../../bench/guards.vol"), include_str!("../../../../benchmarks/gameplay/guards.jk")),
+        (include_str!("../../bench/sparks.vol"), include_str!("../../../../benchmarks/gameplay/sparks.jk")),
+    ] {
+        assert!(native::check::check(new).is_ok() && native::check::check(old).is_err());
+        assert!(World::new(old, 60, 8).is_ok() && World::new(new, 60, 8).is_err());
+    }
+}
+
 #[test]
 fn the_jump_lab_moves_the_same_bit_for_bit() {
     let mut r = Rng(0x9e37_79b9_7f4a_7c15);

@@ -18,9 +18,12 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo test --workspace --locked
-      - name: Compare the C host with the browser version
+      - name: Play a whole game from plain C, and make every wrong call
         if: runner.os == 'Linux'
         run: ./check.sh
+      - name: Check that what came before Juke still does what it did
+        if: runner.os == 'Linux'
+        run: ./history/check.sh
       - name: Check that every trial task can be done in every version
         if: runner.os == 'Linux'
         run: ./history/trial/check-solutions.sh

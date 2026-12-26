@@ -1,0 +1,211 @@
+/* Every wrong call must return an error, never crash. All of c_api/include/juke.h, with the files of two examples:
+ * misuse examples/player.jk examples/gems/gems.jk
+ * history/c_host/misuse.c makes the first part of these calls to the library under its old names. */
+#include "../include/juke.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#define EXPECT(call, want) do { long got = (long)(call); if (got != (long)(want)) { fprintf(stderr, "line %d: got %ld, wanted %ld\n", __LINE__, got, (long)(want)); bad++; } } while (0)
+#define TEXT(s) (s), strlen(s)
+
+static float number(juke_world *w, juke_handle who, const char *field) {
+    float v = NAN;
+    juke_get(w, who, TEXT(field), &v);
+    return v;
+}
+/* What every host needs: opening a world, one object, ticks, tuning, live edits and messages. */
+static int one_player(const char *src, size_t n) {
+    int bad = 0;
+    juke_world *w = NULL;
+    juke_diagnostic why;
+    juke_handle a, b;
+    const juke_move *m;
+    juke_message msg;
+    juke_tuning t;
+    size_t k;
+    float v;
+    uint32_t own;
+    EXPECT(juke_world_create(NULL, 4, 60, 8, &w, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_world_create(src, n, 0, 8, &w, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_world_create(src, n, 60, 8, NULL, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_world_create("part", 4, 60, 8, &w, NULL), JUKE_BAD_CODE);
+    EXPECT(w == NULL, 1);
+    EXPECT(juke_check("\xff\xfe", 2, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_check("", 0, &why), JUKE_BAD_CODE);
+    EXPECT(juke_world_create(src, n, 60, 8, &w, &why), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("Nobody"), TEXT("A"), 1, &a), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_spawn(w, TEXT("tuning"), TEXT("A"), 1, &a), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_spawn(w, TEXT("Player"), TEXT("A"), 1, &a), JUKE_OK);
+    juke_input in = { a, NAN, 0, 0 };
+    EXPECT(juke_tick(w, &in, 1), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_tick(w, NULL, 1), JUKE_BAD_ARGUMENT);
+    in.move_x = 1;
+    in.flags = 0xffffffffu;
+    EXPECT(juke_tick(w, &in, 1), JUKE_OK);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    EXPECT(juke_moves(w, &m, &k), JUKE_OK);
+    EXPECT(k, 1);
+    EXPECT(juke_moves(w, NULL, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_set_override(w, a, TEXT("jump_speed"), INFINITY), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_set_override(w, a, TEXT("nope"), 1), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_get_tuning(w, a, TEXT("jump_speed"), &v, &own), JUKE_OK);
+    EXPECT(own, 0);
+    EXPECT(juke_tuning_count(w), 7);
+    EXPECT(juke_tuning_at(w, 7, &t), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_tuning_at(w, 1, &t), JUKE_OK);
+    EXPECT(strcmp(t.name, "jump_speed") || strcmp(t.type, "a speed"), 0);
+    EXPECT(juke_despawn(w, a), JUKE_OK);
+    EXPECT(juke_despawn(w, a), JUKE_STALE_HANDLE);
+    EXPECT(juke_spawn(w, TEXT("Player"), TEXT("B"), 2, &b), JUKE_OK);
+    EXPECT(juke_get_tuning(w, a, TEXT("jump_speed"), &v, &own), JUKE_STALE_HANDLE);
+    in.object = a;
+    EXPECT(juke_tick(w, &in, 1), JUKE_STALE_HANDLE);
+    in.object = (juke_handle){ 4000000000u, 1 };
+    EXPECT(juke_tick(w, &in, 1), JUKE_STALE_HANDLE);
+    in.object = b;
+    EXPECT(juke_tick(w, &in, 1), JUKE_OK);
+    static char deep[40000];
+    size_t d = (size_t)snprintf(deep, sizeof deep, "object X {\nx = ");
+    memset(deep + d, '(', 30000);
+    EXPECT(juke_reload(w, deep, d + 30000, &why), JUKE_BAD_CODE);
+    EXPECT(strstr(why.message, "nested too deeply") != NULL, 1);
+    static char wide[40000];
+    d = (size_t)snprintf(wide, sizeof wide, "object X {\n");
+    memset(wide + d, 'a', 30000);
+    EXPECT(juke_reload(w, wide, d + 30000, &why), JUKE_BAD_CODE);
+    EXPECT(memchr(why.message, 0, sizeof why.message) != NULL, 1);
+    EXPECT(juke_reload(NULL, src, n, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_tick(NULL, NULL, 0), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_next_message(w, NULL), 0);
+    EXPECT(juke_next_message(NULL, &msg), 0);
+    EXPECT(juke_next_ending(w, NULL), 0);
+    EXPECT(juke_next_ending(NULL, &msg), 0);
+    EXPECT(juke_next_ending(w, &msg), 1);
+    EXPECT(strcmp(msg.text, "dash on A stopped: A is gone"), 0);
+    EXPECT(juke_next_ending(w, &msg), 0);
+    EXPECT(juke_live_tasks(NULL), 0);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    juke_world_destroy(w);
+    juke_world_destroy(NULL);
+    return bad;
+}
+/* What a whole game needs: objects that it makes and destroys, events, and reading what is there. */
+static int whole_game(const char *src, size_t n) {
+    int bad = 0;
+    juke_world *w = NULL;
+    juke_diagnostic why;
+    juke_handle game;
+    const juke_event *e;
+    const juke_object *o;
+    const float *x;
+    size_t k;
+    float v;
+    EXPECT(juke_open(src, n, &(juke_options){ .ticks_per_second = 5000 }, &w, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_open("object", 6, NULL, &w, &why), JUKE_BAD_CODE);
+    EXPECT(juke_open(src, n, &(juke_options){ .max_objects = 1 }, &w, &why), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("Game"), TEXT("Game"), 7, &game), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("Gem"), TEXT("Gem"), 7, &game), JUKE_BAD_ARGUMENT); /* the level is full */
+    EXPECT(juke_get(w, game, TEXT("wave"), NULL), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_get(w, game, TEXT("waves of water"), &v), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_get(w, game, TEXT("hero"), &v), JUKE_BAD_ARGUMENT); /* a link is not a number */
+    EXPECT(juke_get(w, (juke_handle){ 0, 9 }, TEXT("wave"), &v), JUKE_STALE_HANDLE);
+    EXPECT(juke_set(w, game, TEXT("wave"), INFINITY), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_set(w, game, TEXT("won"), 0.5f), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_set(w, game, TEXT("won"), 1), JUKE_OK);
+    EXPECT(number(w, game, "won"), 1);
+    EXPECT(juke_objects(w, TEXT("Game"), &o, &k), JUKE_OK);
+    EXPECT(k == 1 && o[0].host_id == 7, 1);
+    EXPECT(juke_set_host_id(w, game, 8), JUKE_OK);
+    EXPECT(juke_set_host_id(w, (juke_handle){ 5, 5 }, 8), JUKE_STALE_HANDLE);
+    EXPECT(juke_objects(w, TEXT("Nobody"), &o, &k), JUKE_OK);
+    EXPECT(k, 0);
+    EXPECT(juke_objects(w, TEXT("Game"), NULL, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_numbers(w, TEXT("Wolf"), TEXT("foe.body.place.x"), &x, &k), JUKE_OK);
+    EXPECT(k, 0);
+    EXPECT(juke_numbers(w, TEXT("Wolf"), TEXT("foe"), &x, &k), JUKE_BAD_ARGUMENT);
+    const float *at[3];
+    EXPECT(juke_places(w, TEXT("Game"), at, &k), JUKE_BAD_ARGUMENT); /* it has no body */
+    EXPECT(juke_places(w, TEXT("Wolf"), NULL, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_places(w, TEXT("Wolf"), at, &k), JUKE_OK);
+    EXPECT(juke_radii(w, TEXT("Game"), &x, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_radii(w, TEXT("Wolf"), NULL, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_radii(w, TEXT("Wolf"), &x, &k), JUKE_OK);
+    EXPECT(juke_events(w, NULL, &k), JUKE_BAD_ARGUMENT);
+    /* wolves and archers both have a wind_up, and only the hero has a reload */
+    int found = 0;
+    for (size_t i = 0; i < juke_tuning_count(w); i++) {
+        juke_tuning t;
+        EXPECT(juke_tuning_at(w, i, &t), JUKE_OK);
+        found += !strcmp(t.name, "Wolf.wind_up") + !strcmp(t.name, "Archer.wind_up") + !strcmp(t.name, "reload");
+    }
+    EXPECT(found, 3);
+    uint32_t own;
+    EXPECT(juke_get_tuning(w, game, TEXT("Game.waves"), &v, &own), JUKE_OK);
+    EXPECT(juke_get_tuning(w, game, TEXT("Wolf.wind_up"), &v, &own), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_set_override(w, game, TEXT("Game.waves"), 3), JUKE_OK);
+    EXPECT(juke_get_tuning(w, game, TEXT("waves"), &v, &own), JUKE_OK);
+    EXPECT(v == 3 && own == 1, 1);
+    /* a level without room for a hero: the step fails, says so, and nobody was made */
+    EXPECT(juke_tick(w, &(juke_input){ game, 0, 0, JUKE_JUMP_PRESSED }, 1), JUKE_OK);
+    EXPECT(juke_events(w, &e, &k), JUKE_OK);
+    EXPECT(k, 0);
+    juke_message m;
+    EXPECT(juke_next_message(w, &m), 1);
+    EXPECT(strstr(m.text, "Too many objects are in the level") != NULL, 1);
+    EXPECT(number(w, game, "playing"), 0);
+    juke_world_destroy(w);
+    return bad;
+}
+
+/* Lists of numbers and of parts, read and filled from outside. */
+static int lists(void) {
+    int bad = 0;
+    const char *src = "part Dot { x = 1m\n seen = true\n who: Page? }\nobject Page {\n dots: list of Dot\n marks: list of number\n n = 0\n"
+                      " on update { n = 0\n for each d in dots { n += d.x / 1m\n marks.add(n) } }\n}";
+    juke_world *w = NULL;
+    juke_diagnostic why;
+    juke_handle page;
+    const float *x, new[3] = { 1, 2, 4 };
+    size_t k;
+    EXPECT(juke_open(src, strlen(src), NULL, &w, &why), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("Page"), TEXT("Page"), 0, &page), JUKE_OK);
+    EXPECT(juke_list(w, page, TEXT("dots.x"), &x, &k), JUKE_OK);
+    EXPECT(k, 0);
+    EXPECT(juke_set_list(w, page, TEXT("dots.x"), new, 3), JUKE_OK);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    EXPECT(juke_list(w, page, TEXT("marks"), &x, &k), JUKE_OK);
+    EXPECT(k == 3 && x[0] == 1 && x[1] == 3 && x[2] == 7, 1);
+    EXPECT(juke_list(w, page, TEXT("dots"), &x, &k), JUKE_BAD_ARGUMENT); /* one of its fields has to be named */
+    EXPECT(juke_list(w, page, TEXT("dots.seen"), &x, &k), JUKE_BAD_ARGUMENT); /* not a number */
+    EXPECT(juke_list(w, page, TEXT("dots.who"), &x, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_list(w, page, TEXT("dots.y"), &x, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_list(w, page, TEXT("n"), &x, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_list(w, page, TEXT("dots.x"), NULL, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_list(w, page, NULL, 3, &x, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_list(NULL, page, TEXT("dots.x"), &x, &k), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_list(w, (juke_handle){ 7, 7 }, TEXT("dots.x"), &x, &k), JUKE_STALE_HANDLE);
+    EXPECT(juke_set_list(w, (juke_handle){ 7, 7 }, TEXT("dots.x"), new, 3), JUKE_STALE_HANDLE);
+    EXPECT(juke_set_list(w, page, TEXT("dots.seen"), new, 3), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_set_list(w, page, TEXT("dots.x"), NULL, 3), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_set_list(w, page, TEXT("dots.x"), new, (size_t)1 << 40), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_set_list(w, page, TEXT("marks"), NULL, 0), JUKE_OK);
+    EXPECT(juke_list(w, page, TEXT("marks"), &x, &k), JUKE_OK);
+    EXPECT(k, 0);
+    juke_world_destroy(w);
+    return bad;
+}
+static size_t file(const char *path, char *into, size_t room) {
+    FILE *f = path ? fopen(path, "rb") : NULL;
+    if (!f) return 0;
+    const size_t n = fread(into, 1, room, f);
+    fclose(f);
+    return n;
+}
+int main(int argc, char **argv) {
+    static char player[1 << 16], game[1 << 16];
+    const size_t n = file(argc > 2 ? argv[1] : NULL, player, sizeof player), m = file(argc > 2 ? argv[2] : NULL, game, sizeof game);
+    if (!n || !m) return fprintf(stderr, "misuse examples/player.jk examples/gems/gems.jk\n"), 2;
+    const int bad = one_player(player, n) + whole_game(game, m) + lists();
+    puts(bad ? "FAILED" : "Every wrong call through juke.h was refused.");
+    return bad != 0;
+}

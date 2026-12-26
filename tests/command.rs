@@ -10,7 +10,14 @@ fn juke(args: &[&str]) -> (i32, String, String) {
 
 #[test]
 fn checking_a_file_says_that_it_is_fine_or_what_is_wrong_and_where() {
-    for file in ["examples/gems/gems.jk", "examples/player.jk", "tests/replay.jk", "benchmarks/gameplay/guards.jk"] {
+    for file in [
+        "examples/player.jk",
+        "examples/gems/gems.jk",
+        "benchmarks/gameplay/guards.jk",
+        "benchmarks/gameplay/sparks.jk",
+        "benchmarks/sprites/painter.jk",
+        "tests/replay.jk",
+    ] {
         assert_eq!(juke(&["check", file]), (0, format!("{file} is fine\n"), "".into()));
     }
     let bad = std::env::temp_dir().join(format!("juke-command-{}.jk", std::process::id()));
@@ -23,18 +30,15 @@ fn checking_a_file_says_that_it_is_fine_or_what_is_wrong_and_where() {
     assert!(code == 2 && out.is_empty() && why.starts_with(&format!("cannot read {name}: ")), "{why}");
 }
 
-/// Next to some files there is one of the reference runtime with the same name, and it is another language to `juke`.
+/// The language from before Juke is another language to `juke`. history/runtime/src/vm/native.rs tries its real files.
 #[test]
 fn a_file_of_the_reference_is_not_taken_for_juke() {
-    for (new, old) in [
-        ("examples/player.jk", "history/game/player.vol"),
-        ("benchmarks/gameplay/guards.jk", "history/runtime/bench/guards.vol"),
-        ("benchmarks/gameplay/sparks.jk", "history/runtime/bench/sparks.vol"),
-    ] {
-        assert_eq!(juke(&["check", new]).0, 0);
-        let (code, _, why) = juke(&["check", old]);
-        assert!(code == 1 && why.starts_with(&format!("{old}:")), "{why}");
-    }
+    let old = std::env::temp_dir().join(format!("juke-command-{}.vol", std::process::id()));
+    std::fs::write(&old, "play module lab\n@tuning\nstruct Tuning {\n    run_speed: Speed = 6mps\n}\n").unwrap();
+    let name = old.to_str().unwrap();
+    let why = format!("{name}:2:1: @ does not belong here\n");
+    assert_eq!(juke(&["check", name]), (1, "".into(), why));
+    std::fs::remove_file(&old).unwrap();
 }
 
 #[test]
