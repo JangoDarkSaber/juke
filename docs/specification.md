@@ -217,7 +217,7 @@ A function can call itself, if a `return` further up has said what it gives back
 | | |
 | --- | --- |
 | `let way = target - place` | A new local. It can be changed later, and is known until the end of its block. `none` alone does not say to what kind it leads, so a local cannot begin with it |
-| `x = 1`, `x += 1`, `-=`, `*=`, `/=` | Changes a local, a field, a field of somebody else, one axis of a vector, or something in a list |
+| `x = 1`, `x += 1`, `-=`, `*=`, `/=` | Changes a local, a field, a field of somebody else, one axis of a vector, or something in a list. Nothing else can be changed, such as what a call gives back |
 | `if a { ... } else if b { ... } else { ... }` | `else` can stand on the next line |
 | `while a { ... }` | Asks before every turn. `while true` needs a `wait`, a `break` or a `return` inside |
 | `for each i in 1 to 5 { ... }` | 1, 2, 3, 4, 5. Both ends are worked out once. If the first is larger, there is no turn. Changing `i` does not change the next turn |
@@ -366,7 +366,7 @@ object Bird {
 }
 ```
 
-`make Bird(name: value)` makes an object. In brackets stand first values for its own fields, and tuning values that belong to this one from then on. Fields of its parts, lists and the library's types cannot be given. `at` says where, and needs a [Body](#body). It gives back a link, and can stand alone.
+`make Bird(name: value)` makes an object. In brackets stand first values for its own fields, and tuning values that belong to this one from then on. Fields of its parts, lists and the library's types cannot be given. Here, and wherever else values are given by name, each name stands once. `at` says where, and needs a [Body](#body). It gives back a link, and can stand alone.
 
 `destroy bird` destroys an object. A link to a part destroys the object that has it. Until the step is over, everyone is still there.
 
