@@ -58,16 +58,47 @@ object Nest {
 | --- | --- |
 | `for each i in 1 to 10`, `for each bird in birds`, `for each bird in all(Bird)`, `while`, `break`, `continue` | A loop over a list or over objects goes through what was there when it began. Such a loop cannot wait. The others can |
 | `list of number`, `list of Place`, `list of Bird` | `add`, `remove`, `has`, `clear` and `count`. Whoever is gone is no longer in it |
+| `list of Sprite`, where `Sprite` is a part | The list owns them: `sprites.add(Sprite(image: 3))`, `clear`, `count`. See below |
+| `scores[3]`, `sprites[i].x = 2m`, `scores.resize(10)` | For lists of numbers, places and parts. The first one is 0. Asking for one that is not there ends the step, with the line |
 | `make Bird(age: 2) at place` | Can be linked to and changed at once. Its own first turn is in the next tick |
 | `destroy bird` | Gone for everyone as soon as this step is over |
 | `on touch(bird: Bird)` | Once, when two bodies that both have a `radius` begin to touch. Bodies are balls, and they touch when their middles are not further apart than both radii together |
 | `cue("coin")` | For sounds and the like. The world outside hears of it only if the step does not fail |
+
+### Lists of parts
+
+A part in a list is plain data: numbers, places, yes or no, and links such as `Bird?`. It can have functions, but no tasks, tuning or lists of its own.
+
+```
+part Offer {
+    what = 0
+    price = 3
+
+    function cost(some: number) { return price * some }
+}
+object Shop {
+    offers: list of Offer
+
+    on update {
+        let first = offers[0]           // a name for what is in the list, and not a copy
+        first.price += 1
+        for each offer in offers {
+            if offer.cost(10) > 90 { offer.price = 9 }
+        }
+        offers[1] = offers[0]           // this one copies
+    }
+}
+```
+
+What a list lends cannot be kept: it cannot be given back by a function, and after a `wait` it has to be looked up again. The compiler refuses the rest. Every field has an array of its own, all of them in one piece of memory.
 
 Beyond that:
 
 - **Errors.** An error ends one step, and that step has changed nothing. The message names the line.
 - **Live edits and tuning.** They work as in the reference, with the same refusals. Tasks that are running finish in the code they started with.
 - **Debugging.** A debugger such as `gdb` stops at lines of the `.jk` file and shows Juke's own names.
+- **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.
+- **Loops ask once.** Where a list or a field is, how long the list is, and whether a number is whole is asked once for a loop, if the compiler can see that the loop does not change it.
 - **Many at once.** If an update only calculates with its own object, the compiler does several objects at a time. Nobody has to ask for it, and it changes no result.
 
 ## Using it from an engine
@@ -117,10 +148,14 @@ Nanoseconds for one object in one tick, the median of seven runs on two shared p
 
 A live edit takes about 0.06 seconds for the jump lab and 0.2 seconds for 1,800 lines. For that the C compiler does not optimize, which makes everyday gameplay 1.6 to 2.1 times slower than the figures above. In Bevy the game stands still while its code is compiled.
 
+## Engine work
+
+[engine/](../engine/README.md) has the first experiment: preparing 100,000 sprites for the graphics card, next to the same work in Rust.
+
 ## Not yet
 
 - Compiling a live edit in the background.
-- Handing a list to a function, and lists that start with something in them.
+- Handing a list, or a part of one, to a function. Lists that start with something in them. Taking one part out of the middle of a list.
 - Touching compares everyone with everyone. That is fine for some hundreds, and slow for many thousands.
 - Renaming a field in a live edit.
 - Packing a game so that players need no C compiler.

@@ -510,7 +510,7 @@ object Boss {
         ("for each i in 0 to 2 { out = out * 10 + pick(i, 2) }", 355.0),
         ("for each i in 0 to 2 { let g = 1\n if i == 2 { g = 0 }\n out = out * 10 + ns[g] }", 221.0),
         ("for each i in 0 to 2 { let g = i\n g += 1\n g -= 1\n out = out * 10 + ns[g] }", 123.0),
-        ("for each i in 1 to 1 { out = ns[i * 4097 * 4097 - 16785408] }", 1.0),
+        ("for each i in 1 to 1 { out = ns[i * 4097 * 4097 - 8392704 - 8392704] }", 1.0),
         ("for each i in -2 to 0 { out = out * 10 + ns[i + 2] }", 123.0),
         ("for each i in 0.5 to 2 { out = out * 10 + ns[i + 0.5] }", 23.0),
         ("for each i in 0 to 2 { for each j in 0 to i { out += ns[i - j] * ns[j] } }", 1.0 + 4.0 + 10.0),

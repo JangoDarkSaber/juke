@@ -439,7 +439,7 @@ unsafe extern "C" fn juke_set_list(
     unsafe {
         with(w, |w| {
             let Some(n) = text(name, len) else { return Status::BadArgument };
-            if from.is_null() && count > 0 {
+            if from.is_null() && count > 0 || count > 1 << 24 {
                 return Status::BadArgument;
             }
             let all = if count == 0 { &[] } else { std::slice::from_raw_parts(from, count) };

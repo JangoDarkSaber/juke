@@ -16,7 +16,7 @@ Juke is one language for gameplay and engine code. The plan with two tiers is dr
 
 ## 2. Everything has one home, and the rest are links
 
-**Rule:** an object owns its parts, a part owns its lists, a task owns its locals. When the home goes, they go.
+**Rule:** an object owns its parts, a part owns its lists, a list owns the parts in it, a task owns its locals. When the home goes, they go.
 
 **How:** a link remembers who it means, and is empty once that one is gone. It never leads to a newcomer who got the same place in memory. A task says with `needs` whom it cannot go on without. Handing somebody to a task does not tie the two together. After a wait, the compiler asks what should happen if someone has left.
 
@@ -38,11 +38,11 @@ Juke is one language for gameplay and engine code. The plan with two tiers is dr
 
 **Rule:** a list or a part that is handed to a function stays with its owner. It cannot be stored, or used after a wait.
 
-**How:** the compiler refuses it. There is nothing to write about lifetimes, as Rust requires.
+**How:** the compiler refuses it. There is nothing to write about lifetimes, as Rust requires. `let sprite = sprites[3]` is a name for that place in the list and not a copy. It ends with the function, or with the next wait. Every use of it makes sure that the place is still there.
 
 **Cost:** some useful structures are not possible, such as a reader that holds on to a text. They need a copy or a link.
 
-**Not yet:** handing a list to a function. A part can be handed over.
+**Not yet:** handing a list, or a part that a list keeps, to a function. The part of an object can be handed over.
 
 **When to look at it again:** when engine code that we actually write needs more. Whatever is added then stays out of ordinary gameplay code.
 
@@ -76,7 +76,7 @@ Juke is one language for gameplay and engine code. The plan with two tiers is dr
 
 **Rule:** a step is everything up to the next wait. If it fails, it has changed nothing. Its task ends, what the task held ends, and the message names the line. This holds in the shipped game too.
 
-**How:** old values are written down before they change, and put back after an error. Where the compiler can see that nothing can fail, it leaves this out.
+**How:** old values are written down before they change, and put back after an error. A list that is cleared and filled again gets other memory for it, and an error puts the old memory back as a whole. Where the compiler can see that nothing can fail, it leaves all of this out.
 
 **Two kinds of output:**
 

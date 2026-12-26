@@ -127,8 +127,8 @@ juke_status juke_set(juke_world *world, juke_handle object, const char *field, s
  * as in "sprites.x". Every field has an array of its own, in the order of the list. */
 juke_status juke_list(const juke_world *world, juke_handle object, const char *field, size_t length, const float **out,
                       size_t *count);
-/* Copies these numbers into it. The list is as long as that from then on, and whatever is new in it begins with the first
- * values of its other fields. */
+/* Copies these numbers into it, 16,777,216 of them at most. The list is as long as that from then on, and whatever is new
+ * in it begins with the first values of its other fields. */
 juke_status juke_set_list(juke_world *world, juke_handle object, const char *field, size_t length, const float *from,
                           size_t count);
 
