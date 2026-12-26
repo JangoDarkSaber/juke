@@ -1,8 +1,7 @@
 //! A game that makes and destroys its own objects, inside Bevy and without a window.
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use juke_bevy::{Cue, First, GamePlugin, Juke, Object, Place};
-use lab::{Controls, LabPlugin, Note, Saved};
+use juke_bevy::{Controls, Cue, First, GamePlugin, HostPlugin, Juke, Note, Object, Place, Saved};
 use std::path::PathBuf;
 
 const SRC: &str = "
@@ -45,7 +44,7 @@ impl Game {
         let mut app = App::new();
         app.add_plugins((
             MinimalPlugins,
-            LabPlugin { hz: 60 },
+            HostPlugin { hz: 60 },
             GamePlugin { path: path.clone(), built_in: SRC, first: "Nest" },
         ))
         .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));

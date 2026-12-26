@@ -7,8 +7,7 @@
 //!
 //! Open examples/gems/gems.jk in any editor, change it and save: the game goes on with the new version.
 use bevy::{camera::ScalingMode, prelude::*, window::WindowResolution};
-use juke_bevy::{Cue, First, GamePlugin, Juke, Object, Place};
-use lab::{Controls, LabPlugin, Note, Saved};
+use juke_bevy::{Controls, Cue, First, GamePlugin, HostPlugin, Juke, Note, Object, Place, Saved};
 use std::path::{Path, PathBuf};
 
 pub const BUILT_IN: &str = include_str!("../gems.jk");
@@ -34,7 +33,7 @@ pub fn run() -> AppExit {
             }),
             ..default()
         }))
-        .add_plugins((LabPlugin { hz: 60 }, GamePlugin { path, built_in: BUILT_IN, first: "Game" }, Figures, Words))
+        .add_plugins((HostPlugin { hz: 60 }, GamePlugin { path, built_in: BUILT_IN, first: "Game" }, Figures, Words))
         .insert_resource(ClearColor(NIGHT))
         .add_systems(Startup, camera)
         .add_systems(PreUpdate, keys.after(bevy::input::InputSystems))

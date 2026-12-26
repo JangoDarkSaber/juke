@@ -2,8 +2,7 @@
 //! Space comes to the same lines as in recorded.txt, which a host in Rust and one in C have to reach as well.
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use juke_bevy::{Cue, First, GamePlugin, Juke, Object, Place};
-use lab::{Controls, LabPlugin, Note};
+use juke_bevy::{Controls, Cue, First, GamePlugin, HostPlugin, Juke, Note, Object, Place};
 use std::collections::BTreeMap;
 
 const GAME: &str = include_str!("../gems.jk");
@@ -16,7 +15,7 @@ fn a_whole_game_goes_as_it_was_recorded() {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
-        LabPlugin { hz: 60 },
+        HostPlugin { hz: 60 },
         GamePlugin { path: path.clone(), built_in: "", first: "Game" },
     ))
     .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
@@ -71,7 +70,7 @@ fn the_screen_reads_every_rule_from_the_game() {
     let mut app = App::new();
     app.add_plugins((
         MinimalPlugins,
-        LabPlugin { hz: 60 },
+        HostPlugin { hz: 60 },
         GamePlugin { path: path.clone(), built_in: "", first: "Game" },
         Words,
     ))
@@ -136,7 +135,7 @@ fn everyone_is_drawn_exactly_as_big_as_it_touches() {
     app.add_plugins((
         MinimalPlugins,
         AssetPlugin::default(),
-        LabPlugin { hz: 60 },
+        HostPlugin { hz: 60 },
         GamePlugin { path: path.clone(), built_in: "", first: "Game" },
         Figures,
     ))

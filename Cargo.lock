@@ -2500,7 +2500,6 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "juke_bevy",
- "lab",
 ]
 
 [[package]]
@@ -2991,7 +2990,6 @@ version = "0.1.0"
 dependencies = [
  "bevy",
  "juke_c",
- "lab",
 ]
 
 [[package]]

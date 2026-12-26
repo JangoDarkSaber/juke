@@ -6,5 +6,4 @@ description = "Juke games in Bevy, compiled to native code, and reached only thr
 
 [dependencies]
 juke_c = { path = "../../c_api" }
-lab = { path = "../../history/lab" }
 bevy.workspace = true

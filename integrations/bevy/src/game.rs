@@ -1,13 +1,12 @@
 //! Runs a whole Juke game inside Bevy. Gameplay code makes, moves and destroys its own objects, and this plugin
 //! gives each of them an entity to draw. It knows nothing about any one game.
-use crate::jump_lab::{Held, watch};
+use crate::host::{Held, watch};
 use crate::objects::Event;
 use crate::{
-    Juke,
+    Controls, GameFile, Juke, Note,
     ffi::{self, Handle},
 };
 use bevy::prelude::*;
-use lab::{Controls, GameFile, Note};
 use std::{collections::BTreeSet, path::PathBuf};
 
 pub struct GamePlugin {

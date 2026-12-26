@@ -1,4 +1,4 @@
-//! What native Juke can do beyond version 1 of the C interface. See c_api/include/juke.h.
+//! For games that make and destroy their own objects: the rest of c_api/include/juke.h.
 use crate::{
     Juke,
     ffi::{Handle, RawDiagnostic, RawWorld, Refusal, blank},

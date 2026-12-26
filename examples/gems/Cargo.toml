@@ -6,5 +6,4 @@ description = "Gems and wolves, a small complete game: the rules in Juke, the dr
 
 [dependencies]
 juke_bevy = { path = "../../integrations/bevy" }
-lab = { path = "../../history/lab" }
 bevy.workspace = true
