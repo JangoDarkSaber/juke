@@ -224,9 +224,9 @@ The fastest ones are written by hand, with every value in an array of its own an
 | --- | --- | --- | --- | --- |
 | The gem game | 933 → 942 (+1%) | 1,252 → 1,257 (+0.4%) | 51,456 → 51,408 | 60,097 → 60,273 (+0.3%) |
 | The enemies | 196 → 196 | 201 → 202 | 7,834 → 7,811 | 8,157 → 8,165 |
-| A small program with one such loop, the worst case | 135 → 139 (+3%) | 120 → 125 (+4%) | 5,530 → 5,635 (+2%) | 5,893 → 6,057 (+3%) |
+| A small program with one such loop | 135 → 139 (+3%) | 120 → 125 (+4%) | 5,530 → 5,635 (+2%) | 5,893 → 6,057 (+3%) |
 
-Each such loop asks one question in advance, as before, only another one. Memory stays the same, and so does everything about editing, because these loops are not there then.
+No program that was tried takes more than 5% longer to compile, or got more than 3% larger. Each such loop asks one question in advance, as before, only another one. Memory stays the same, and so does everything about editing, because these loops are not there then.
 
 ### Two decisions that rest on measurements
 
