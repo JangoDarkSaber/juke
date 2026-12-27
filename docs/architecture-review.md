@@ -13,7 +13,7 @@ All of `compiler/` and `runtime/` was read for it, at commit `619a702`. What was
 1. What the compiler knows about a function (the facts) is noted by hand in about 50 lines all over `check.rs`. Forgetting one is a silent mistake, and most of these mistakes would lead to wrong results or broken memory. *Being done next.*
 2. `c.rs` should only write C, but it still decides six things. One of them tells the C compiler that no two objects' turns touch the same value. If that were ever wrong, results would be wrong without a word.
 3. The number that identifies a program is made from how the compiler's own structures print. So a harmless change inside of the compiler can make every recorded game invalid.
-4. A part that no object uses is refused. So a library of parts cannot be checked by itself.
+4. A part with functions that no object uses is refused. So a library of parts cannot be checked by itself.
 5. Generated C is full of positions: numbers of functions, lines and texts. One more line in one function changes a third of all C functions. That stands in the way of compiling only what has changed.
 
 ## How it is organized
@@ -26,7 +26,7 @@ All of `compiler/` and `runtime/` was read for it, at commit `619a702`. What was
 | `shortcuts.rs` | 202 | Rewrites of that form | Good. This is how the other decisions should look |
 | `c.rs` | 1,375 | Writes C, and decides things | Deciding should go. See below |
 | `toolchain.rs` | 148 | Runs the C compiler | Good |
-| `world.rs` | 526 | Running it from Rust, live edits | Good. Repeats four structures of the runtime, and nothing checks that they are the same |
+| `world.rs` | 526 | Running it from Rust, live edits | Good. Repeats five structures of the runtime, and nothing checks that they are the same |
 | `juke_rt.c`, `juke_rt.h` | 1,939 | Objects, tasks, undoing, lists, movement, touching, live edits | Good, in clear parts. The library's own code sits in the middle of it |
 
 **`check.rs` does six jobs:** where every value is kept, the built-in library, names with types and units, who is certain to be there, writing the form in between, and noting the facts. They share one state, so whoever changes one has to know all of them. The two longest functions have 393 and 249 lines.
@@ -46,7 +46,7 @@ All of `compiler/` and `runtime/` was read for it, at commit `619a702`. What was
 
 ## What it depends on
 
-- **Inside:** one direction, no circles. `ir` needs only `syntax`. `check`, `shortcuts` and `c` need `ir`, and never each other. `toolchain` and `world` put them together. Every module is open to everyone who uses the crate, although only the C interface and `World` are meant as promises. Nothing says so.
+- **Inside:** one direction, no circles. `ir` needs only `syntax`. `check`, `shortcuts` and `c` need `ir`, and never each other. `toolchain` and `world` put them together. Every module but `world` is open to everyone who uses the crate, and what is in `world` is handed on. But only that and the C interface are meant as promises. Nothing says so.
 - **Outside:** nothing but a C compiler, on the machine of whoever plays, too. Only the Bevy integration brings crates, about 340 of them, and Juke never needs it.
 - **On clang and GCC** we depend more than it looks. They have to leave the order of calculations alone, which we ask for with settings. And they believe us when we say that a loop touches nothing twice (`V_MANY_AT_ONCE`).
 
@@ -59,7 +59,7 @@ Measured on two shared cores: 118 tests of the language and the compiler in 190 
 **What is weak:**
 
 - **Compiler and model share the parser, the checker and the form in between.** That is 3,358 of 5,624 lines. If the checker misunderstands a rule, both are wrong in the same way. Only results worked out by hand and the old reference would show it, and the reference knows no loops, lists, making or touching.
-- **Nothing checks the facts.** The tests only notice a wrong fact if a random game happens to run into it.
+- **Nothing checks the facts.** The tests only notice a wrong fact if a random game happens to run into it. In one place the model even relies on one of them: whether a loop makes a copy of its list. That copy counts as work, so if the fact were missing, both would let a step go on that has to stop. An independent review has found this, and it is easy to reproduce.
 - **Mistakes planted on purpose** have shown several times what the tests do not notice. Each time that was a script for one day. Nothing in the repository repeats it.
 - Nothing has run on macOS and Windows since pull request #17, because of the bill.
 
@@ -68,7 +68,7 @@ Measured on two shared cores: 118 tests of the language and the compiler in 190 
 Not yet. What stands in the way, in the order in which it would come up:
 
 1. `check` takes one text. Kinds, functions, fields and texts are numbers in one list for the whole game, and the order of the file decides who acts first.
-2. **A part is checked only where an object has it, once for every such object.** The gem game has 32 functions, and 46 are checked. In a library, mistakes would be found by whoever uses it, and not by whoever wrote it. A library that nobody uses yet does not compile at all: `no object has a Health, so nothing can use it yet`.
+2. **A part is checked only where an object has it, once for every such object.** The gem game has 32 functions, and 46 are checked. In a library, mistakes would be found by whoever uses it, and not by whoever wrote it. A library that nobody uses yet does not compile at all. A file with nothing but parts is refused, because taking one while a game runs would empty the level. That has to stay for live edits. And next to an object, a part with functions needs somebody who has it: `no object has a Health, so nothing can use it yet`.
 3. Names have no owner. Two modules with a `Health` each would be one mistake.
 4. What a module promises to others is written down nowhere. The facts are the right start for that.
 
@@ -108,7 +108,7 @@ In the order in which I would do them. **Size** is a guess.
 | 1 | **Facts in one place,** found from the form in between, and checked by the model | Now, before testing many at once | Medium | Low: old and new can be compared for every program |
 | 2 | **Let `made`, `reshaped` and `rewritten` in `c.rs` go,** once the facts say the same | Right after 1 | Small | Low: the C text has to stay the same |
 | 3 | **Move "several objects at once" out of `c.rs`,** with a reason where it is not done, and a check in the model that no two turns touch the same value | Before GCC does several objects at once | Medium | Medium: this is where a mistake is worst |
-| 4 | **Check in the runtime that `world.rs` has the same structures** | Any time | A few lines | None |
+| 4 | **Check that `world.rs` and the runtime have the same structures:** size, alignment and where every field is | Any time | A few lines | None |
 | 5 | **Keep the planted mistakes** as a script in the repository, one for the facts and shortcuts to begin with | With the next optimization | Small | None |
 | 6 | **A number for the program that is defined,** and does not come from how the compiler prints | Before modules, on its own | Small | All recordings get a new number once. See below |
 | 7 | **Check a part by itself,** apart from copying it | First step of modules | Medium | Medium: messages must not get worse |
