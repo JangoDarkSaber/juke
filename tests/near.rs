@@ -21,6 +21,7 @@ struct Count {
     in_vain: i64,
     fooled: i64,
     fooled_too: i64,
+    cases: u64,
 }
 macro_rules! c_fn {
     ($lib:expr, $name:expr, $t:ty) => {
@@ -28,7 +29,8 @@ macro_rules! c_fn {
         unsafe { std::mem::transmute::<*mut c_void, $t>($lib.find($name)) }
     };
 }
-/// The runtime's quick question against the real one, in millions of cases.
+/// The runtime's quick question against the real one, in millions of cases. They are the same ones with every C compiler, and
+/// the first number for that comes from the independent experiment itself.
 #[test]
 fn nobody_who_passes_is_left_out() {
     for speed in [Speed::Play, Speed::Edit] {
@@ -36,7 +38,8 @@ fn nobody_who_passes_is_left_out() {
         let library = Library::open(&compile(&folder.0, "near", include_str!("near.c"), speed).unwrap()).unwrap();
         let mut c = Count::default();
         c_fn!(library, "of_the_experiment", extern "C" fn(&mut Count))(&mut c);
-        assert_eq!((c.all, c.fooled, c.left_out), (1_028_562, 122_048, 0), "{speed:?}: {c:?}");
+        assert_eq!((c.all, c.cases), (1_028_562, 0x861f_5d5c_321c_1757), "{speed:?}, other cases: {c:?}");
+        assert_eq!((c.fooled, c.left_out), (122_048, 0), "{speed:?}: {c:?}");
 
         let mut c = Count::default();
         c_fn!(library, "the_hardest", extern "C" fn(&mut Count))(&mut c);
@@ -44,9 +47,16 @@ fn nobody_who_passes_is_left_out() {
 
         let around = c_fn!(library, "around_the_limit", extern "C" fn(&mut Count, i32, i32, i32));
         // everyday distances, squares that are nearly too large, and squares that are too small to be exact, or 0
-        for (low, high) in [(-20, 20), (55, 64), (-65, -58), (-76, -62), (-149, -74)] {
+        for (low, high, cases) in [
+            (-20, 20, 0xb840_d58e_5eeb_6e02),
+            (55, 64, 0x0a95_d352_c4eb_6e02),
+            (-65, -58, 0x5014_520b_24eb_6e02),
+            (-76, -62, 0x10de_0ddf_8aeb_6e02),
+            (-149, -74, 0xe4fe_cce4_3d34_b109),
+        ] {
             let mut c = Count::default();
             around(&mut c, low, high, 400_000);
+            assert_eq!(c.cases, cases, "{speed:?}, 2^{low} to 2^{high}, other cases: {c:?}");
             assert_eq!(c.left_out, 0, "{speed:?}, 2^{low} to 2^{high}: {c:?}");
             let at_the_limit = c.passes > 100_000 && c.fooled > 10_000 && c.fooled_too > 10_000;
             assert!(at_the_limit || low < -140, "{c:?}")
