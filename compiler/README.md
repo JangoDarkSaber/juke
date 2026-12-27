@@ -52,3 +52,4 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 - `tests/shortcuts.rs` and `tests/many.rs` play games with the shortcuts and without, and try everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
 - `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
 - `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.
+- `tests/at_once.rs` is about the two things that a C compiler is told: that everybody of a kind can have a turn at once, and that something stays where it is in memory while a loop runs.
