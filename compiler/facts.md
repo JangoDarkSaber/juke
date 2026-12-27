@@ -11,7 +11,8 @@ All of them are about a function and everything that it calls.
 | Fact | It says | Who goes by it | If it said too little |
 | --- | --- | --- | --- |
 | `uses` | Which fields it can read or change, whoever has them | An update that does many objects at once | The C compiler would refuse the code |
-| `changes` | Which fields it can change | A loop over a list: it needs a copy only if the list can change | The loop would read memory that is not the list's any more |
+| `reads` | Which fields it looks at, one by one. `uses` says more, a whole place for one of its numbers | Loops that ask many at once: they ask again only if a turn can change one of these | Somebody would be left out, or have a turn, because of an old answer |
+| `changes` | Which fields it can change | A loop over a list: it needs a copy only if the list can change. And loops that ask many at once | The loop would read memory that is not the list's any more |
 | `reshapes` | Which lists it can make longer or shorter | Loops that ask only once where a list is | The same |
 | `makes` | Which kinds of objects it can make. That can move the fields of everyone of that kind | Loops that ask only once where a field is | The loop would read and write memory that is not the field's any more |
 | `reaches` | What it uses, and every task that it starts | A live edit: it waits for tasks that still need a field | A task would use a field that is gone |
