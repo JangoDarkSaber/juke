@@ -12,6 +12,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub enum Speed {
     Edit,
     Play,
+    /// For testing the compiler: as for editing, but wherever shortcuts.rs has left out a look, somebody looks after all.
+    /// If that leads to another place, the program ends at once.
+    Check,
 }
 /// How every C file is compiled. The compiler may not reorder or merge calculations with numbers: that could change
 /// the last bit of a result, and with it the game.
@@ -124,6 +127,9 @@ pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathB
     write(&from, c)?;
     let mut run = Command::new(compiler()?);
     run.args(ALWAYS).arg(if speed == Speed::Play { "-O2" } else { "-O0" }).arg("-shared");
+    if speed == Speed::Check {
+        run.arg("-DV_CHECK");
+    }
     if cfg!(unix) {
         run.args(["-fPIC", "-fvisibility=hidden"]);
     }

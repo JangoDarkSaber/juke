@@ -195,6 +195,15 @@ struct VWorld {
 #define V_MANY_AT_ONCE _Pragma("GCC ivdep")
 #endif
 #define V_AT(T, k, c) ((T *)b->at[k][c]->data)
+/* The row of somebody whom a loop over everyone is at. The compiler is certain that this link leads there, so nobody looks,
+ * except when the compiler itself is tested. */
+#ifdef V_CHECK
+#include <stdio.h>
+#include <stdlib.h>
+#define V_ROW(l, kind, row) v_look(w, b, l, kind, row, __LINE__)
+#else
+#define V_ROW(l, kind, row) (row)
+#endif
 #define V_FIELD(T, l, offset) ((T *)(void *)((char *)(l)->at + (size_t)(l)->room * (offset)))
 static inline int v_exists(const VWorld *w, VLink l) {
     uint32_t p = (uint32_t)(l >> 32);
@@ -206,6 +215,14 @@ static inline VLink v_me(const VWorld *w, const VBound *b, int kind, int row) {
     uint32_t p = (uint32_t)w->kinds[b->rows[kind]].place[row];
     return (VLink)p << 32 | w->places[p].generation;
 }
+#ifdef V_CHECK
+static inline int v_look(const VWorld *w, const VBound *b, VLink l, int kind, int row, int line) {
+    if (v_kind(w, b, l) == kind && v_row(w, l) == row) return row;
+    fprintf(stderr, "Line %d reads row %d of kind %d, but the link leads to row %d of kind %d. That is a mistake in Juke\n",
+            line, row, kind, v_exists(w, l) ? v_row(w, l) : -1, v_kind(w, b, l));
+    abort();
+}
+#endif
 static inline int v_same(const VWorld *w, VLink a, VLink c) { return (v_exists(w, a) ? a : 0) == (v_exists(w, c) ? c : 0); }
 /* The bytes, then how many and where they belong, so that they can be put back from the end. */
 static inline void v_keep(VWorld *w, void *at, size_t size) {

@@ -9,13 +9,14 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 | Text to tree | `syntax.rs` | No |
 | Names, types, units, who may have left, what each function changes | `check.rs` | No |
 | The form in between: every name found, every step in order | `ir.rs` | No |
+| Making that form faster, where it is certain that nobody can notice. [shortcuts.md](shortcuts.md) says how it becomes certain | `shortcuts.rs` | No |
 | That form to C | `c.rs` | Yes |
 | Finding and running the C compiler, and loading what comes out | `toolchain.rs` | Yes |
 | Objects, tasks, effects, errors, tuning, live edits | `../runtime/juke_rt.c`, `juke_rt.h` | Written in it |
 | Using it from Rust | `world.rs` | No |
 | Using it from anything else, through C | `../c_api/` | Only the interface |
 
-Another backend would replace `c.rs` and `toolchain.rs`, and leave the first three alone.
+Another backend would replace `c.rs` and `toolchain.rs`, and leave everything before them alone.
 
 The runtime is not a library of its own. The compiler contains its text, compiles it once in each process, and loads it next to the game. So `juke` is a single program, and needs nothing but a C compiler. `JUKE_CC` says which one. Otherwise it is `clang`, `cc` or `gcc`, whatever is there.
 
@@ -26,6 +27,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 - **Memory.** Every field has an array of its own, for all objects of a kind, the oldest first. A list of parts is laid out in the same way: one piece of memory, with an array for each field.
 - **Undoing.** In a step that can fail, an old value is written down before it changes, and after an error everything is put back from the end. A list that a step fills again gets other memory, so there is nothing to write down for it. If very many values in lists change, the runtime keeps a copy of the whole list instead of every single value. If the compiler can see that nothing can fail, it leaves all of this out.
 - **Many at once.** If an update only calculates with its own object, the C compiler can do several objects at a time. Nobody has to ask for it, and it changes no result.
+- **Loops over everyone read by row.** `foe.place` in a loop over `all(Foe)` does not have to look up where `foe` leads to, because the loop knows its row.
 - **Loops ask once.** Where a list or a field is, how long the list is, and whether a number is whole is asked once for a loop, if the compiler can see that the loop does not change it.
 - **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.
 - **What a game cannot see decides nothing.** Room that a list has in memory, links to whoever is gone, and effects that are over never count for the limits of a step. Such links are taken out once after somebody has left, so that no loop has to go past them again and again.
@@ -44,5 +46,6 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 `cargo test` in the root of the repository. The tests in `tests/` only use what the crate offers to everyone.
 
 - `tests/model` is a second implementation that is as simple as it can be, and copies the whole world before every step. `tests/busy.rs` writes random games and holds the compiled code against it after every tick, bit for bit. `GAMES=1000` plays more.
+- `tests/shortcuts.rs` plays games with the shortcuts and without, and tries everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
 - `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
 - `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.

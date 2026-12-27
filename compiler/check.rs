@@ -1495,6 +1495,7 @@ impl<'a> Checker<'a> {
                 g.x = match g.place.expect("part").who {
                     Who::Me => ir::Expr::Me,
                     Who::Link(l) => *l,
+                    Who::Row(_) => unreachable!("nobody takes a shortcut before everything is checked"),
                 };
                 (g.ty, g.place) = (Ty::Link(n), None)
             }

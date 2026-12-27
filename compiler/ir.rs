@@ -10,14 +10,19 @@ pub struct Program {
     pub texts: Vec<Name>,
     /// How every part is laid out that is kept in a list.
     pub rows: Vec<Rows>,
+    /// The number from before anybody took a shortcut. It still is the same program.
+    pub was: Option<u64>,
 }
 impl Program {
     /// A number for this program: the same on every machine, and another one if anything but a comment, a space or the
     /// name of the file changes. Lines count, because messages name them.
     pub fn id(&self) -> u64 {
         let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x100000001b3);
+        let Program { kinds, funs, texts, rows, was } = self;
+        if let Some(id) = was {
+            return *id;
+        }
         // a program without lists of parts keeps the number that it had before there were any
-        let Program { kinds, funs, texts, rows } = self;
         let mut all = format!("Program {{ kinds: {kinds:?}, funs: {funs:?}, texts: {texts:?} }}");
         if !rows.is_empty() {
             all += &format!("{rows:?}")
@@ -256,6 +261,8 @@ pub enum St {
         given: Vec<(usize, bool, Expr)>,
     },
 }
+/// What the compiler finds out about a program rests on these three. So each of them names every statement that there is,
+/// and a new one does not compile until somebody has said what it does.
 impl St {
     /// The statements inside of this one.
     pub fn inner(&self) -> Vec<&[Stmt]> {
@@ -264,9 +271,39 @@ impl St {
             St::Count { body, .. } | St::Each { body, .. } | St::All { body, .. } | St::Items { body, .. } => {
                 vec![body]
             }
-            _ => vec![],
+            St::Let(..) | St::Set(..) | St::SetVec(..) | St::Return(_) | St::Call(..) | St::Do(_) => vec![],
+            St::Wait(_) | St::Slide { .. } | St::Needs(..) | St::Break | St::Continue | St::Make { .. } => vec![],
+            St::Find { .. } | St::Look(..) | St::SetItem(..) | St::SetItemVec(..) | St::PutItem { .. } => vec![],
         }
     }
+    /// The locals that get a value from this statement itself, and not from what is inside of it.
+    pub fn sets(&self) -> &[usize] {
+        use std::slice::from_ref;
+        match self {
+            St::Let(i, _) | St::Look(i, _) | St::Call(Some(i), _) => from_ref(i),
+            St::Find { into: i, .. } | St::Make { into: i, .. } => from_ref(i),
+            St::Each { item: i, .. } | St::All { item: i, .. } | St::Items { item: i, .. } => from_ref(i),
+            St::Count { state, .. } => state,
+            St::Slide { state, .. } => state,
+            St::Set(..) | St::SetVec(..) | St::If(..) | St::Return(_) | St::Call(None, _) | St::Do(_) => &[],
+            St::Wait(_) | St::Needs(..) | St::While(..) | St::Break | St::Continue => &[],
+            St::SetItem(..) | St::SetItemVec(..) | St::PutItem { .. } => &[],
+        }
+    }
+    /// Whether a task leaves from here, and goes on in a later step. A function always comes back in the same one.
+    pub fn waits(&self) -> bool {
+        match self {
+            St::Wait(_) | St::Slide { .. } => true,
+            St::Let(..) | St::Set(..) | St::SetVec(..) | St::If(..) | St::Return(_) | St::Call(..) => false,
+            St::Do(_) | St::Needs(..) | St::Break | St::Continue | St::Make { .. } => false,
+            St::While(..) | St::Count { .. } | St::Each { .. } | St::All { .. } | St::Items { .. } => false,
+            St::Find { .. } | St::Look(..) | St::SetItem(..) | St::SetItemVec(..) | St::PutItem { .. } => false,
+        }
+    }
+}
+/// Whether this holds for some statement in here, however deep inside.
+pub fn any(b: &[Stmt], is: &dyn Fn(&St) -> bool) -> bool {
+    b.iter().any(|s| is(&s.kind) || s.kind.inner().into_iter().any(|b| any(b, is)))
 }
 #[derive(Debug)]
 pub struct Call {
@@ -302,6 +339,9 @@ pub enum Who {
     /// The object whose turn it is.
     Me,
     Link(Box<Expr>),
+    /// The one that a loop over everyone is at, by the local that the loop keeps the link in. It is certain that this
+    /// still leads to the row where the loop is, so nobody has to look. Only shortcuts.rs writes this.
+    Row(usize),
 }
 /// Where a value is kept: for each kind of object that it can be, the column. The first of three for a vector.
 #[derive(Clone, Debug)]

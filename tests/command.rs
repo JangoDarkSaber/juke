@@ -47,6 +47,9 @@ fn a_file_of_the_reference_is_not_taken_for_juke() {
 fn the_c_names_the_file_and_a_wrong_command_says_what_there_is() {
     let (code, c, _) = juke(&["c", "examples/player.jk"]);
     assert!(code == 0 && c.contains("examples/player.jk") && c.contains("juke_rt.h"));
+    let (code, steps, _) = juke(&["steps", "examples/gems/gems.jk"]);
+    let last = steps.lines().last().unwrap();
+    assert!(code == 0 && last == "line 267, Gem.update: this loop over everyone reads by row in 3 places", "{last}");
     for args in [&[][..], &["check"], &["paint", "examples/player.jk"], &["check", "a", "b"]] {
         let (code, out, why) = juke(args);
         assert!(code == 2 && out.is_empty() && why.starts_with("juke check FILE"), "{args:?}: {why}")
