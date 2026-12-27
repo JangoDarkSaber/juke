@@ -5,13 +5,21 @@
 //!
 //! It counts turns as the specification says, and knows nothing about how a list is kept in memory. So the compiled code
 //! has to stop at the same turn, whatever its lists have been through.
+//!
+//! It does not believe the compiler's facts either. Whatever a function does here is held against what the facts say about
+//! it, and about everybody who has called it: see `did`.
+pub mod pair;
+use juke::facts;
 use juke::ir::{self, Act, Expr, Item, Op, Place, Program, Role, St, Stmt, Store, Who};
-use std::collections::BTreeMap;
+use std::cell::RefCell;
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::mem::{Discriminant, discriminant};
 use std::rc::Rc;
 
 /// What one step may do, and all steps of a tick together.
 pub const TURNS: i64 = 1_000_000;
 const ALL_TURNS: i64 = 4_000_000;
+const DEPTH: u32 = 64;
 
 pub type Id = u64;
 #[derive(Clone, Debug)]
@@ -64,6 +72,8 @@ struct Task {
     needs: Vec<Id>,
     stands_in_for: Option<u64>,
     done: bool,
+    /// The functions that led to it: those that were running when it was started, and those that led to them.
+    from: Rc<BTreeSet<usize>>,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Event {
@@ -87,6 +97,7 @@ struct State {
 }
 #[derive(Clone)]
 struct Frame {
+    fun: usize,
     me: Id,
     code: Rc<Vec<Do>>,
     at: usize,
@@ -104,8 +115,8 @@ enum Do {
     Turn(u32),
     /// So many turns at once, of a loop that does nothing.
     Spend(u32, Expr, Expr),
-    /// The number of the loop, and where to go when it is over. A loop that changes its own list needs a copy of it.
-    Begin(usize, Place, bool),
+    /// The number of the loop, whether it changes its own list and needs a copy of it, and whether it calls somebody.
+    Begin(usize, Place, bool, bool),
     Next(usize, usize, usize),
     /// The same for everyone of some kinds.
     BeginAll(usize),
@@ -121,8 +132,45 @@ enum Out {
     /// The task that was running has ended itself.
     Over,
 }
+/// Something that a function has just done, itself or through somebody that it has called.
+#[derive(Clone, Copy)]
+enum Did {
+    Read(usize, usize),
+    Change(usize, usize),
+    /// Counts everyone of this kind, or goes through them.
+    AskForAll(usize),
+    Make(usize),
+    /// Makes this list longer or shorter.
+    Reshape(usize, usize),
+    /// Has to do with another object, or with something that shows in which order things happen.
+    HaveToDoWithOthers,
+    /// Starts or stops a task, and that may be the one that is running.
+    StartOrStop,
+    /// Ends the step with an error, or does something that waits until the step is over.
+    NeedItsOwnStep,
+}
+/// Everything of the intermediate form that has been played while the facts were looked at, by its name there.
+#[derive(Default)]
+pub struct Played {
+    statements: HashSet<Discriminant<St>>,
+    acts: HashSet<Discriminant<Act>>,
+    expressions: HashSet<Discriminant<Expr>>,
+    pub names: BTreeSet<String>,
+}
 pub struct Model {
     p: &'static Program,
+    /// The functions that are running now, each of them called by the one before. Nobody, between two steps.
+    on: Vec<usize>,
+    /// The functions that led to the task that is running.
+    from: Rc<BTreeSet<usize>>,
+    /// How many calls of functions that call themselves are inside of each other.
+    deep: u32,
+    /// Whether the world next to it runs without facts (`Options::facts`). Then a loop makes a copy of its list whenever it
+    /// calls somebody.
+    pub careful: bool,
+    pub played: RefCell<Played>,
+    /// How often something was held against a fact.
+    pub claims: std::cell::Cell<u64>,
     code: Vec<Rc<Vec<Do>>>,
     s: State,
     pub tick: i64,
@@ -139,19 +187,34 @@ pub struct Model {
 }
 type Res<T> = Result<T, (u32, &'static str)>;
 
-/// Whether code in here can change one of these lists, whoever has it.
-fn changes(p: &Program, b: &[Stmt], list: &Place) -> bool {
+/// Whether code in here can change one of these lists, whoever has it. That counts, because the loop makes a copy then. So
+/// this finds it out without the compiler's facts.
+fn changes(p: &Program, b: &[Stmt], list: &Place, known: &mut BTreeSet<usize>) -> bool {
     b.iter().any(|s| {
         let its = |p: &Place| p.at.iter().any(|a| list.at.contains(a));
         let here = match &s.kind {
             St::Do(Act::Add(p, _) | Act::Remove(p, _) | Act::Empty(p) | Act::Resize(p, _)) => its(p),
             St::SetItem(i, _) | St::SetItemVec(i, _) => its(&i.list),
             St::PutItem { list, .. } => its(list),
-            St::Call(_, c) => c.funs.iter().any(|f| list.at.iter().any(|l| p.funs[f.1].facts.changes.contains(l))),
+            St::Call(_, c) => c.funs.iter().any(|f| known.insert(f.1) && changes(p, &p.funs[f.1].body, list, known)),
             _ => false,
         };
-        here || s.kind.inner().into_iter().any(|b| changes(p, b, list))
+        here || s.kind.inner().into_iter().any(|b| changes(p, b, list, known))
     })
+}
+/// Whether a loop makes a copy of its list is counted, also if nobody ever changes that list. So nobody would notice while
+/// playing if the compiler took a wrong decision here. It has to come to the same one as this model.
+fn takes_the_same_copies(p: &Program, function: usize, b: &[Stmt]) {
+    for s in b {
+        if let St::Each { list, body, .. } = &s.kind {
+            let known = facts::of(p, function, body).changes;
+            let (theirs, ours) =
+                (list.at.iter().any(|l| known.contains(l)), changes(p, body, list, &mut BTreeSet::new()));
+            let name = &p.funs[function].name;
+            assert!(theirs == ours, "wrong facts: whether the loop in line {} of {name} can change its list", s.line)
+        }
+        s.kind.inner().into_iter().for_each(|b| takes_the_same_copies(p, function, b))
+    }
 }
 fn flatten(
     p: &'static Program,
@@ -162,6 +225,10 @@ fn flatten(
     leave: &mut Vec<(usize, usize)>,
 ) {
     for s in b {
+        if !s.kind.inner().is_empty() || matches!(s.kind, St::Break | St::Continue) {
+            // it becomes jumps, and this only says that it has been here
+            out.push(Do::One(s))
+        }
         match &s.kind {
             St::If(c, yes, no) => {
                 let test = out.len();
@@ -219,7 +286,10 @@ fn flatten(
                 let id = *loops;
                 *loops += 1;
                 out.push(match &s.kind {
-                    St::Each { list, .. } => Do::Begin(id, list.clone(), changes(p, body, list)),
+                    St::Each { list, .. } => {
+                        let calls = ir::any(body, &|s| matches!(s, St::Call(..)));
+                        Do::Begin(id, list.clone(), changes(p, body, list, &mut BTreeSet::new()), calls)
+                    }
                     _ => Do::BeginAll(id),
                 });
                 let top = out.len();
@@ -271,6 +341,7 @@ fn eased(t: f32) -> f32 {
 impl Model {
     pub fn new(p: Program, hz: u32) -> Model {
         let p: &'static Program = Box::leak(Box::new(p));
+        p.funs.iter().enumerate().for_each(|(i, f)| takes_the_same_copies(p, i, &f.body));
         let code = p
             .funs
             .iter()
@@ -294,6 +365,12 @@ impl Model {
         let dt = (1.0 / hz as f64) as f32;
         Model {
             p,
+            on: vec![],
+            from: Default::default(),
+            deep: 0,
+            careful: false,
+            played: Default::default(),
+            claims: 0.into(),
             code,
             s,
             tick: 0,
@@ -307,6 +384,9 @@ impl Model {
             moves: vec![],
             messages: vec![],
         }
+    }
+    pub fn kinds(&self) -> Vec<&'static str> {
+        self.p.kinds.iter().map(|k| &*k.name).collect()
     }
     pub fn kind(&self, name: &str) -> usize {
         self.p.kinds.iter().position(|k| &*k.name == name).expect("kind")
@@ -338,6 +418,14 @@ impl Model {
     }
     pub fn spawn(&mut self, kind: &str, name: &str) -> Id {
         self.new_object(self.kind(kind), name.into())
+    }
+    /// As if somebody had started this task of that object between two ticks.
+    pub fn begin_task(&mut self, owner: Id, name: &str) {
+        let kind = self.obj(owner).kind;
+        let which = self.p.kinds[kind].tasks.iter().position(|t| &*t.name == name).expect("task");
+        let start = Act::Start(Who::Me, vec![(kind, which)], vec![]);
+        let f = Frame { me: owner, ..self.frame(self.p.kinds[kind].tasks[which].fun, owner, vec![]) };
+        self.act(&f, &start).expect("room for a task")
     }
     pub fn despawn(&mut self, id: Id) {
         self.leave(id);
@@ -419,8 +507,90 @@ impl Model {
         self.s.endings.push(text)
     }
 
+    // --- facts
+    fn plays<T: std::fmt::Debug>(&self, x: &T, of: &str, known: fn(&mut Played) -> &mut HashSet<Discriminant<T>>) {
+        let mut played = self.played.borrow_mut();
+        if known(&mut played).insert(discriminant(x)) {
+            // it prints as its name, and then what is in it
+            let all = format!("{x:?}");
+            let name = all.split(|c: char| !c.is_alphanumeric()).next().expect("a name");
+            played.names.insert(format!("{of}::{name}"));
+        }
+    }
+    /// The compiler has said beforehand what every function can do. Here somebody has just done something, so the facts of
+    /// everybody who is running have to allow it, and of everybody who led to this task what it `reaches`.
+    fn did(&self, what: Did) {
+        let has = |facts: &ir::Facts| match what {
+            Did::Read(k, c) => facts.uses.contains(&(k, c)),
+            Did::Change(k, c) => facts.changes.contains(&(k, c)) && facts.uses.contains(&(k, c)),
+            Did::Reshape(k, c) => facts.reshapes.contains(&(k, c)) && facts.changes.contains(&(k, c)),
+            Did::AskForAll(k) => facts.uses.contains(&(k, ir::ANY)),
+            Did::Make(k) => facts.makes.contains(&k) && facts.uses.contains(&(k, ir::ANY)),
+            Did::HaveToDoWithOthers => !facts.alone,
+            Did::StartOrStop => facts.ends,
+            Did::NeedItsOwnStep => facts.can_fail,
+        };
+        let reaches = |facts: &ir::Facts| match what {
+            Did::Read(k, c) | Did::Change(k, c) | Did::Reshape(k, c) => facts.reaches.contains(&(k, c)),
+            Did::AskForAll(k) | Did::Make(k) => facts.reaches.contains(&(k, ir::ANY)),
+            // these are over before an edit can come
+            Did::HaveToDoWithOthers | Did::StartOrStop | Did::NeedItsOwnStep => true,
+        };
+        let wrong = |f: usize, how: &str| -> ! {
+            panic!("wrong facts: {} {how} {}, and they do not say so", self.p.funs[f].name, self.words(what))
+        };
+        for f in &self.on {
+            let facts = &self.p.funs[*f].facts;
+            if !has(facts) {
+                wrong(*f, "can")
+            }
+            if !reaches(facts) {
+                wrong(*f, "reaches what it can")
+            }
+        }
+        for f in self.from.iter().filter(|f| !reaches(&self.p.funs[**f].facts)) {
+            wrong(*f, "starts a task that can")
+        }
+        self.claims.set(self.claims.get() + 1)
+    }
+    fn words(&self, what: Did) -> String {
+        let kind = |k: usize| &self.p.kinds[k].name;
+        let field = |k: usize, c: usize| format!("{}.{}", kind(k), self.p.kinds[k].columns[c].name);
+        match what {
+            Did::Read(k, c) => format!("read {}", field(k, c)),
+            Did::Change(k, c) => format!("change {}", field(k, c)),
+            Did::Reshape(k, c) => format!("make {} longer or shorter", field(k, c)),
+            Did::AskForAll(k) => format!("ask for every {}", kind(k)),
+            Did::Make(k) => format!("make a new {}", kind(k)),
+            Did::HaveToDoWithOthers => "have to do with others".into(),
+            Did::StartOrStop => "start or stop a task".into(),
+            Did::NeedItsOwnStep => "fail or destroy somebody".into(),
+        }
+    }
+    /// A function begins. What it is called for a step that can fail has to be written down, and in every circle of
+    /// functions that call each other there has to be one that is known to call itself.
+    fn begins(&mut self, fun: usize) {
+        let facts = |f: usize| &self.p.funs[f].facts;
+        self.on.push(fun);
+        let step = self.on[0];
+        let undo = !facts(step).can_fail || facts(fun).undo;
+        assert!(undo, "wrong facts: {} is part of a step that can fail, and they do not say so", self.p.funs[fun].name);
+        let (_, before) = self.on.split_last().expect("one at least");
+        if let Some(i) = before.iter().rposition(|f| *f == fun) {
+            let known = before[i..].iter().any(|f| facts(*f).calls_itself);
+            assert!(known, "wrong facts: {} calls itself, and they do not say so", self.p.funs[fun].name)
+        }
+    }
+
     // --- values
     fn who(&self, f: &Frame, w: &Who) -> Id {
+        let id = self.whom(f, w);
+        if id != f.me {
+            self.did(Did::HaveToDoWithOthers)
+        }
+        id
+    }
+    fn whom(&self, f: &Frame, w: &Who) -> Id {
         match w {
             Who::Me => f.me,
             Who::Link(l) => {
@@ -445,11 +615,20 @@ impl Model {
     }
     fn cell(&self, f: &Frame, p: &Place) -> &Cell {
         let (id, c) = self.seat(f, p);
+        self.did(Did::Read(self.obj(id).kind, c));
         &self.obj(id).cells[c]
     }
     fn cell_mut(&mut self, f: &Frame, p: &Place) -> &mut Cell {
         let (id, c) = self.seat(f, p);
+        self.did(Did::Change(self.obj(id).kind, c));
         &mut self.obj_mut(id).cells[c]
+    }
+    /// A list that gets longer or shorter.
+    fn other_length(&mut self, f: &Frame, p: &Place) -> &mut Cell {
+        let (id, c) = self.seat(f, p);
+        self.did(Did::Reshape(self.obj(id).kind, c));
+        self.did(Did::HaveToDoWithOthers);
+        self.cell_mut(f, p)
     }
     fn num(&self, f: &Frame, x: &Expr) -> f32 {
         match self.eval(f, x) {
@@ -490,6 +669,11 @@ impl Model {
         };
         let part = |v: V| if let V::Num(v) = v { v } else { panic!("a number") };
         let there = |id: Id, kinds: &[usize]| self.s.objects.iter().any(|o| o.id == id && kinds.contains(&o.kind));
+        self.plays(x, "Expr", |p| &mut p.expressions);
+        // the runtime tidies these up when somebody asks for them, so not many objects can do so at once
+        if let Expr::IsOn(_) | Expr::Amount(_) | Expr::Length(_) | Expr::Has(..) = x {
+            self.did(Did::HaveToDoWithOthers)
+        }
         match x {
             Expr::Num(v) => V::Num(*v),
             Expr::Bool(b) => V::Bool(*b),
@@ -507,6 +691,7 @@ impl Model {
             Expr::GetVec(p) => {
                 let (id, c) = self.seat(f, p);
                 let o = self.obj(id);
+                (c..c + 3).for_each(|c| self.did(Did::Read(o.kind, c)));
                 V::Vec(std::array::from_fn(|i| if let Cell::Num(v) = o.cells[c + i] { v } else { panic!("a number") }))
             }
             Expr::Vec(v) => V::Vec([self.num(f, &v[0]), self.num(f, &v[1]), self.num(f, &v[2])]),
@@ -602,7 +787,11 @@ impl Model {
                 Cell::Parts(l) => l.len(),
                 c => panic!("{c:?}"),
             } as f32),
-            Expr::HowMany(kinds) => V::Num(self.s.objects.iter().filter(|o| kinds.contains(&o.kind)).count() as f32),
+            Expr::HowMany(kinds) => {
+                self.did(Did::HaveToDoWithOthers);
+                kinds.iter().for_each(|k| self.did(Did::AskForAll(*k)));
+                V::Num(self.s.objects.iter().filter(|o| kinds.contains(&o.kind)).count() as f32)
+            }
             Expr::Has(p, x) => V::Bool({
                 let (cell, v) = (self.cell(f, p), self.eval(f, x));
                 self.work(self.visible(cell) / 8);
@@ -643,12 +832,33 @@ impl Model {
         };
         let mut locals: Vec<V> = self.p.funs[fun].locals.iter().map(|l| zero(&l.1)).collect();
         locals[..args.len()].copy_from_slice(&args);
-        Frame { me, code: self.code[fun].clone(), at: 0, locals, loops: vec![], rows: BTreeMap::new() }
+        Frame { fun, me, code: self.code[fun].clone(), at: 0, locals, loops: vec![], rows: BTreeMap::new() }
     }
     fn over(&self) -> bool {
         self.running.is_some_and(|id| !self.s.tasks.iter().any(|t| t.id == id && !t.done))
     }
+    /// Runs a function, or a task until it waits.
     fn exec(&mut self, f: &mut Frame, clock: &mut Option<(i64, i64)>) -> Res<Out> {
+        self.begins(f.fun);
+        let itself = self.p.funs[f.fun].facts.calls_itself;
+        let out = if itself { self.goes_deeper(f.fun).and_then(|_| self.run(f, clock)) } else { self.run(f, clock) };
+        if out.is_err() {
+            self.did(Did::NeedItsOwnStep)
+        }
+        self.deep -= itself as u32;
+        self.on.pop();
+        out
+    }
+    /// Calling a function that calls itself is a turn, and only so many calls can be inside of each other.
+    fn goes_deeper(&mut self, fun: usize) -> Res<()> {
+        let line = self.p.funs[fun].line;
+        self.deep += 1;
+        if self.deep > DEPTH {
+            return Err((line, "Too many nested calls"));
+        }
+        self.turn().map_err(|why| (line, why))
+    }
+    fn run(&mut self, f: &mut Frame, clock: &mut Option<(i64, i64)>) -> Res<Out> {
         let code = f.code.clone();
         // this is another step, so nobody has to be where he was in the one before
         f.rows.clear();
@@ -671,7 +881,7 @@ impl Model {
                     }
                     self.work(turns as usize)
                 }
-                Do::Begin(id, list, copies) => {
+                Do::Begin(id, list, changes, calls) => {
                     let cell = self.cell(f, list);
                     let all: Vec<V> = match cell {
                         Cell::Nums(l) => l.iter().map(|v| V::Num(*v)).collect(),
@@ -679,7 +889,8 @@ impl Model {
                         Cell::Links(l) => l.iter().filter(|l| self.exists(**l)).map(|l| V::Link(*l)).collect(),
                         c => panic!("{c:?}"),
                     };
-                    self.work(if *copies { all.len() / 8 } else { 0 });
+                    let copies = *changes || self.careful && *calls;
+                    self.work(if copies { all.len() / 8 } else { 0 });
                     f.loops.resize(f.loops.len().max(id + 1), (vec![], 0));
                     f.loops[*id] = (all, 0)
                 }
@@ -689,6 +900,8 @@ impl Model {
                     f.loops[*id] = (vec![V::Link(self.s.next), V::Count(0)], 0)
                 }
                 Do::NextOf(line, id, item, kinds, end) => loop {
+                    self.did(Did::HaveToDoWithOthers);
+                    kinds.iter().for_each(|k| self.did(Did::AskForAll(*k)));
                     let (V::Link(last), V::Count(k)) = (f.loops[*id].0[0], f.loops[*id].0[1]) else { panic!("a loop") };
                     let Some(kind) = kinds.get(k as usize) else {
                         f.at = *end;
@@ -790,7 +1003,11 @@ impl Model {
         }
     }
     fn one(&mut self, f: &mut Frame, s: &Stmt, clock: &mut Option<(i64, i64)>) -> Result<Option<Out>, Why> {
+        self.plays(&s.kind, "St", |p| &mut p.statements);
         match &s.kind {
+            // these are jumps, and they come next
+            St::If(..) | St::While(..) | St::Count { .. } | St::Each { .. } | St::All { .. } | St::Items { .. } => {}
+            St::Break | St::Continue => {}
             St::Let(i, x) => {
                 let v = match (f.locals[*i], self.eval(f, x)) {
                     (V::Count(_), V::Num(v)) => V::Count(v as i64),
@@ -848,7 +1065,8 @@ impl Model {
                     put(&mut new, *field, self.eval(f, x))
                 }
                 let at = at.as_ref().map(|at| self.item(f, list, at)).transpose()?;
-                let Cell::Parts(l) = self.cell_mut(f, list) else { panic!("parts") };
+                let cell = if at.is_some() { self.cell_mut(f, list) } else { self.other_length(f, list) };
+                let Cell::Parts(l) = cell else { panic!("parts") };
                 match at {
                     Some(i) => l[i] = new,
                     None => l.push(new),
@@ -911,6 +1129,7 @@ impl Model {
                 f.locals[*was] = V::Num(to);
                 let kind = self.obj(f.me).kind;
                 let (push, moves) = (self.role(kind, Role::Push).unwrap(), self.role(kind, Role::Moves).unwrap());
+                (push..push + 3).chain([moves]).for_each(|c| self.did(Did::Change(kind, c)));
                 let o = self.obj_mut(f.me);
                 o.cells[moves] = Cell::Bool(true);
                 for i in 0..3 {
@@ -937,10 +1156,13 @@ impl Model {
             }
             St::Make { into, kind, given } => {
                 let all: Vec<_> = given.iter().map(|(c, _, x)| (*c, self.eval(f, x))).collect();
+                self.did(Did::HaveToDoWithOthers);
+                self.did(Did::Make(*kind));
                 let id = self.new_object(*kind, String::new());
                 let tuning: Vec<bool> = self.p.kinds[*kind].columns.iter().map(|c| c.tuning).collect();
                 let o = self.obj_mut(id);
-                for (c, v) in all {
+                for (c, v) in &all {
+                    let (c, v) = (*c, *v);
                     o.own[c] = tuning[c];
                     match v {
                         V::Num(v) => o.cells[c] = Cell::Num(v),
@@ -949,6 +1171,11 @@ impl Model {
                         V::Vec(v) => (0..3).for_each(|i| o.cells[c + i] = Cell::Num(v[i])),
                         v => panic!("{v:?}"),
                     }
+                }
+                // an edit must not take these fields away from code that still runs
+                for (c, v) in all {
+                    let three = matches!(v, V::Vec(_));
+                    (c..if three { c + 3 } else { c + 1 }).for_each(|c| self.did(Did::Read(*kind, c)))
                 }
                 self.s.events.push(Event::Made(id));
                 f.locals[*into] = V::Link(id)
@@ -959,16 +1186,18 @@ impl Model {
                     return Ok(Some(Out::Over));
                 }
             }
-            s => panic!("{s:?}"),
         }
         Ok(None)
     }
     fn set_vec(&mut self, f: &Frame, p: &Place, v: [f32; 3]) {
         let (id, c) = self.seat(f, p);
+        let kind = self.obj(id).kind;
+        (c..c + 3).for_each(|c| self.did(Did::Change(kind, c)));
         let o = self.obj_mut(id);
         (0..3).for_each(|i| o.cells[c + i] = Cell::Num(v[i]))
     }
     fn add_effect(&mut self, f: &Frame, p: &Place, new: Effect) {
+        self.did(Did::HaveToDoWithOthers);
         let Cell::Effects(all) = self.cell(f, p).clone() else { panic!("effects") };
         let replaced = |e: &Effect| {
             e.name == new.name
@@ -988,6 +1217,10 @@ impl Model {
             let V::Text(t) = m.eval(f, x) else { panic!("a text") };
             m.p.texts[t].to_string()
         };
+        self.plays(a, "Act", |p| &mut p.acts);
+        if let Act::Say(_) | Act::Cue(_) | Act::Destroy(_) | Act::Start(..) | Act::Stop(..) = a {
+            self.did(Did::HaveToDoWithOthers)
+        }
         match a {
             Act::Restart(p) => *self.cell_mut(f, p) = Cell::Tick(self.tick),
             Act::Clear(p) => *self.cell_mut(f, p) = Cell::Tick(-1),
@@ -1009,6 +1242,8 @@ impl Model {
             Act::Run(p, v) => {
                 let v = self.vec(f, v);
                 let (id, c) = self.seat(f, p);
+                let kind = self.obj(id).kind;
+                [c, c + 2].into_iter().for_each(|c| self.did(Did::Change(kind, c)));
                 let o = self.obj_mut(id);
                 (o.cells[c], o.cells[c + 2]) = (Cell::Num(v[0]), Cell::Num(v[2]))
             }
@@ -1022,11 +1257,13 @@ impl Model {
             }
             Act::Destroy(x) => {
                 let V::Link(id) = self.eval(f, x) else { panic!("a link") };
+                // whoever it is leaves when the step is over, and has no turn after that
+                self.did(Did::NeedItsOwnStep);
                 self.s.doomed.push(id)
             }
             Act::Add(p, x) => {
                 let v = self.eval(f, x);
-                match (self.cell_mut(f, p), v) {
+                match (self.other_length(f, p), v) {
                     (Cell::Nums(l), V::Num(v)) => l.push(v),
                     (Cell::Vecs(l), V::Vec(v)) => l.push(v),
                     (Cell::Links(l), V::Link(v)) => l.push(v),
@@ -1041,7 +1278,7 @@ impl Model {
                         l.remove(i);
                     }
                 }
-                match (self.cell_mut(f, p), v) {
+                match (self.other_length(f, p), v) {
                     (Cell::Nums(l), V::Num(v)) => first(l, v),
                     (Cell::Vecs(l), V::Vec(v)) => first(l, v),
                     (Cell::Links(l), V::Link(v)) => first(l, v),
@@ -1049,7 +1286,7 @@ impl Model {
                 }
             }
             Act::Empty(p) => {
-                let c = self.cell_mut(f, p);
+                let c = self.other_length(f, p);
                 *c = match c {
                     Cell::Nums(_) => Cell::Nums(vec![]),
                     Cell::Vecs(_) => Cell::Vecs(vec![]),
@@ -1064,7 +1301,7 @@ impl Model {
                 }
                 self.work(n as usize / 8);
                 let new = if let Cell::Parts(_) = self.cell(f, p) { self.first_part(f, p) } else { vec![] };
-                match self.cell_mut(f, p) {
+                match self.other_length(f, p) {
                     Cell::Nums(l) => l.resize(n as usize, 0.0),
                     Cell::Vecs(l) => l.resize(n as usize, [0.0; 3]),
                     Cell::Parts(l) => l.resize(n as usize, new),
@@ -1072,6 +1309,7 @@ impl Model {
                 }
             }
             Act::Start(who, to, args) => {
+                self.did(Did::StartOrStop);
                 let owner = self.who(f, who);
                 let kind = self.obj(owner).kind;
                 let which = to.iter().find(|t| t.0 == kind).expect("one of the kinds").1;
@@ -1099,9 +1337,11 @@ impl Model {
                     needs: vec![],
                     stands_in_for,
                     done: false,
+                    from: Rc::new(self.on.iter().chain(self.from.iter()).copied().collect()),
                 })
             }
             Act::Stop(who, to) => {
+                self.did(Did::StartOrStop);
                 let owner = self.who(f, who);
                 let kind = self.obj(owner).kind;
                 let which = to.iter().find(|t| t.0 == kind).expect("one of the kinds").1;
@@ -1125,6 +1365,7 @@ impl Model {
     fn step(&mut self, name: &str, fun: usize, me: Id, args: Vec<V>) {
         let before = self.s.clone();
         self.new_turns();
+        self.deep = 0;
         let mut f = self.frame(fun, me, args);
         match self.exec(&mut f, &mut None) {
             Ok(_) => self.commit(),
@@ -1160,9 +1401,12 @@ impl Model {
             let mut t = self.s.tasks[i].clone();
             let before = self.s.clone();
             self.new_turns();
+            self.deep = 0;
             self.running = Some(id);
+            self.from = t.from.clone();
             let mut clock = Some((t.wake, t.stepped));
             let out = self.exec(&mut t.frame, &mut clock);
+            self.from = Default::default();
             let (wake, stepped) = clock.expect("a clock");
             let done = !matches!(out, Ok(Out::Later));
             if let Err((line, why)) = out {
