@@ -17,7 +17,8 @@ jobs:
       - run: rustup toolchain install stable --profile minimal --component rustfmt && rustup default stable
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo test --workspace --locked
+      # All of them, even if some fail: what is wrong in one place must not hide what is wrong in another
+      - run: cargo test --workspace --locked --no-fail-fast
       - name: Play a whole game from plain C, and make every wrong call
         if: runner.os == 'Linux'
         run: ./check.sh
