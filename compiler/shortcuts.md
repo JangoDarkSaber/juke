@@ -23,6 +23,37 @@ The order of things, the number of turns that are counted, and the lines in mess
 
 `juke steps FILE` says at the end what became of every loop over everyone, and why.
 
+### What it brings
+
+From 26 December 2026, on two shared Intel Xeon processors in the cloud. The middle of three runs of `cargo bench --bench shortcuts`, which plays every game with and without the shortcut in turns:
+
+| | Before | By row | Times as fast with clang 18 | With GCC 14 |
+| --- | --- | --- | --- | --- |
+| Everybody looks at everybody, 100 enemies, nanoseconds for each look | 4.26 | 2.86 | **1.5** | **1.9** |
+| The same with 1,000 enemies | 3.75 | 2.38 | **1.6** | **2.1** |
+| The gem game with 30 wolves, microseconds for a whole tick | 3.10 | 2.23 | **1.4** | **1.5** |
+| With 100 wolves | 38.1 | 23.8 | **1.6** | **1.8** |
+| With 300 wolves | 355 | 209 | **1.7** | **1.9** |
+| The gem game as it is, with 3 wolves | 0.36 | 0.34 | No difference that can be told | No difference |
+| A part that 2, 8 or 16 kinds have, nanoseconds for each turn | 18, 25, 29 | 14, 13, 14 | **1.3, 1.9, 2.1** | **2.1, 1.8, 1.6** |
+| Compiled for editing: the enemies | 69.6 | 60.2 | 1.15 | 1.13 |
+| Compiled for editing: the gem game with 100 wolves | 746 | 702 | 1.06 | 1.08 |
+
+And what it costs:
+
+| | Milliseconds to compile, clang | GCC | Bytes of machine code, clang | GCC |
+| --- | --- | --- | --- | --- |
+| The gem game, for editing | 143 → 142 | 160 → 158 | 57,597 → 56,713 | 57,955 → 57,628 |
+| The gem game, for playing | 765 → 746 | 1,028 → 1,013 | 46,516 → 45,940 | 52,383 → 52,935 (+1.1%) |
+| The enemies, for playing | 132 → 125 | 127 → 117 | 5,108 → 4,923 | 5,435 → 5,163 |
+| A part that 8 kinds have, for editing | 79 → 75 | 66 → 59 | 18,682 → 14,525 | 18,609 → 16,039 |
+| **A part that 8 kinds have, for playing** | 152 → 130 | **154 → 265 (+72%)** | 10,434 → 9,440 | **11,795 → 17,591 (+49%)** |
+| A part that 16 kinds have, for playing | 161 → 154 | 197 → 180 | 19,693 → 19,019 | 22,755 → 22,139 |
+
+**One case gets worse.** With GCC, for playing, a loop over a part that about eight kinds of objects have is copied for each kind. The loop is 1.8 times as fast, but it takes 0.1 seconds longer to compile, and there is more machine code. I tried two other ways to write it, and GCC made the same of them.
+
+Programs without a loop over everyone, such as the jump lab, the guards and the painter, become exactly the same C as before.
+
 ## Who checks it
 
 1. **The model.** [tests/model](../tests/model/mod.rs) runs the form in between, and nothing else, as simply as it can be done. It runs a program before and after the shortcuts. At every shortcut it asks whether the link really leads to the row that the loop is at.

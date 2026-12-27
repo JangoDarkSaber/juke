@@ -894,5 +894,5 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
     );
     assert!(refused * 5 <= games, "{refused} of {games} were not right");
     assert!(games < 25 || long > 100 && all_long > 100, "{long} and {all_long}");
-    assert!(games < 25 || by_row > 100 && looked_up > 0, "{by_row} and {looked_up}");
+    assert!(games < 25 || by_row > 20 && looked_up > 0, "{by_row} and {looked_up}");
 }

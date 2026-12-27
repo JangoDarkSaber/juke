@@ -1,6 +1,6 @@
 //! What the compiler's shortcuts bring, and what they cost: the same programs with them and without, in turns. After every
 //! round both have to be in the same state, or there is no figure. Run it with `cargo bench --bench shortcuts`, on a quiet
-//! computer. It takes about two minutes. compiler/shortcuts.md says what the shortcuts are.
+//! computer. It takes about a minute. compiler/shortcuts.md says what the shortcuts are.
 use juke::toolchain::{Folder, compile, compiler};
 use juke::{Input, Options, Speed, Value, World, c, check::check, shortcuts};
 use std::process::Command;
@@ -111,6 +111,46 @@ fn gems(n: usize, ticks: usize, speed: Speed) {
     };
     race(&format!("The gem game with {n} wolves, for {speed:?}, a whole tick"), 1, ticks, make)
 }
+/// A part that so many kinds of objects have, each at another place in its fields. So the code has to choose at every
+/// access. There are 960 of them together, and 100 who look at all of them.
+fn with_kinds(n: usize) -> String {
+    let mut src = "part Life {
+    left = 100
+    worth = 1
+    place: Place
+    goal: Place
+}
+object Eye {
+    on update {
+        for each life in all(Life) {
+            life.left += 1
+            life.place += (life.goal - life.place) * 0.01
+            life.worth = life.left / 2
+            if life.worth > 60 { life.left = 0 }
+        }
+    }
+}
+"
+    .to_string();
+    for k in 0..n {
+        let fields: String = (0..k).map(|f| format!("    f{f} = 0\n")).collect();
+        src += &format!("object K{k} {{\n{fields}    life: Life\n}}\n")
+    }
+    src
+}
+fn kinds(n: usize) {
+    let src = with_kinds(n);
+    let make = |shortcuts| {
+        let mut w = world(&src, Speed::Play, shortcuts);
+        (0..100).for_each(|_| _ = w.spawn("Eye", "e", 0).unwrap());
+        for i in 0..960 {
+            let who = w.spawn(&format!("K{}", i % n), "k", 0).unwrap();
+            assert!(w.set(who, "life.goal.z", Value::Num(i as f32)))
+        }
+        w
+    };
+    race(&format!("A part that {n} kinds have, for Play, each turn"), 96_000, 30, make)
+}
 /// What the C compiler makes of it: how much there is to read, how long it takes, and how much machine code comes out.
 fn cost(title: &str, src: &str) {
     for speed in [Speed::Edit, Speed::Play] {
@@ -147,7 +187,9 @@ fn main() {
         gems(n, 200, Speed::Play)
     }
     gems(100, 20, Speed::Edit);
+    [1, 2, 8, 16].into_iter().for_each(kinds);
     println!("\n| | Bytes of C | Milliseconds to compile it | Bytes of code |\n| --- | --- | --- | --- |");
     cost("The crowd", CROWD);
-    cost("The gem game", GEMS)
+    cost("The gem game", GEMS);
+    [2, 8, 16].into_iter().for_each(|n| cost(&format!("A part that {n} kinds have"), &with_kinds(n)))
 }
