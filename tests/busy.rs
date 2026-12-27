@@ -659,7 +659,7 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
     let (from, games) = (number("FROM", 0), number("GAMES", 25));
     let (mut ticks, mut turns, mut made, mut gone, mut tasks, mut said, mut refused, mut long, mut all_long) =
         (0, 0, 0, 0, 0, 0, 0, 0, 0);
-    let (mut by_row, mut looked_up) = (0, 0);
+    let (mut by_row, mut looked_up, mut at_once, mut asked) = (0, 0, 0, 0);
     for seed in from..from + games {
         let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mut near = Rng((seed + 1).wrapping_mul(0xd1b5_4a32_d192_ed03));
@@ -682,17 +682,21 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
         let speed = [Speed::Play, Speed::Check, Speed::Edit, Speed::Check][seed as usize % 4];
         // sometimes only one of the two takes the shortcuts, so that every way is held against every other
         let (in_model, shortcuts) = (seed % 5 != 0, seed % 7 != 0);
+        // there are only a few of each kind, so only a few are asked at once
+        let many = [4, 0, 2, 3, 8, 5][seed as usize % 6];
         if in_model {
-            for l in shortcuts::take(&mut program) {
+            for l in shortcuts::take(&mut program, many) {
                 match l.by_row {
-                    Ok(n) => by_row += n,
-                    Err(_) => looked_up += 1,
+                    Some(Ok(n)) => by_row += n,
+                    Some(Err(_)) => looked_up += 1,
+                    None => {}
                 }
+                at_once += l.at_once.is_ok() as usize
             }
         }
         // and a few are played as if the compiler knew nothing about any function
         let facts = seed % 6 != 4;
-        let world = World::new(&src, Options { speed, shortcuts, facts, ..Default::default() })
+        let world = World::new(&src, Options { speed, shortcuts, many: Some(many), facts, ..Default::default() })
             .unwrap_or_else(|e| panic!("{}", e.message));
         let mut g = Pair { model: Model::new(program, 60), world };
         g.model.careful = !facts;
@@ -764,9 +768,10 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
                 panic!("game {seed}, tick {t}, written to {}: {e}", file.display())
             }
         }
+        asked += g.model.sifted.get();
     }
     println!(
-        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {long} steps and {all_long} more ran too long, {refused} games refused. {by_row} places read by row, and {looked_up} loops look everybody up"
+        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {long} steps and {all_long} more ran too long, {refused} games refused. {by_row} places read by row, and {looked_up} loops look everybody up. {at_once} loops ask many at once, and {asked} were asked before their turn"
     );
     assert!(refused * 5 <= games, "{refused} of {games} were not right");
     assert!(games < 25 || long > 100 && all_long > 100, "{long} and {all_long}");

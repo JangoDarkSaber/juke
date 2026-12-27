@@ -9,6 +9,8 @@ use juke::shortcuts::{self, Why};
 use juke::{Options, Speed, Value, World, check::check};
 use model::{Cell, Id, Model};
 
+/// So many are asked at once in these tests, because few objects are in them.
+const MANY: u32 = 4;
 fn program(src: &str) -> Program {
     check(src).unwrap_or_else(|e| panic!("line {}: {}", e.at.line, e.message))
 }
@@ -22,14 +24,15 @@ impl Game {
     fn new(src: &str) -> Game {
         let mut worlds = vec![];
         for speed in [Speed::Edit, Speed::Play, Speed::Check] {
-            for shortcuts in [true, false] {
-                let how = Options { speed, shortcuts, ..Default::default() };
+            // with few objects, only a few can be asked at once
+            for (shortcuts, many) in [(true, 3), (true, 0), (false, 0)] {
+                let how = Options { speed, shortcuts, many: Some(many), ..Default::default() };
                 worlds.push(World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message)))
             }
         }
         let mut after = program(src);
-        let loops = shortcuts::take(&mut after);
-        assert!(loops.iter().any(|l| matches!(l.by_row, Ok(1..))), "nothing is read by row: {loops:?}");
+        let loops = shortcuts::take(&mut after, MANY);
+        assert!(loops.iter().any(|l| matches!(l.by_row, Some(Ok(1..)))), "nothing is read by row: {loops:?}");
         let kinds = after.kinds.iter().map(|k| k.name.to_string()).collect();
         Game { worlds, models: [program(src), after].map(|p| Model::new(p, 60)), kinds }
     }
@@ -85,7 +88,7 @@ impl Game {
     }
 }
 fn by_row(src: &str) -> Vec<(u32, Result<usize, Why>)> {
-    shortcuts::take(&mut program(src)).into_iter().map(|l| (l.line, l.by_row)).collect()
+    shortcuts::take(&mut program(src), MANY).into_iter().filter_map(|l| Some((l.line, l.by_row?))).collect()
 }
 
 /// Every loop in the examples and in what the benchmarks run.
@@ -151,8 +154,8 @@ fn the_fields_can_move_while_a_loop_reads_them() {
     );
     let mut n = [1.0; 3].to_vec();
     (0..3).for_each(|_| g.spawn("Cell"));
-    // there is room for 16 at first, and then for twice as many each time. So three of these move everything
-    for more in [1, 3, 5, 9, 0, 12, 25] {
+    // there is room for 64 at first, and then for twice as many each time. So the last ones move everything, up to three times
+    for more in [1, 5, 0, 25, 45, 90] {
         g.set("Cell", 1, "more", more as f32);
         assert!(g.tick().is_empty());
         for me in 0..n.len() {
@@ -524,8 +527,8 @@ fn a_loop_that_waits_looks_everybody_up() {
     ] {
         let mut p = program(COUNT);
         first_loop(&mut p, "Nest.count").0.push(deep);
-        let loops = shortcuts::take(&mut p);
-        assert_eq!(loops[0].by_row, Err(Why::Waits));
+        let loops = shortcuts::take(&mut p, MANY);
+        assert_eq!(loops[0].by_row, Some(Err(Why::Waits)));
         assert!(!format!("{p:?}").contains("Row("));
     }
     assert_eq!(by_row(COUNT), [(9, Ok(2))])
@@ -577,7 +580,7 @@ fn a_program_keeps_its_number() {
     for src in [LIVES, include_str!("../examples/gems/gems.jk"), "object A { n = 1 }"] {
         let mut p = program(src);
         let id = p.id();
-        shortcuts::take(&mut p);
+        shortcuts::take(&mut p, MANY);
         assert_eq!(p.id(), id)
     }
     assert_ne!(program(LIVES).id(), program(&LIVES.replace("hurt(1)", "hurt(2)")).id())

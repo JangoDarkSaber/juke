@@ -105,6 +105,16 @@ struct Frame {
     loops: Vec<(Vec<V>, usize)>,
     /// For every loop over everyone, by the local for the link: the kind and the row that it is at in this step.
     rows: BTreeMap<usize, (usize, usize)>,
+    /// For every loop that asks many at once: what is known about those that come next.
+    asked: BTreeMap<usize, Asked>,
+}
+/// Who passes, from this place of this kind on, and which of them has a turn now.
+#[derive(Clone)]
+struct Asked {
+    kind: usize,
+    first: usize,
+    passes: Vec<Option<bool>>,
+    now: usize,
 }
 /// One thing to do. Loops and branches have become jumps.
 enum Do {
@@ -124,6 +134,13 @@ enum Do {
     /// The same for a list of parts, which can become shorter: the local that counts, and the loop's own count.
     Items(usize, usize, Place),
     More(usize, usize, Place, usize),
+    /// A loop begins that asks many at once.
+    Asks(usize),
+    /// A turn of it begins. If nobody has asked this one yet, so many are asked from here on.
+    Ask(usize, usize, &'static Stmt),
+    /// The turn asks by itself, and has to come to the same answer. If it can change what was asked, the others are asked
+    /// again.
+    Passes(usize, bool, Expr, usize),
 }
 type Stmt2 = &'static Stmt;
 enum Out {
@@ -136,6 +153,8 @@ enum Out {
 #[derive(Clone, Copy)]
 enum Did {
     Read(usize, usize),
+    /// Gives this field of a new object its first value.
+    Give(usize, usize),
     Change(usize, usize),
     /// Counts everyone of this kind, or goes through them.
     AskForAll(usize),
@@ -171,6 +190,10 @@ pub struct Model {
     pub played: RefCell<Played>,
     /// How often something was held against a fact.
     pub claims: std::cell::Cell<u64>,
+    /// A question is worked out before its turn.
+    asking: bool,
+    /// How many have been asked before their turn, and came to the same answer in it.
+    pub sifted: std::cell::Cell<u64>,
     code: Vec<Rc<Vec<Do>>>,
     s: State,
     pub tick: i64,
@@ -224,12 +247,54 @@ fn flatten(
     around: Option<usize>,
     leave: &mut Vec<(usize, usize)>,
 ) {
+    flatten_sifted(p, b, out, loops, around, leave, None)
+}
+/// For a loop that asks many at once: its number, how many, and whether it asks again.
+type Sift = (usize, usize, bool);
+/// The turns of a loop. Somebody watches those that ask many at once.
+#[allow(clippy::too_many_arguments)]
+fn turns(
+    p: &'static Program,
+    s: &'static Stmt,
+    body: &'static [Stmt],
+    out: &mut Vec<Do>,
+    loops: &mut usize,
+    top: usize,
+    leave: &mut Vec<(usize, usize)>,
+    sift: Option<Sift>,
+) {
+    let (Some((id, many, again)), Some((before, question, turn))) = (sift, s.kind.question()) else {
+        return flatten(p, body, out, loops, Some(top), leave);
+    };
+    out.push(Do::Ask(id, many, s));
+    flatten(p, before, out, loops, Some(top), leave);
+    let test = out.len();
+    out.push(Do::Jump(0));
+    flatten(p, turn, out, loops, Some(top), leave);
+    out[test] = Do::Passes(id, again, question.clone(), out.len())
+}
+fn flatten_sifted(
+    p: &'static Program,
+    b: &'static [Stmt],
+    out: &mut Vec<Do>,
+    loops: &mut usize,
+    around: Option<usize>,
+    leave: &mut Vec<(usize, usize)>,
+    sift: Option<Sift>,
+) {
     for s in b {
         if !s.kind.inner().is_empty() || matches!(s.kind, St::Break | St::Continue) {
             // it becomes jumps, and this only says that it has been here
             out.push(Do::One(s))
         }
         match &s.kind {
+            St::Sift { many, again, each } => {
+                *loops += 1;
+                let id = *loops - 1;
+                out.push(Do::Asks(id));
+                let each = std::slice::from_ref(&**each);
+                flatten_sifted(p, each, out, loops, around, leave, Some((id, *many, *again)))
+            }
             St::If(c, yes, no) => {
                 let test = out.len();
                 out.push(Do::Jump(0));
@@ -276,7 +341,7 @@ fn flatten(
                 out[enter] = Do::Jump(out.len());
                 let mut mine = vec![];
                 out.push(Do::Turn(s.line));
-                flatten(p, body, out, loops, Some(more), &mut mine);
+                turns(p, s, body, out, loops, more, &mut mine, sift);
                 out.push(Do::Jump(more));
                 let fine = Expr::Bin(Op::Le, Box::new(Expr::Local(*i)), Box::new(Expr::Local(*last)));
                 out[test] = Do::Unless(fine, out.len());
@@ -298,7 +363,7 @@ fn flatten(
                     out.push(Do::Turn(s.line))
                 }
                 let mut mine = vec![];
-                flatten(p, body, out, loops, Some(top), &mut mine);
+                turns(p, s, body, out, loops, top, &mut mine, sift);
                 out.push(Do::Jump(top));
                 out[top] = match &s.kind {
                     St::All { kinds, .. } => Do::NextOf(s.line, id, *item, kinds.clone(), out.len()),
@@ -314,7 +379,7 @@ fn flatten(
                 out.push(Do::Jump(0));
                 out.push(Do::Turn(s.line));
                 let mut mine = vec![];
-                flatten(p, body, out, loops, Some(top), &mut mine);
+                turns(p, s, body, out, loops, top, &mut mine, sift);
                 out.push(Do::Jump(top));
                 out[top] = Do::More(id, *item, list.clone(), out.len());
                 close(out, mine)
@@ -371,6 +436,8 @@ impl Model {
             careful: false,
             played: Default::default(),
             claims: 0.into(),
+            asking: false,
+            sifted: 0.into(),
             code,
             s,
             tick: 0,
@@ -520,8 +587,12 @@ impl Model {
     /// The compiler has said beforehand what every function can do. Here somebody has just done something, so the facts of
     /// everybody who is running have to allow it, and of everybody who led to this task what it `reaches`.
     fn did(&self, what: Did) {
+        if self.asking && !matches!(what, Did::Read(..) | Did::HaveToDoWithOthers) {
+            panic!("wrong shortcut: this question can {}", self.words(what))
+        }
         let has = |facts: &ir::Facts| match what {
-            Did::Read(k, c) => facts.uses.contains(&(k, c)),
+            Did::Read(k, c) => facts.reads.contains(&(k, c)) && facts.uses.contains(&(k, c)),
+            Did::Give(k, c) => facts.uses.contains(&(k, c)),
             Did::Change(k, c) => facts.changes.contains(&(k, c)) && facts.uses.contains(&(k, c)),
             Did::Reshape(k, c) => facts.reshapes.contains(&(k, c)) && facts.changes.contains(&(k, c)),
             Did::AskForAll(k) => facts.uses.contains(&(k, ir::ANY)),
@@ -531,7 +602,9 @@ impl Model {
             Did::NeedItsOwnStep => facts.can_fail,
         };
         let reaches = |facts: &ir::Facts| match what {
-            Did::Read(k, c) | Did::Change(k, c) | Did::Reshape(k, c) => facts.reaches.contains(&(k, c)),
+            Did::Read(k, c) | Did::Give(k, c) | Did::Change(k, c) | Did::Reshape(k, c) => {
+                facts.reaches.contains(&(k, c))
+            }
             Did::AskForAll(k) | Did::Make(k) => facts.reaches.contains(&(k, ir::ANY)),
             // these are over before an edit can come
             Did::HaveToDoWithOthers | Did::StartOrStop | Did::NeedItsOwnStep => true,
@@ -558,6 +631,7 @@ impl Model {
         let field = |k: usize, c: usize| format!("{}.{}", kind(k), self.p.kinds[k].columns[c].name);
         match what {
             Did::Read(k, c) => format!("read {}", field(k, c)),
+            Did::Give(k, c) => format!("give a new one {}", field(k, c)),
             Did::Change(k, c) => format!("change {}", field(k, c)),
             Did::Reshape(k, c) => format!("make {} longer or shorter", field(k, c)),
             Did::AskForAll(k) => format!("ask for every {}", kind(k)),
@@ -832,7 +906,16 @@ impl Model {
         };
         let mut locals: Vec<V> = self.p.funs[fun].locals.iter().map(|l| zero(&l.1)).collect();
         locals[..args.len()].copy_from_slice(&args);
-        Frame { fun, me, code: self.code[fun].clone(), at: 0, locals, loops: vec![], rows: BTreeMap::new() }
+        Frame {
+            fun,
+            me,
+            code: self.code[fun].clone(),
+            at: 0,
+            locals,
+            loops: vec![],
+            rows: BTreeMap::new(),
+            asked: BTreeMap::new(),
+        }
     }
     fn over(&self) -> bool {
         self.running.is_some_and(|id| !self.s.tasks.iter().any(|t| t.id == id && !t.done))
@@ -872,6 +955,23 @@ impl Model {
                     }
                 }
                 Do::Turn(line) => self.turn().map_err(|why| (*line, why))?,
+                Do::Asks(id) => _ = f.asked.remove(id),
+                Do::Ask(id, many, each) => self.ask(f, *id, *many, each),
+                Do::Passes(id, again, question, to) => {
+                    let (passes, asked) = (self.truth(f, question), &f.asked[id]);
+                    let known = asked.passes[asked.now - asked.first];
+                    assert!(
+                        known == Some(passes),
+                        "wrong shortcut: asked before, the answer was {known:?} and not {passes}"
+                    );
+                    self.sifted.set(self.sifted.get() + 1);
+                    if passes && *again {
+                        f.asked.remove(id);
+                    }
+                    if !passes {
+                        f.at = *to
+                    }
+                }
                 Do::Spend(line, from, to) => {
                     let (from, to) = (self.num(f, from), self.num(f, to));
                     let turns = if to >= from { (to - from) as i64 + 1 } else { 0 };
@@ -952,6 +1052,71 @@ impl Model {
         }
         Ok(Out::Done(None))
     }
+    /// What comes before a question. In here, an `if` is no jump.
+    fn work_out(&mut self, f: &mut Frame, b: &[Stmt]) {
+        for s in b {
+            if let St::If(x, yes, no) = &s.kind {
+                let side = if self.truth(f, x) { yes } else { no };
+                self.work_out(f, side)
+            } else {
+                let done = self.one(f, s, &mut None);
+                assert!(matches!(done, Ok(None)), "wrong shortcut: this question can fail")
+            }
+        }
+    }
+    /// Works out a question for this one and for those that come next, before any of them has a turn. Nothing may come of
+    /// that but the answers.
+    fn ask(&mut self, f: &mut Frame, id: usize, many: usize, each: &'static Stmt) {
+        let (before, question, _) = each.kind.question().expect("a question");
+        let count = |l: usize| if let V::Count(n) = f.locals[l] { n as usize } else { panic!("a count") };
+        let (kind, now) = match &each.kind {
+            St::All { item, .. } => f.rows[item],
+            St::Items { item, .. } => (0, count(*item)),
+            St::Count { state, .. } => (0, count(state[3])),
+            s => panic!("{s:?}"),
+        };
+        if let Some(asked) = f.asked.get_mut(&id)
+            && asked.kind == kind
+            && (asked.first..asked.first + many).contains(&now)
+        {
+            asked.now = now;
+            return;
+        }
+        let same = |m: &Model| {
+            (m.turns.get(), m.s.events.len(), m.s.next, m.messages.len(), m.s.tasks.len(), m.s.doomed.len())
+        };
+        let as_before = same(self);
+        self.asking = true;
+        let mut passes = vec![];
+        for n in now..now + many {
+            let mut g = f.clone();
+            let is_there = match &each.kind {
+                St::All { item, .. } => {
+                    let who =
+                        self.s.seats.iter().filter(|s| s.1 == kind).nth(n).map(|s| s.0).filter(|id| self.exists(*id));
+                    g.rows.insert(*item, (kind, n));
+                    who.map(|id| g.locals[*item] = V::Link(id)).is_some()
+                }
+                St::Items { item, list, .. } => {
+                    g.locals[*item] = V::Count(n as i64);
+                    n < self.length(&g, list)
+                }
+                St::Count { state: [i, first, last, count], .. } => {
+                    let (V::Num(from), V::Num(to)) = (g.locals[*first], g.locals[*last]) else { panic!("numbers") };
+                    (g.locals[*count], g.locals[*i]) = (V::Count(n as i64), V::Num(from + n as f32));
+                    from + n as f32 <= to
+                }
+                s => panic!("{s:?}"),
+            };
+            passes.push(is_there.then(|| {
+                self.work_out(&mut g, before);
+                self.truth(&g, question)
+            }))
+        }
+        self.asking = false;
+        assert!(same(self) == as_before, "wrong shortcut: somebody could notice this question");
+        f.asked.insert(id, Asked { kind, first: now, passes, now });
+    }
     fn length(&self, f: &Frame, list: &Place) -> usize {
         match self.cell(f, list) {
             Cell::Nums(l) => l.len(),
@@ -1007,7 +1172,7 @@ impl Model {
         match &s.kind {
             // these are jumps, and they come next
             St::If(..) | St::While(..) | St::Count { .. } | St::Each { .. } | St::All { .. } | St::Items { .. } => {}
-            St::Break | St::Continue => {}
+            St::Break | St::Continue | St::Sift { .. } => {}
             St::Let(i, x) => {
                 let v = match (f.locals[*i], self.eval(f, x)) {
                     (V::Count(_), V::Num(v)) => V::Count(v as i64),
@@ -1175,7 +1340,7 @@ impl Model {
                 // an edit must not take these fields away from code that still runs
                 for (c, v) in all {
                     let three = matches!(v, V::Vec(_));
-                    (c..if three { c + 3 } else { c + 1 }).for_each(|c| self.did(Did::Read(*kind, c)))
+                    (c..if three { c + 3 } else { c + 1 }).for_each(|c| self.did(Did::Give(*kind, c)))
                 }
                 self.s.events.push(Event::Made(id));
                 f.locals[*into] = V::Link(id)
