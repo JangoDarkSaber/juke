@@ -188,11 +188,18 @@ struct VWorld {
 
 /* The compiler has made sure that this cannot happen. If it does, that is a mistake in Juke, and one step ends. */
 #define V_GONE "This leads to nobody"
-/* No two of these turns touch the same value. */
-#if defined(__clang__)
+/* Everybody of a kind has this turn at once. No two of these turns touch the same value, and shortcuts.rs has made sure of
+ * that. When the compiler itself is tested they go from the last one to the first, so a mistake there shows in the game. */
+#ifdef V_CHECK
+#define V_MANY_AT_ONCE
+#define V_EVERY_ROW(i, from, to) int i = (to) - 1; i >= (from); i--
+#else
+#ifdef __clang__
 #define V_MANY_AT_ONCE _Pragma("clang loop vectorize(assume_safety)")
 #else
 #define V_MANY_AT_ONCE _Pragma("GCC ivdep")
+#endif
+#define V_EVERY_ROW(i, from, to) int i = (from); i < (to); i++
 #endif
 #define V_AT(T, k, c) ((T *)b->at[k][c]->data)
 /* The row of somebody whom a loop over everyone is at. The compiler is certain that this link leads there, so nobody looks,

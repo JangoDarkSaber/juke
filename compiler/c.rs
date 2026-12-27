@@ -140,7 +140,7 @@ pub fn write(p: &Program, file: &str) -> String {
         let before = (c.lent.clone(), c.smooth.clone());
         for f in 0..p.funs.len() {
             c.f = f;
-            if !is_simple(p, f) {
+            if !p.at_once.contains(&f) {
                 c.function()
             }
             if c.smooth.contains(&f) {
@@ -191,7 +191,7 @@ pub fn write(p: &Program, file: &str) -> String {
             let _ = writeln!(top, "    char none;\n}} L{i};");
         }
     }
-    for i in (0..p.funs.len()).filter(|i| !is_simple(p, *i)) {
+    for i in (0..p.funs.len()).filter(|i| !p.at_once.contains(i)) {
         let _ = writeln!(top, "{};", c.head(i, ""));
     }
     c.is_smooth = true;
@@ -274,20 +274,6 @@ fn number(v: f32) -> String {
         "(-INFINITY)".into()
     }
 }
-/// An update that works on nothing but the object whose turn it is, without anything that could stop halfway. Many
-/// objects can take such a turn at once, and nobody could tell.
-fn is_simple(p: &Program, i: usize) -> bool {
-    let f = &p.funs[i];
-    fn all(b: &[Stmt]) -> bool {
-        b.iter().all(|s| match &s.kind {
-            St::Let(..) | St::Set(..) | St::SetVec(..) => true,
-            St::If(_, a, b) => all(a) && all(b),
-            _ => false,
-        })
-    }
-    p.kinds.iter().any(|k| k.update == Some(i)) && f.facts.alone && !f.facts.can_fail && all(&f.body)
-}
-
 impl C<'_> {
     fn fun(&self) -> &Fun {
         &self.p.funs[self.f]
@@ -345,7 +331,7 @@ impl C<'_> {
             self.put(&mine.join("\n"))
         }
         let p = self.p;
-        let mine = self.list_of(self.f).filter(|l| !p.funs[self.f].facts.reshapes.contains(l));
+        let mine = self.list_of(self.f).filter(|l| p.funs[self.f].facts.list_stays(l));
         self.held = mine.into_iter().map(|l| (l, "(*l_)".to_string())).collect();
         self.fields = self.takes_fields(self.f).then(BTreeSet::new);
         self.whole.clear();
@@ -376,12 +362,12 @@ impl C<'_> {
         let p = self.p;
         let f = &p.funs[self.f];
         self.line(f.line, &format!("static void update{k}(VWorld *w, const VBound *b, int from) {{\nconst int n = w->kinds[b->rows[{k}]].acting;"));
-        if is_simple(p, self.f) {
+        if p.at_once.contains(&self.f) {
             for (_, c) in &f.facts.uses {
                 let t = stored(p.kinds[k].columns[*c].store);
                 self.put(&format!("{t} *restrict const c{c}_ = V_AT({t}, {k}, {c});"))
             }
-            self.put("const float dt_ = w->dt; (void)dt_;\nV_MANY_AT_ONCE\nfor (int row_ = from; row_ < n; row_++) {");
+            self.put("const float dt_ = w->dt; (void)dt_;\nV_MANY_AT_ONCE\nfor (V_EVERY_ROW(row_, from, n)) {");
             for l in 0..f.locals.len() {
                 self.put(&format!("{} {} = {};", c_type(f.locals[l].1), local(f, l), zero(f.locals[l].1)))
             }
@@ -407,7 +393,7 @@ impl C<'_> {
     /// Whether whoever calls this tells it where the object's fields are, and which.
     fn takes_fields(&self, i: usize) -> bool {
         let f = &self.p.funs[i];
-        let stay = f.kind.is_some_and(|k| !f.facts.makes.contains(&k));
+        let stay = f.kind.is_some_and(|k| f.facts.fields_stay(k));
         self.in_loop[i] && stay && !f.is_task && !f.facts.calls_itself && self.lent[i].is_some()
     }
     fn lent_to(&self, i: usize) -> Vec<usize> {
@@ -445,12 +431,11 @@ impl C<'_> {
             s.kind.inner().into_iter().for_each(|b| self.looked_into(b, out))
         }
     }
-    /// Asks once where the lists are that a loop looks into, and how long they are. Only for those that the loop cannot
-    /// make longer or shorter, and not in a loop that waits.
+    /// Asks once where the lists are that a loop looks into, and how long they are, if that stays the same.
     fn hold(&mut self, s: &Stmt, does: &Facts) {
         let mut lists = Columns::new();
         self.looked_into(std::slice::from_ref(s), &mut lists);
-        for l in lists.into_iter().filter(|l| !does.reshapes.contains(l)) {
+        for l in lists.into_iter().filter(|l| does.list_stays(l)) {
             if !self.held.iter().any(|h| h.0 == l) {
                 self.states += 1;
                 let name = format!("h{}_", self.states);
@@ -502,14 +487,12 @@ impl C<'_> {
                 continue;
             }
             // a loop. One that waits begins again somewhere else, and knows nothing from before
-            let all = std::slice::from_ref(s);
-            if any(all, &St::waits) {
+            let Some(does) = facts::during(self.p, self.f, s) else {
                 self.stmt(s);
                 continue;
-            }
+            };
             let kind = self.fun().kind.expect("kind");
-            let does = facts::of(self.p, self.f, all);
-            let find_fields = self.fields.is_none() && !does.makes.contains(&kind);
+            let find_fields = self.fields.is_none() && does.fields_stay(kind);
             if find_fields {
                 self.fields = Some(BTreeSet::new())
             }
@@ -956,8 +939,10 @@ impl C<'_> {
                 let is = format!("{item} = v_me(w, b, {this}, {index});");
                 // a loop that asks many at once is so long in C that no compiler finds out by itself what stays the same in
                 // it. So it asks where the fields are before it begins
-                let stays = sifts.is_some()
-                    && facts::of(self.p, self.f, body).makes.is_disjoint(&kinds.iter().copied().collect());
+                let stays = sifts.is_some() && {
+                    let does = facts::of(self.p, self.f, body);
+                    kinds.iter().all(|k| does.fields_stay(*k))
+                };
                 let row = format!("V_ROW({item}, {kind}, {index})");
                 self.rows.insert(id, Rows { n, kinds: kinds.clone(), kind, row, held: stays.then(BTreeMap::new) });
                 let types = [("i", "int "), ("j", "int "), ("k", "const int *"), ("kind", "int ")];

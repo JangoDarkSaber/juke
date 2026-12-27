@@ -1,7 +1,7 @@
 //! Shortcuts: rewrites of the intermediate form that make a game faster, and that nobody can notice from inside of it.
 //!
 //! `check` says what a program means, and writes everything down the long way. `c` writes what it is given. What is in
-//! between is here, so that each shortcut can be read, tested and left out by itself. (Some older ones are still in `c`.)
+//! between is here, so that each shortcut can be read, tested and left out by itself.
 //! They all keep to the same rules, and shortcuts.md says where these come from:
 //!
 //! 1. A shortcut names what has to be certain, and finds that out from the intermediate form, not from how the text looked.
@@ -76,17 +76,84 @@ impl std::fmt::Display for Loop {
         })
     }
 }
+/// Why the objects of a kind have their turns one after the other.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum InTurn {
+    /// A turn has to do with somebody else, or with something that shows in which order things happen.
+    Others,
+    /// It can end in an error, and then only this one turn is put back.
+    CanFail,
+    /// It does more than working out values and keeping them.
+    DoesMore,
+}
+/// What became of the update of one kind of object.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Turns {
+    pub function: String,
+    pub line: u32,
+    /// Whether everybody of the kind has this turn at once, or why not.
+    pub at_once: Result<(), InTurn>,
+}
+impl std::fmt::Display for Turns {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let how = match self.at_once {
+            Ok(()) => "at once",
+            Err(InTurn::Others) => "one after the other, because it has to do with others",
+            Err(InTurn::CanFail) => "one after the other, because it can end in an error",
+            Err(InTurn::DoesMore) => "one after the other, because it does more than working out values",
+        };
+        write!(f, "line {}, {}: everybody has this turn {how}", self.line, self.function)
+    }
+}
 /// How many are asked at once, if nobody says otherwise.
 pub const MANY: u32 = 32;
 
 /// All of them, one after the other. Asks so many at once, or one by one if that is less than two.
 pub fn take(p: &mut Program, many: u32) -> Vec<Loop> {
     p.was = Some(p.id());
+    p.at_once = p.kinds.iter().filter_map(|k| k.update).filter(|f| everybody(p, *f).is_ok()).collect();
     let mut all = rows(p);
     if many >= 2 {
         sift(p, many as usize, &mut all)
     }
     all
+}
+
+/// **Everybody at once.** An update that only works out values, and keeps them in the object whose turn it is. Then a
+/// processor can do several objects with one instruction, and nobody can tell.
+///
+/// This is the strongest thing that Juke says to a C compiler: no two of these turns touch the same value, so do them in any
+/// order. If that were wrong, results would be wrong without a word. So it is said here and nowhere else, and rests on this:
+///
+/// - The turn has nothing to do with anybody else, and with nothing that shows in which order things happen. The facts say
+///   so (`Facts::alone`), and the model holds every single access against that (`InTurn::Others`).
+/// - It cannot fail. So no turn ever has to be put back, and nobody has to know which one it was (`InTurn::CanFail`).
+/// - It consists of nothing but values that are worked out, chosen and kept. Everything else would need a jump, or a place
+///   to come back to (`InTurn::DoesMore`).
+/// - No two fields share their memory: each field of a kind has an array of its own. The runtime sees to that, in `make_room`.
+fn everybody(p: &Program, f: usize) -> Result<(), InTurn> {
+    fn is_simple(b: &[Stmt]) -> bool {
+        b.iter().all(|s| match &s.kind {
+            St::Let(..) | St::Set(..) | St::SetVec(..) => true,
+            St::If(_, yes, no) => is_simple(yes) && is_simple(no),
+            St::Return(_) | St::Call(..) | St::Do(_) | St::Wait(_) | St::Slide { .. } | St::Needs(..) => false,
+            St::While(..) | St::Count { .. } | St::Each { .. } | St::Items { .. } | St::All { .. } => false,
+            St::Find { .. } | St::Look(..) | St::SetItem(..) | St::SetItemVec(..) | St::PutItem { .. } => false,
+            St::Sift { .. } | St::Break | St::Continue | St::Make { .. } => false,
+        })
+    }
+    let (does, body) = (&p.funs[f].facts, &p.funs[f].body);
+    match () {
+        () if !does.alone => Err(InTurn::Others),
+        () if does.can_fail => Err(InTurn::CanFail),
+        () if !is_simple(body) => Err(InTurn::DoesMore),
+        () => Ok(()),
+    }
+}
+/// Which kinds have their turns at once, and why the others do not.
+pub fn updates(p: &Program) -> Vec<Turns> {
+    let one = |f: usize| Turns { function: p.funs[f].name.clone(), line: p.funs[f].line, at_once: everybody(p, f) };
+    p.kinds.iter().filter_map(|k| k.update).map(one).collect()
 }
 
 /// **Reading by row.** A loop over `all(Foe)` knows the row that it is at, so `foe.place` does not have to find out where
