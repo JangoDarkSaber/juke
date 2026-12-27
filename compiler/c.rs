@@ -2,6 +2,7 @@
 //! backend can stand next to it without touching the language.
 use crate::facts;
 use crate::ir::*;
+use crate::shortcuts;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
 
@@ -31,12 +32,60 @@ struct C<'a> {
     lent: Vec<Option<BTreeSet<usize>>>,
     /// While the places of the object's fields are known: those that have been asked for.
     fields: Option<BTreeSet<usize>>,
-    /// The loops over everyone around here, by the local for the link: which kinds they go through, and how C knows the kind
-    /// and the row that they are at.
-    rows: BTreeMap<usize, (Vec<usize>, String, String)>,
+    /// The loops over everyone around here, by the local for the link.
+    rows: BTreeMap<usize, Rows>,
+    /// How the loop that comes next asks its question: so many at once, and whether it asks again after every turn.
+    sifts: Option<Sifts>,
+    /// While a question is worked out for many at once.
+    asks: Option<Asks>,
+    /// Names from the loops around here, with their types in C. Such a question is a function of its own, and gets those
+    /// that it needs.
+    names: BTreeMap<String, String>,
+    /// Functions that a question calls. Each of them only looks at something and works something out, and is there a second
+    /// time, without jumps, so that a processor can do many at once.
+    smooth: BTreeSet<usize>,
+    is_smooth: bool,
     /// Locals that are certain to be whole numbers here: how C can work them out without fractions, and how far from
     /// zero they can be at most.
     whole: BTreeMap<usize, (String, i64)>,
+}
+type Sifts = (usize, bool);
+/// A loop over everyone, as C knows it.
+#[derive(Clone)]
+struct Rows {
+    n: u32,
+    kinds: Vec<usize>,
+    /// The kind and the row that it is at.
+    kind: String,
+    row: String,
+    /// Where the fields are that it asks for, by their columns in all these kinds, and what that is called. This is only
+    /// asked for once, if nothing in the loop can move them.
+    held: Option<BTreeMap<Vec<(usize, usize)>, String>>,
+}
+/// A loop that asks many at once, as C knows it.
+struct Sifted {
+    n: u32,
+    /// The local for whoever the loop is at, if it goes over everyone.
+    item: usize,
+    /// How many there are, how far one can look, and which of them the loop is at.
+    rows: String,
+    room: String,
+    index: String,
+    /// Whether this one is there, if it could also be gone, and what else is set for its turn.
+    there: Option<String>,
+    is: String,
+    /// How each of those who are asked at once is known, and the locals that say so.
+    shadow: String,
+    own: Vec<usize>,
+}
+/// What a question needs is asked for once, before it is worked out for many.
+struct Asks {
+    /// The local for whoever the loop is at.
+    item: usize,
+    /// How C knows what is needed, and what it is called from then on.
+    known: BTreeMap<String, usize>,
+    /// The lines that ask for it.
+    before: String,
 }
 /// More fields than this are not handed over.
 const FEW: usize = 8;
@@ -69,6 +118,11 @@ pub fn write(p: &Program, file: &str) -> String {
         lent: vec![Some(BTreeSet::new()); p.funs.len()],
         fields: None,
         rows: BTreeMap::new(),
+        sifts: None,
+        asks: None,
+        names: BTreeMap::new(),
+        smooth: BTreeSet::new(),
+        is_smooth: false,
         whole: BTreeMap::new(),
     };
     loop {
@@ -83,14 +137,19 @@ pub fn write(p: &Program, file: &str) -> String {
     // which fields a function asks for is known once it is written, and then whoever calls it has to be written again
     loop {
         (c.out, c.helpers, c.reach) = (String::new(), String::new(), BTreeMap::new());
-        let before = c.lent.clone();
+        let before = (c.lent.clone(), c.smooth.clone());
         for f in 0..p.funs.len() {
             c.f = f;
             if !is_simple(p, f) {
                 c.function()
             }
+            if c.smooth.contains(&f) {
+                c.is_smooth = true;
+                c.function();
+                c.is_smooth = false
+            }
         }
-        if c.lent == before {
+        if (&c.lent, &c.smooth) == (&before.0, &before.1) {
             break;
         }
     }
@@ -133,6 +192,10 @@ pub fn write(p: &Program, file: &str) -> String {
         }
     }
     for i in (0..p.funs.len()).filter(|i| !is_simple(p, *i)) {
+        let _ = writeln!(top, "{};", c.head(i, ""));
+    }
+    c.is_smooth = true;
+    for i in c.smooth.clone() {
         let _ = writeln!(top, "{};", c.head(i, ""));
     }
     top + "\n" + &c.helpers + &c.out
@@ -230,6 +293,9 @@ impl C<'_> {
         &self.p.funs[self.f]
     }
     fn name(&self, i: usize) -> String {
+        format!("{}{}", self.usual_name(i), if self.is_smooth || self.asks.is_some() { "s" } else { "" })
+    }
+    fn usual_name(&self, i: usize) -> String {
         format!("{}_{i}", self.p.funs[i].name.replace("[]", "").replace('.', "_"))
     }
     fn head(&self, i: usize, inner: &str) -> String {
@@ -283,6 +349,7 @@ impl C<'_> {
         self.held = mine.into_iter().map(|l| (l, "(*l_)".to_string())).collect();
         self.fields = self.takes_fields(self.f).then(BTreeSet::new);
         self.whole.clear();
+        self.names.clear();
         self.block(&p.funs[self.f].body);
         if let Some(all) = self.fields.take() {
             self.lent[self.f] = (all.len() <= FEW).then_some(all)
@@ -388,6 +455,7 @@ impl C<'_> {
                 self.states += 1;
                 let name = format!("h{}_", self.states);
                 self.put(&format!("const VHeld {name} = v_hold(w, &V_AT(VItems, {}, {})[row_]);", l.0, l.1));
+                self.names.insert(name.clone(), "VHeld ".into());
                 self.held.push((l, name))
             }
         }
@@ -462,6 +530,119 @@ impl C<'_> {
             }
         }
     }
+    /// A loop that asks many at once who has a turn. It is there twice: one by one, as every loop is, and with only those
+    /// who pass. The compiled code goes from one to the other, and back.
+    fn sift(&mut self, (many, again): Sifts, each: &Stmt, body: &[Stmt], l: &Sifted) {
+        let (before, question, turn) = each.kind.question().expect("shortcuts.rs only takes loops that ask something");
+        let (Sifted { n, item, rows, room, index, there, is, .. }, line) = (l, each.line);
+        let there = there.iter().map(|t| format!("if (!{t}) continue;\n")).collect::<String>();
+        self.out_of.push(Some(*n));
+        self.line(
+            line,
+            &format!(
+                "VAsked a{n}_ = {{ 0 }};\nfor (;;) {{\n\
+                 if (v_can_ask(w, &a{n}_, (int){index}, {rows}, {room}, {many})) {{\n\
+                 const int from_ = v_least((int){index}, {room} - {many});\n\
+                 const uint64_t here_ = v_here((int){index}, from_, {rows}, {room}, {many});"
+            ),
+        );
+        self.asks = Some(Asks { item: *item, known: BTreeMap::new(), before: String::new() });
+        // there is no link to anybody yet, only rows
+        let row = self.rows.get_mut(item).map(|r| std::mem::replace(&mut r.row, "from_".into()));
+        let half = shortcuts::first_half(self.p, before, question);
+        let first = half.map(|(before, question)| self.answers(before, question, many, line, l));
+        let all = self.answers(before, question, many, line, l);
+        if let Some(row) = row {
+            self.rows.get_mut(item).expect("a loop over everyone").row = row
+        }
+        let asks = self.asks.take().expect("a question");
+        self.put(&asks.before);
+        self.put(&match first {
+            Some(half) => format!("uint64_t in_ = {half};\nif (!v_few(&a{n}_, in_, {many})) in_ = {all};"),
+            None => format!("const uint64_t in_ = {all};"),
+        });
+        self.put(&format!(
+            "v_answers(&a{n}_, in_, (int){index}, from_, v_least(from_ + {many}, {rows}), {many}, {});\nfor (;; {index}++) {{\n\
+             {index} = v_next(w, &a{n}_, (int){index}, {line});\nif ({index} == a{n}_.to) break;\n{there}{is}",
+            again as u8
+        ));
+        // whoever is known to pass is not asked, and needs only some of what is worked out for the question
+        self.put(if half.is_some() { "" } else { "#ifdef V_CHECK" });
+        self.put(&format!("if (!v_known(&a{n}_)) {{"));
+        self.block(before);
+        let question = self.expr(question, line);
+        self.line(line, &format!("if (!v_passes(&a{n}_, (int){index}, {question}, {line})) continue;\n}} else"));
+        self.put(if half.is_some() { "" } else { "#endif" });
+        self.put("{");
+        for s in shortcuts::needed(self.p, self.f, before, turn) {
+            self.stmt(s)
+        }
+        self.put("}");
+        if again {
+            self.put(&format!("v_ask_again(&a{n}_, (int){index}, {many});"))
+        }
+        self.block(turn);
+        self.put(&format!(
+            "}}\ncontinue;\n}}\nfor (; {index} < {rows} && {index} < a{n}_.then; {index}++) {{\nv_spend(w, {line});\n{there}{is}"
+        ));
+        self.block(body);
+        self.put(&format!("}}\nif ({index} >= {rows}) break;\n}}"));
+        self.out_of.pop();
+    }
+    /// The question, worked out for so many, as a function of its own (`V_APART` says why). Gives back the call.
+    fn answers(&mut self, before: &[Stmt], question: &Expr, many: usize, line: u32, l: &Sifted) -> String {
+        let out = std::mem::take(&mut self.out);
+        // 32 answers fit into what a processor puts together at once
+        let some = if many <= 32 { many.to_string() } else { format!("v_least({many} - j_, 32)") };
+        self.put(&format!(
+            "for (int j_ = 0; j_ < {many}; j_ += 32) {{\nuint32_t some_ = 0;\n\
+             V_TOGETHER for (int h_ = 0; h_ < {some}; h_++) {{\nconst int k_ = j_ + h_;\n{}",
+            l.shadow
+        ));
+        // whatever is worked out on the way is only known in here
+        let mut own = set_by(before);
+        for l in &own {
+            let t = self.fun().locals[*l].1;
+            self.put(&format!("{} {} = {};", c_type(t), self.local(*l), zero(t)))
+        }
+        self.choices(before, "1");
+        let question = self.expr(question, line);
+        self.line(line, &format!("some_ |= {question} ? V_BIT[h_] : 0;\n}}\nin_ |= (uint64_t)some_ << j_;\n}}"));
+        let body = std::mem::replace(&mut self.out, out);
+        own.extend(&l.own);
+        // whatever else it mentions is handed over. The lines that name the file are not about names
+        let (f, mut heads, mut args) = (self.fun(), String::new(), String::new());
+        let code = body.lines().filter(|l| !l.starts_with('#'));
+        let words = code.flat_map(|l| l.split(|c: char| !c.is_ascii_alphanumeric() && c != '_'));
+        for word in words.collect::<BTreeSet<&str>>() {
+            let is = |l: &usize| !own.contains(l) && local(f, *l) == word;
+            let mine = || (0..f.locals.len()).find(is).map(|l| format!("{} ", c_type(f.locals[l].1)));
+            if let Some(t) = self.names.get(word).cloned().or_else(mine) {
+                let _ = write!(heads, ", {t}{word}");
+                let _ = write!(args, ", {word}");
+            }
+        }
+        self.states += 1;
+        let name = format!("{}_asks_{}", self.usual_name(self.f), self.states);
+        let _ = write!(
+            self.helpers,
+            "V_APART uint64_t {name}(VWorld *w, const VBound *b, int row_, int from_{heads}) {{\n\
+             uint64_t in_ = 0;\n{body}return in_;\n}}\n"
+        );
+        format!("{name}(w, b, row_, from_{args}) & here_")
+    }
+    /// Something that is asked for once, before a question is worked out for many: one value, or where many of them are.
+    fn known(&mut self, t: &str, what: String, are_many: bool) -> String {
+        let asks = self.asks.as_mut().expect("a question");
+        let n = asks.known.len();
+        let n = *asks.known.entry(what.clone()).or_insert_with(|| {
+            let t = format!("const {t} {}", if are_many { "*" } else { "" });
+            let _ = writeln!(asks.before, "{t}q{n}_ = {what};");
+            self.names.insert(format!("q{n}_"), t);
+            n
+        });
+        format!("q{n}_")
+    }
     /// An `if` that only decides which value is kept becomes just that, so that a processor can do many at once.
     fn choices(&mut self, b: &[Stmt], when: &str) {
         for s in b {
@@ -473,8 +654,21 @@ impl C<'_> {
                 t => format!("({t})v_pick_whole({when}, (int64_t){new}, (int64_t){old})"),
             };
             match &s.kind {
-                St::Let(i, x) => {
-                    let (to, x, t) = (self.local(*i), self.expr(x, s.line), c_type(self.fun().locals[*i].1));
+                // where something is in a list only matters to whoever looks there
+                St::Find { .. } => self.stmt(s),
+                St::Call(..) if when == "1" => self.stmt(s),
+                St::Call(..) => {
+                    self.put(&format!("if ({when}) {{"));
+                    self.stmt(s);
+                    self.put("}")
+                }
+                St::Let(i, _) | St::Look(i, _) => {
+                    let x = match &s.kind {
+                        St::Let(_, x) => self.expr(x, s.line),
+                        St::Look(_, item) => self.look(*i, item, s.line),
+                        _ => unreachable!(),
+                    };
+                    let (to, t) = (self.local(*i), c_type(self.fun().locals[*i].1));
                     let new = if t == "VVec" && when != "1" {
                         let all = ["x", "y", "z"].map(|a| pick("float", format!("n_.{a}"), &format!("{to}.{a}")));
                         format!("v_vec({})", all.join(", "))
@@ -598,6 +792,7 @@ impl C<'_> {
                     let one = |i: usize| match &mut c.fields {
                         Some(known) if row == "row_" => {
                             known.insert(i);
+                            c.names.insert(format!("f{i}_"), format!("{} *", stored(c.p.kinds[k].columns[i].store)));
                             format!(", f{i}_")
                         }
                         _ => format!(", &V_AT({}, {k}, {i})[{row}]", stored(c.p.kinds[k].columns[i].store)),
@@ -606,13 +801,19 @@ impl C<'_> {
                 };
                 let into = into.map(|i| format!("{} = ", self.local(i))).unwrap_or_default();
                 let one = |c: &mut Self, f: usize, row: &str| {
+                    if c.is_smooth || c.asks.is_some() {
+                        c.smooth.insert(f);
+                    }
                     let more = list(c, f, row) + &fields(c, f, row);
                     format!("{into}{}(w, b, {row}{more}{args});", c.name(f))
                 };
                 let call = match &c.who {
                     Who::Me => one(self, c.funs[0].1, "row_"),
                     who => {
-                        let (_, kind, row) = self.find(who, line);
+                        let (_, kind, mut row) = self.find(who, line);
+                        if matches!((who, &self.asks), (Who::Row(i), Some(asks)) if *i == asks.item) {
+                            row = format!("({row} + k_)")
+                        }
                         let funs = c.funs.iter().map(|(k, f)| (k.expect("kind"), *f)).collect();
                         self.by_kind(who, funs, &kind, line, |c, _, f| one(c, f, &row))
                     }
@@ -673,6 +874,10 @@ impl C<'_> {
                 self.inside(body);
                 self.put("}")
             }
+            St::Sift { many, again, each } => {
+                self.sifts = Some((*many, *again));
+                self.stmt(each)
+            }
             St::Count { from, to, state, body } => {
                 if let (Expr::Num(v), 0) = (from, set_in(body, state[0]))
                     && v.fract() == 0.0
@@ -683,14 +888,31 @@ impl C<'_> {
                     let how = format!("({} + {})", *v as i64, self.local(state[3]));
                     self.whole.insert(state[0], (how, v.abs() as i64 + most));
                 }
+                // a loop that asks many at once goes through a list to its end, from a whole number on
+                let sifted = match (self.sifts.take(), from, to) {
+                    (Some(sifts), Expr::Num(begins), Expr::Bin(_, all, _)) => {
+                        let Expr::Length(list) = &**all else { unreachable!() };
+                        self.states += 1;
+                        Some((sifts, self.states, format!("({}.count - {})", self.list(list, line).0, *begins as i64)))
+                    }
+                    _ => None,
+                };
                 let (from, to) = (self.expr(from, line), self.expr(to, line));
-                let [i, first, last, n] = state.map(|i| self.local(i));
-                self.line(
-                    line,
-                    &format!(
-                        "{first} = {from}; {last} = {to};\nfor ({n} = 0;; {n}++) {{\n{i} = {first} + (float){n};\nif (!({i} <= {last})) break;\nv_spend(w, {line});"
-                    ),
-                );
+                let [i, first, last, index] = state.map(|i| self.local(i));
+                self.line(line, &format!("{first} = {from}; {last} = {to};"));
+                let is = format!("{i} = {first} + (float){index};");
+                if let Some((sifts, n, rows)) = sifted {
+                    let shadow =
+                        format!("int64_t {index} = from_ + k_; float {i} = {first} + (float){index}; (void){i};\n");
+                    let own = vec![state[0], state[3]];
+                    self.put(&format!("{{\n{index} = 0;"));
+                    let (room, item, there) = (rows.clone(), usize::MAX, None);
+                    self.sift(sifts, s, body, &Sifted { n, item, rows, room, index, there, is, shadow, own });
+                    return self.put(&format!("out{n}_:; }}"));
+                }
+                self.put(&format!(
+                    "for ({index} = 0;; {index}++) {{\n{is}\nif (!({i} <= {last})) break;\nv_spend(w, {line});"
+                ));
                 self.inside(body);
                 self.put("}")
             }
@@ -728,48 +950,88 @@ impl C<'_> {
                 self.states += 1;
                 let (n, id, item) = (self.states, *item, self.local(*item));
                 let all: String = kinds.iter().map(|k| format!("{k}, ")).collect();
-                let kind = if let [k] = kinds[..] { format!("{k}") } else { format!("k{n}_[j{n}_]") };
-                let row = format!("V_ROW({item}, {kind}, i{n}_)");
-                self.rows.insert(id, (kinds.clone(), kind, row));
+                let (index, sifts) = (format!("i{n}_"), self.sifts.take());
+                let this = if sifts.is_some() { format!("kind{n}_") } else { format!("k{n}_[j{n}_]") };
+                let kind = if let [k] = kinds[..] { k.to_string() } else { this.clone() };
+                let is = format!("{item} = v_me(w, b, {this}, {index});");
+                // a loop that asks many at once is so long in C that no compiler finds out by itself what stays the same in
+                // it. So it asks where the fields are before it begins
+                let stays = sifts.is_some()
+                    && facts::of(self.p, self.f, body).makes.is_disjoint(&kinds.iter().copied().collect());
+                let row = format!("V_ROW({item}, {kind}, {index})");
+                self.rows.insert(id, Rows { n, kinds: kinds.clone(), kind, row, held: stays.then(BTreeMap::new) });
+                let types = [("i", "int "), ("j", "int "), ("k", "const int *"), ("kind", "int ")];
+                self.names.extend(types.map(|(name, t)| (format!("{name}{n}_"), t.into())));
                 self.line(
                     line,
                     &format!(
                         "{{ static const int k{n}_[] = {{ {all}-1 }}; const uint64_t born{n}_ = w->born;\n\
-                         for (int j{n}_ = 0; k{n}_[j{n}_] >= 0; j{n}_++)\n\
-                         for (int i{n}_ = 0; i{n}_ < w->kinds[b->rows[k{n}_[j{n}_]]].rows; i{n}_++) {{\nv_spend(w, {line});\n\
-                         if (!v_is_there(w, b, k{n}_[j{n}_], i{n}_, born{n}_)) continue;\n{item} = v_me(w, b, k{n}_[j{n}_], i{n}_);"
+                         for (int j{n}_ = 0; k{n}_[j{n}_] >= 0; j{n}_++)"
                     ),
                 );
-                if kinds.len() > 1 {
-                    // two loops in C, and leaving them has to leave both
-                    self.out_of.push(Some(n))
+                if let Some(sifts) = sifts {
+                    // no kind moves during a step
+                    self.put(&format!(
+                        "{{\nconst int kind{n}_ = k{n}_[j{n}_];\n\
+                         const VKind *const all{n}_ = &w->kinds[b->rows[kind{n}_]];\nint {index} = 0;"
+                    ));
+                    let (rows, room) = (format!("all{n}_->rows"), format!("v_room(all{n}_->rows)"));
+                    let there = Some(format!("v_is_in(w, all{n}_, {index}, born{n}_)"));
+                    let (shadow, own, start) = (String::new(), vec![], self.out.len());
+                    self.sift(sifts, s, body, &Sifted { n, item: id, rows, room, index, there, is, shadow, own });
+                    let Rows { kind, held, .. } = self.rows[&id].clone();
+                    for (at, name) in held.into_iter().flatten() {
+                        let (k, c) = at[0];
+                        let t = stored(self.p.kinds[k].columns[c].store);
+                        let first = match at[..] {
+                            [_] => format!("V_AT({t}, {k}, {c})"),
+                            _ => format!("{}(b, {kind}, 0)", self.reach(at, false, true)),
+                        };
+                        self.out.insert_str(start, &format!("{t} *const {name} = {first};\n"))
+                    }
                 } else {
-                    self.out_of.push(None)
+                    self.put(&format!(
+                        "for (int {index} = 0; {index} < w->kinds[b->rows[{this}]].rows; {index}++) {{\nv_spend(w, {line});\n\
+                         if (!v_is_there(w, b, {this}, {index}, born{n}_)) continue;\n{is}"
+                    ));
+                    // two loops in C if there are several kinds, and then leaving them has to leave both
+                    self.out_of.push((kinds.len() > 1).then_some(n));
+                    self.block(body);
+                    self.out_of.pop();
                 }
-                self.block(body);
                 self.rows.remove(&id);
-                self.out_of.pop();
                 self.put("}");
-                if kinds.len() > 1 {
+                if sifts.is_some() || kinds.len() > 1 {
                     self.put(&format!("out{n}_:;"))
                 }
                 self.put("}")
             }
             St::Items { item, list, body } => {
-                let (list, item) = (self.list(list, line).0, self.local(*item));
+                let (list, id, item) = (self.list(list, line).0, *item, self.local(*item));
                 self.states += 1;
-                let n = self.states;
-                self.line(
-                    line,
-                    &format!(
-                        "{{ const int n{n}_ = {list}.count;\n\
-                         for (int i{n}_ = 0; i{n}_ < n{n}_ && i{n}_ < {list}.count; i{n}_++) {{\nv_spend(w, {line});\n{item} = i{n}_;"
-                    ),
-                );
+                let (n, index) = (self.states, format!("i{}_", self.states));
+                // it can become shorter on the way, and never longer than it was
+                let rows = format!("v_least(n{n}_, {list}.count)");
+                self.line(line, &format!("{{ const int n{n}_ = {list}.count;"));
+                let is = format!("{item} = {index};");
+                if let Some(sifts) = self.sifts.take() {
+                    let (shadow, own) = (format!("int64_t {item} = from_ + k_; (void){item};\n"), vec![id]);
+                    self.put(&format!("int {index} = 0;"));
+                    let (room, item, there) = (rows.clone(), usize::MAX, None);
+                    self.sift(sifts, s, body, &Sifted { n, item, rows, room, index, there, is, shadow, own });
+                    return self.put(&format!("out{n}_:; }}"));
+                }
+                self.put(&format!(
+                    "for (int {index} = 0; {index} < n{n}_ && {index} < {list}.count; {index}++) {{\nv_spend(w, {line});\n{is}"
+                ));
                 self.inside(body);
                 self.put("} }")
             }
             St::Find { into, list, index } => {
+                if self.asks.is_some() {
+                    let (index, _) = self.whole(index).expect("the number of a loop through a list");
+                    return self.line(line, &format!("{} = {index};", self.local(*into)));
+                }
                 let list = self.list(list, line).0;
                 let (how, index) = match self.whole(index) {
                     Some((index, _)) => ("v_at", index),
@@ -778,12 +1040,7 @@ impl C<'_> {
                 self.line(line, &format!("{} = {how}(w, {list}.count, {index}, {line});", self.local(*into)))
             }
             St::Look(i, item) => {
-                let what = if self.fun().locals[*i].1 == Ty::Vec {
-                    let all = [0, 1, 2].map(|a| self.item_at(item, a, line));
-                    format!("v_vec({})", all.join(", "))
-                } else {
-                    self.item_at(item, 0, line)
-                };
+                let what = self.look(*i, item, line);
                 self.line(line, &format!("{} = {what};", self.local(*i)))
             }
             St::SetItem(item, x) => {
@@ -987,14 +1244,14 @@ impl C<'_> {
                 (l.clone(), format!("v_kind(w, b, {l})"), format!("v_row(w, {l})"))
             }
             Who::Row(i) => {
-                let (_, kind, row) = self.rows[i].clone();
+                let Rows { kind, row, .. } = self.rows[i].clone();
                 (self.local(*i), kind, row)
             }
         }
     }
     /// Where a value is, for each kind that this loop goes through.
     fn among(&self, i: usize, p: &Place, axis: usize) -> Vec<(usize, usize)> {
-        p.at.iter().filter(|a| self.rows[&i].0.contains(&a.0)).map(|a| (a.0, a.1 + axis)).collect()
+        p.at.iter().filter(|a| self.rows[&i].kinds.contains(&a.0)).map(|a| (a.0, a.1 + axis)).collect()
     }
     /// Does one thing for each kind that somebody can be. Without a choice, there is nothing to ask.
     fn by_kind(
@@ -1006,7 +1263,7 @@ impl C<'_> {
         mut one: impl FnMut(&mut Self, usize, usize) -> String,
     ) -> String {
         if let Who::Row(i) = who {
-            all.retain(|a| self.rows[i].0.contains(&a.0));
+            all.retain(|a| self.rows[i].kinds.contains(&a.0));
             if let [(k, what)] = all[..] {
                 return one(self, k, what);
             }
@@ -1042,22 +1299,46 @@ impl C<'_> {
             _ => Store::Num,
         }
     }
+    /// What is in a list, for this local.
+    fn look(&mut self, i: usize, item: &Item, line: u32) -> String {
+        if self.fun().locals[i].1 != Ty::Vec {
+            return self.item_at(item, 0, line);
+        }
+        let all = [0, 1, 2].map(|a| self.item_at(item, a, line));
+        format!("v_vec({})", all.join(", "))
+    }
     /// One single value in a list, or one of the three of a vector.
     fn item_at(&mut self, i: &Item, axis: usize, line: u32) -> String {
         let store = self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store;
         let (list, field) = (self.list(&i.list, line).0, i.field.unwrap_or(0) + axis);
-        let at = format!("v_at(w, {list}.count, {}, {line})", self.expr(&i.at, line));
+        let (t, all, at) = (stored(self.item_store(i)), format!("((float *){list}.at)"), self.expr(&i.at, line));
+        let (t, all) = match store {
+            Store::Parts(r) => (t, format!("V_FIELD({t}, &{list}, {})", self.p.rows[r].offset(field))),
+            _ => ("float", all),
+        };
+        // a question is only asked of what is there
+        let (all, at) = match self.asks {
+            Some(_) => (self.known(t, all, true), at),
+            None => (all, format!("v_at(w, {list}.count, {at}, {line})")),
+        };
         match store {
-            Store::Parts(r) => {
-                let t = stored(self.item_store(i));
-                format!("V_FIELD({t}, &{list}, {})[{at}]", self.p.rows[r].offset(field))
-            }
-            Store::Vecs => format!("((float *){list}.at)[{at} * 3 + {field}]"),
-            _ => format!("((float *){list}.at)[{at}]"),
+            Store::Vecs => format!("{all}[{at} * 3 + {field}]"),
+            _ => format!("{all}[{at}]"),
         }
     }
     /// One single value, or one of the three of a vector.
     fn place(&mut self, p: &Place, axis: usize, line: u32) -> String {
+        if let Some(asks) = self.asks.take() {
+            // nothing changes while a question is worked out
+            let (it, t) = (self.place(p, axis, line), stored(self.p.kinds[p.at[0].0].columns[p.at[0].1].store));
+            let is_all = matches!(p.who, Who::Row(i) if i == asks.item);
+            self.asks = Some(asks);
+            return if is_all {
+                format!("{}[k_]", self.known(t, format!("&{it}"), true))
+            } else {
+                self.known(t, it, false)
+            };
+        }
         match &p.who {
             Who::Me => {
                 let (k, c) = p.at[0];
@@ -1077,6 +1358,11 @@ impl C<'_> {
             }
             Who::Row(i) => {
                 let (at, (_, kind, row)) = (self.among(*i, p, axis), self.find(&p.who, line));
+                let Rows { n, held, .. } = self.rows.get_mut(i).expect("a loop over everyone");
+                if let Some(held) = held {
+                    let name = format!("r{n}_{}_", held.len());
+                    return format!("{}[{row}]", held.entry(at).or_insert(name));
+                }
                 match at[..] {
                     [(k, c)] => format!("V_AT({}, {k}, {c})[{row}]", stored(self.p.kinds[k].columns[c].store)),
                     _ => format!("(*{}(b, {kind}, {row}))", self.reach(at, false, true)),
@@ -1151,7 +1437,7 @@ impl C<'_> {
                     let l = e!(l);
                     format!("{}(w, b, {l}, {line})", self.reach(p.at.clone(), true, false))
                 }
-                Who::Row(i) if self.among(*i, p, 0).len() > 1 => {
+                Who::Row(i) if self.rows[i].held.is_none() && self.asks.is_none() && self.among(*i, p, 0).len() > 1 => {
                     let (at, (_, kind, row)) = (self.among(*i, p, 0), self.find(&p.who, line));
                     format!("{}(b, {kind}, {row})", self.reach(at, true, true))
                 }
@@ -1182,12 +1468,27 @@ impl C<'_> {
             Expr::Scale(op, a, b) => {
                 format!("{}({}, {})", if *op == Op::Mul { "v_mul" } else { "v_div" }, e!(a), e!(b))
             }
+            Expr::Same(Ty::Link, a, b) if self.asks.is_some() => {
+                // one of the two is the object itself, and the other one is whoever is asked
+                let item = if let Expr::Local(i) = &**a {
+                    i
+                } else if let Expr::Local(i) = &**b {
+                    i
+                } else {
+                    unreachable!()
+                };
+                let Rows { kind, row, .. } = &self.rows[item];
+                format!("(({kind} == {}) & ({row} + k_ == row_))", self.fun().kind.expect("kind"))
+            }
             Expr::Same(t, a, b) => match t {
                 Ty::Vec => format!("v_vec_same({}, {})", e!(a), e!(b)),
                 Ty::Text => format!("(strcmp({}, {}) == 0)", e!(a), e!(b)),
                 Ty::Link => format!("v_same(w, {}, {})", e!(a), e!(b)),
                 _ => format!("({} == {})", e!(a), e!(b)),
             },
+            // without a jump, so that a processor can do many at once. Neither side can fail or be noticed
+            Expr::And(a, b) if self.asks.is_some() || self.is_smooth => format!("({} & {})", e!(a), e!(b)),
+            Expr::Or(a, b) if self.asks.is_some() || self.is_smooth => format!("({} | {})", e!(a), e!(b)),
             Expr::And(a, b) => format!("({} && {})", e!(a), e!(b)),
             Expr::Or(a, b) => format!("({} || {})", e!(a), e!(b)),
             Expr::Not(a) => format!("(!{})", e!(a)),

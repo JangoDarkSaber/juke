@@ -13,7 +13,7 @@
 //! 4. The model in tests/model holds all that it does against the facts while it plays, and tests/facts.rs fails if there is
 //!    something in the form that no test has played.
 use crate::ir::*;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The questions that everything in the form has to answer, next to what it reads and what it changes.
 struct Does {
@@ -36,8 +36,8 @@ impl St {
             St::Let(..) | St::Set(..) | St::SetVec(..) | St::If(..) | St::Return(_) | St::Break | St::Continue => {
                 Does { fail: false, others: false, end: false }
             }
-            // that is up to whoever is called, and to the act
-            St::Call(..) | St::Do(_) => Does { fail: false, others: false, end: false },
+            // that is up to whoever is called, to the act, and to the loop
+            St::Call(..) | St::Do(_) | St::Sift { .. } => Does { fail: false, others: false, end: false },
             St::Wait(time) => Does { fail: can_be_too_long(time), others: false, end: false },
             // every loop can run too long. `needs` looks at somebody else, but only a task has it, and tasks have their
             // turns one by one
@@ -99,11 +99,14 @@ struct Finder<'a> {
     /// The functions that it calls, and the tasks that it starts.
     calls: Funs,
     starts: Funs,
+    /// How often it reads each local.
+    locals: BTreeMap<usize, usize>,
 }
 type Funs = BTreeSet<usize>;
 impl Finder<'_> {
     fn new(p: &Program, f: usize) -> Finder<'_> {
-        Finder { p, me: p.funs[f].kind, found: none(), calls: Funs::new(), starts: Funs::new() }
+        let (calls, starts, locals) = Default::default();
+        Finder { p, me: p.funs[f].kind, found: none(), calls, starts, locals }
     }
     fn note(&mut self, Does { fail, others, end }: Does) {
         self.found.can_fail |= fail;
@@ -130,13 +133,26 @@ impl Finder<'_> {
     /// game's own functions.
     fn anything(&mut self) {
         // every fact has a name here as well. The last three are not about one operation
-        let Facts { uses, changes, can_fail, ends, alone, makes, reshapes, reaches: _, undo: _, calls_itself: _ } =
-            &mut self.found;
+        let found = &mut self.found;
+        let Facts {
+            uses,
+            changes,
+            can_fail,
+            ends,
+            alone,
+            makes,
+            reshapes,
+            reads,
+            reaches: _,
+            undo: _,
+            calls_itself: _,
+        } = found;
         for (k, kind) in self.p.kinds.iter().enumerate() {
             makes.insert(k);
             uses.insert((k, ANY));
             for (c, column) in kind.columns.iter().enumerate() {
                 uses.insert((k, c));
+                reads.insert((k, c));
                 changes.insert((k, c));
                 if let Store::Nums | Store::Vecs | Store::Links | Store::Parts(_) = column.store {
                     reshapes.insert((k, c));
@@ -162,7 +178,9 @@ impl Finder<'_> {
     /// Reads so many columns from here on: one, or the three of a place.
     fn reads(&mut self, Place { who, at }: &Place, many: usize) {
         self.who(who);
-        at.iter().for_each(|(k, c)| (*c..c + many).for_each(|c| self.uses(*k, c)))
+        let all: Columns = at.iter().flat_map(|(k, c)| (*c..c + many).map(|c| (*k, c))).collect();
+        all.iter().for_each(|(k, c)| self.uses(*k, *c));
+        self.found.reads.extend(all)
     }
     fn changes(&mut self, to: &Place, many: usize) {
         self.reads(to, many);
@@ -258,6 +276,7 @@ impl Finder<'_> {
                 self.everyone(kinds);
                 self.block(body)
             }
+            St::Sift { many: _, again: _, each } => self.stmt(&each.kind),
             St::Break | St::Continue => {}
             St::Make { into: _, kind, given } => {
                 self.everyone(&[*kind]);
@@ -305,7 +324,8 @@ impl Finder<'_> {
         use Expr::*;
         self.note(x.does());
         match x {
-            Num(_) | Bool(_) | Text(_) | Nobody | Me | Dt | Local(_) => {}
+            Num(_) | Bool(_) | Text(_) | Nobody | Me | Dt => {}
+            Local(i) => *self.locals.entry(*i).or_default() += 1,
             Get(p) | Finished(p) | IsOn(p) | Length(p) | Amount(p) => self.reads(p, 1),
             GetVec(p) => self.reads(p, 3),
             Within(p, x) | Has(p, x) => {
@@ -345,19 +365,24 @@ pub fn none() -> Facts {
         alone: true,
         makes: BTreeSet::new(),
         reshapes: Columns::new(),
+        reads: Columns::new(),
     }
 }
 /// Whoever calls somebody does what that one does. Gives back whether any of it is new.
 fn join(to: &mut Facts, called: &Facts) -> bool {
     // every fact has a name here, so that a new one cannot be forgotten. The last two are about one function only
-    let Facts { uses, changes, reaches, can_fail, ends, alone, makes, reshapes, undo: _, calls_itself: _ } = called;
-    let size = |f: &Facts| [f.uses.len(), f.changes.len(), f.reaches.len(), f.makes.len(), f.reshapes.len()];
+    let Facts { uses, changes, reaches, can_fail, ends, alone, makes, reshapes, reads, undo: _, calls_itself: _ } =
+        called;
+    let size = |f: &Facts| {
+        [&f.uses, &f.changes, &f.reaches, &f.reshapes, &f.reads].map(|c| c.len()).iter().sum::<usize>() + f.makes.len()
+    };
     let before = (size(to), to.can_fail, to.ends, to.alone);
     to.uses.extend(uses);
     to.changes.extend(changes);
     to.reaches.extend(reaches);
     to.makes.extend(makes);
     to.reshapes.extend(reshapes);
+    to.reads.extend(reads);
     to.can_fail |= can_fail;
     to.ends |= ends;
     to.alone &= alone;
@@ -440,8 +465,13 @@ pub fn find(p: &mut Program) {
 }
 /// What some code in this function does, such as a loop. The facts of all functions have to be there already.
 pub fn of(p: &Program, function: usize, code: &[Stmt]) -> Facts {
+    of_all(p, function, code, &[]).0
+}
+/// The same, with some questions behind it, and how often each local is read.
+pub fn of_all(p: &Program, function: usize, code: &[Stmt], and: &[&Expr]) -> (Facts, BTreeMap<usize, usize>) {
     let mut it = Finder::new(p, function);
     it.block(code);
+    and.iter().for_each(|x| it.expr(x));
     for g in &it.calls {
         join(&mut it.found, &p.funs[*g].facts);
     }
@@ -451,11 +481,12 @@ pub fn of(p: &Program, function: usize, code: &[Stmt]) -> Facts {
     it.found.reaches.extend(&it.found.uses);
     // these two are about the function as a whole
     let Facts { undo, calls_itself, .. } = p.funs[function].facts;
-    Facts { undo, calls_itself, ..it.found }
+    (Facts { undo, calls_itself, ..it.found }, it.locals)
 }
 /// The facts about a function that nobody knows anything about.
 pub fn anything(p: &Program) -> Facts {
-    let mut it = Finder { p, me: None, found: none(), calls: Funs::new(), starts: Funs::new() };
+    let (calls, starts, locals) = Default::default();
+    let mut it = Finder { p, me: None, found: none(), calls, starts, locals };
     it.anything();
     // an edit has to leave all of it alone, and a step that fails has to put all of it back
     Facts { reaches: it.found.uses.clone(), undo: true, ..it.found }

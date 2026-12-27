@@ -29,7 +29,7 @@ fn main() -> ExitCode {
         }
         Ok(_) if what == "check" => format!("{file} is fine\n"),
         Ok(mut p) => {
-            let loops = juke::shortcuts::take(&mut p);
+            let loops = juke::shortcuts::take(&mut p, juke::shortcuts::MANY);
             match what {
                 "c" => juke::c::write(&p, file),
                 _ => loops.iter().fold(format!("{p:#?}\n"), |s, l| format!("{s}{l}\n")),

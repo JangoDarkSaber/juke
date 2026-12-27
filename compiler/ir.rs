@@ -195,12 +195,15 @@ pub struct Facts {
     pub makes: BTreeSet<usize>,
     /// The lists that it can make longer or shorter, whoever has them.
     pub reshapes: Columns,
+    /// Every single column whose value it can look at. `uses` says more than that: a whole place for one of its numbers, for
+    /// example. A live edit needs that, and a shortcut does not.
+    pub reads: Columns,
 }
 /// The number of a program is made from this text, so it has to stay as it is. Facts that came later are not in here. They
 /// follow from the code, and that is.
 impl std::fmt::Debug for Facts {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let Facts { uses, changes, reaches, can_fail, undo, calls_itself, ends, alone, makes: _, reshapes: _ } = self;
+        let Facts { uses, changes, reaches, can_fail, undo, calls_itself, ends, alone, .. } = self;
         f.debug_struct("Facts")
             .field("uses", uses)
             .field("changes", changes)
@@ -288,6 +291,15 @@ pub enum St {
         kinds: Vec<usize>,
         body: Vec<Stmt>,
     },
+    /// A loop that begins with a question, and does nothing for whoever does not pass (see `St::question`). It is asked for
+    /// so many at once, and only those who pass have a turn. If a turn can change what was asked, then whoever comes after
+    /// it is asked again. Only shortcuts.rs writes this.
+    Sift {
+        many: usize,
+        again: bool,
+        /// The loop as it was.
+        each: Box<Stmt>,
+    },
     Break,
     Continue,
     /// A new object of this kind, with these columns set. The link to it goes into a local.
@@ -308,6 +320,7 @@ impl St {
             St::Count { body, .. } | St::Each { body, .. } | St::All { body, .. } | St::Items { body, .. } => {
                 vec![body]
             }
+            St::Sift { each, .. } => vec![std::slice::from_ref(&**each)],
             St::Let(..) | St::Set(..) | St::SetVec(..) | St::Return(_) | St::Call(..) | St::Do(_) => vec![],
             St::Wait(_) | St::Slide { .. } | St::Needs(..) | St::Break | St::Continue | St::Make { .. } => vec![],
             St::Find { .. } | St::Look(..) | St::SetItem(..) | St::SetItemVec(..) | St::PutItem { .. } => vec![],
@@ -323,7 +336,7 @@ impl St {
             St::Count { state, .. } => state,
             St::Slide { state, .. } => state,
             St::Set(..) | St::SetVec(..) | St::If(..) | St::Return(_) | St::Call(None, _) | St::Do(_) => &[],
-            St::Wait(_) | St::Needs(..) | St::While(..) | St::Break | St::Continue => &[],
+            St::Wait(_) | St::Needs(..) | St::While(..) | St::Sift { .. } | St::Break | St::Continue => &[],
             St::SetItem(..) | St::SetItemVec(..) | St::PutItem { .. } => &[],
         }
     }
@@ -334,9 +347,27 @@ impl St {
             St::Let(..) | St::Set(..) | St::SetVec(..) | St::If(..) | St::Return(_) | St::Call(..) => false,
             St::Do(_) | St::Needs(..) | St::Break | St::Continue | St::Make { .. } => false,
             St::While(..) | St::Count { .. } | St::Each { .. } | St::All { .. } | St::Items { .. } => false,
+            St::Sift { .. } => false,
             St::Find { .. } | St::Look(..) | St::SetItem(..) | St::SetItemVec(..) | St::PutItem { .. } => false,
         }
     }
+    /// For a loop that asks something first and does nothing for whoever does not pass: what it works out before it asks,
+    /// the question, and what it does for the others.
+    pub fn question(&self) -> Option<(&[Stmt], &Expr, &[Stmt])> {
+        let (St::Count { body, .. } | St::Each { body, .. } | St::All { body, .. } | St::Items { body, .. }) = self
+        else {
+            return None;
+        };
+        match body.split_last()? {
+            (Stmt { kind: St::If(question, yes, no), .. }, before) if no.is_empty() => Some((before, question, yes)),
+            _ => None,
+        }
+    }
+}
+/// Every local that gets a value in here, however deep inside.
+pub fn set_by(b: &[Stmt]) -> BTreeSet<usize> {
+    let inside = |s: &Stmt| s.kind.inner().into_iter().flat_map(set_by).collect::<BTreeSet<_>>();
+    b.iter().flat_map(|s| s.kind.sets().iter().copied().chain(inside(s))).collect()
 }
 /// Whether this holds for some statement in here, however deep inside.
 pub fn any(b: &[Stmt], is: &dyn Fn(&St) -> bool) -> bool {
