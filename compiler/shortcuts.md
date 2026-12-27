@@ -4,6 +4,24 @@ A shortcut makes a game faster, and nobody can notice it from inside of the game
 
 [shortcuts.rs](shortcuts.rs) has them. This page says what they rest on, who checks them, and what we have learned from Rattle, Anthropic's language for verified systems code.
 
+## The oldest one: everybody at once
+
+Many updates only work out values and keep them in the object whose turn it is: a spark falls, a timer runs down. Then it makes no difference who goes first, and a processor can do four or eight objects with one instruction.
+
+**This is the strongest thing that Juke says to a C compiler: no two of these turns touch the same value, so do them in any order.** If it were wrong, results would be wrong without a word. So it is decided in one place, `everybody` in [shortcuts.rs](shortcuts.rs). What it finds goes into `Program::at_once`, and `c.rs` only writes down what is there.
+
+| What could go wrong | Why it does not | Where that is made sure |
+| --- | --- | --- |
+| A turn looks at somebody else, or changes something of theirs | The facts say that it has to do with nobody but its own object | `InTurn::Others` |
+| Somebody can tell in which order it went | Messages, tasks, and whoever comes and goes count as others, too | The tables in [facts.rs](facts.rs) |
+| One turn ends in an error, and later ones are done already | An update that can fail is left out. A loop can fail, because it can run too long | `InTurn::CanFail` |
+| Something new gets into the language, and this is not true for it | Every statement is named there, with a yes or a no. It does not compile without | `InTurn::DoesMore` |
+| Two fields share their memory | Every field of a kind has an array of its own | The runtime, `make_room` |
+
+Who checks it: the model holds every access of such a turn against this, whatever the facts say. And with `Speed::Check` these turns go from the last object to the first, so if the order made a difference, the game would end up elsewhere.
+
+`juke steps FILE` says for the update of every kind whether everybody has it at once, or why not.
+
 ## The first one: reading by row
 
 A loop over `all(Foe)` knows in which row everybody is. So `foe.place` does not have to find out where the link `foe` leads to. For that, one thing has to be certain: **from the beginning of a turn of the loop to its end, the name leads to the object in this row.**
@@ -14,7 +32,7 @@ A loop over `all(Foe)` knows in which row everybody is. So `foe.place` does not 
 | The loop waits, and goes on in a later step, when everybody can be somewhere else | The language does not allow that. The compiler looks again all the same, in case it ever does | `Why::Waits` |
 | Somebody is destroyed in the middle of a turn | `destroy` takes a note. Whoever it is leaves when the step is over | The runtime, `finish_step` |
 | Rows close up when somebody has left | That happens at the end of the tick | The runtime, `sweep` |
-| `make` needs more room, and all fields of that kind move in memory | The compiled code asks for their address at every single access. A loop that asks many at once does so only once, if the facts say that nothing in it makes anybody of that kind | `c.rs`, `V_AT` and `Rows` |
+| `make` needs more room, and all fields of that kind move in memory | The compiled code asks for their address at every single access. A loop that asks many at once does so only once, if the facts say that nothing in it makes anybody of that kind | `V_AT` in `c.rs`, and `Facts::fields_stay` |
 | The same object is known under two names, and one of them changes it | No value is kept. Each access reads the memory, and the C compiler is never told that two names are different objects | `c.rs` |
 | A live edit comes in between | It comes between two ticks, and no loop over everyone lasts that long. A task in older code has that version's own table of kinds and fields | The runtime, `vr_adopt` |
 | A step fails and has to be put back | The same address is written down as before | `c.rs`, `v_set_num` and the others |
@@ -255,6 +273,6 @@ With 64 at once, groups of 1,000 would be 5 to 20% quicker, but groups of 20 to 
 | **Contracts, and routine proofs that the compiler finds itself** | A function can say what it needs and what it promises. Whoever calls it relies on that and never looks inside. What finds the proofs is not trusted, because something small checks them | [Facts](facts.md) are contracts that nobody has to write: what a function reads, what it changes, whether it can fail. A shortcut needs a few facts, and they have names. Either the compiler finds them all, or it takes the long way. Nobody ever has to prove anything by hand |
 | **Proved rewrites** | All of them keep to one relation between before and after, so any number of them can follow each other. Which rewrite is worth it is not trusted, and does not have to be. What is given up on stays as it was, with a note that says why | The same rules, tested instead of proved: from the form to the form, `may it` apart from `is it worth it`, the long way with a reason, and a check that does not trust the shortcut |
 | **Doing little again after an edit** | Every step writes down what it has read, and runs again only if that has changed. What others can see of a crate is kept apart, so an edit inside of a function reaches nobody else | Not yet. Today the C compiler does everything again after every edit, also after a comment. Facts are what others can see of a function, so they are what a function has to be compared by. Rattle's list of dangers is worth heeding: old results that did not fit any more have made it accept wrong statements. Whatever decides a result belongs into the comparison: the compilers, their settings and the runtime too |
-| **Meaning apart from machine code** | Three ways to make machine code keep to the same statement, so they can be mixed within one program | `check.rs` says what is meant, `facts.rs` says what is certain, `shortcuts.rs` rewrites, `c.rs` writes. For now, `c.rs` also decides some things. [facts.md](facts.md) says which |
+| **Meaning apart from machine code** | Three ways to make machine code keep to the same statement, so they can be mixed within one program | `check.rs` says what is meant, `facts.rs` says what is certain, `shortcuts.rs` rewrites, `c.rs` writes. What `c.rs` still decides is in [facts.md](facts.md), and none of it is about memory or the order of turns |
 
 **What does not fit.** Types that depend on values, a proof assistant, and proofs next to the code. Rattle needs them because it wants to be certain about every program there can be. In Juke, everything that the compiler cannot find out by itself costs a little speed, and never a word in somebody's game. Our machine code comes from clang or GCC, and we trust them.

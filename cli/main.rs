@@ -32,7 +32,11 @@ fn main() -> ExitCode {
             let loops = juke::shortcuts::take(&mut p, juke::shortcuts::MANY);
             match what {
                 "c" => juke::c::write(&p, file),
-                _ => loops.iter().fold(format!("{p:#?}\n"), |s, l| format!("{s}{l}\n")),
+                _ => {
+                    let updates = juke::shortcuts::updates(&p).into_iter().map(|u| format!("{u}\n"));
+                    let loops = loops.iter().map(|l| format!("{l}\n"));
+                    updates.chain(loops).fold(format!("{p:#?}\n"), |all, line| all + &line)
+                }
             }
         }
     };

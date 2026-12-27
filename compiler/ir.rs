@@ -17,6 +17,9 @@ pub struct Program {
     /// is left of it in here. It has always counted as something that can fail, and as the facts are in the number of a
     /// program, it still does.
     pub names_parts: BTreeSet<usize>,
+    /// Updates that everybody of the kind can have at once, because no two of these turns touch the same value. Only
+    /// shortcuts.rs says so, and it says why that is certain.
+    pub at_once: BTreeSet<usize>,
     /// The number from before anybody took a shortcut. It still is the same program.
     pub was: Option<u64>,
 }
@@ -25,8 +28,8 @@ impl Program {
     /// name of the file changes. Lines count, because messages name them.
     pub fn id(&self) -> u64 {
         let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x100000001b3);
-        // the last two say nothing that is not in the others
-        let Program { kinds, funs, texts, rows, was, vectors: _, names_parts: _ } = self;
+        // the last three say nothing that is not in the others
+        let Program { kinds, funs, texts, rows, was, vectors: _, names_parts: _, at_once: _ } = self;
         if let Some(id) = was {
             return *id;
         }

@@ -354,6 +354,27 @@ impl Finder<'_> {
     }
 }
 
+/// **What stays where it is in memory** while something runs. Whoever writes that down as C can ask once where it is, instead
+/// of at every access, and the C compiler sees that it is the same for every turn of a loop. If one of these were wrong, a
+/// game would read and write memory that is not its own any more, so nobody else decides about it.
+impl Facts {
+    /// The fields of everybody of this kind. The runtime moves them if it needs more room for somebody new, and otherwise
+    /// only between two steps.
+    pub fn fields_stay(&self, kind: usize) -> bool {
+        !self.makes.contains(&kind)
+    }
+    /// The items of this list, and how many there are, whoever has it. Changing one of them moves nothing.
+    pub fn list_stays(&self, list: &(usize, usize)) -> bool {
+        !self.reshapes.contains(list)
+    }
+}
+/// What one loop does, to ask what stays where it is as long as it runs. Nothing if it goes on in a later step: by then,
+/// everything can be somewhere else.
+pub fn during(p: &Program, function: usize, a_loop: &Stmt) -> Option<Facts> {
+    let all = std::slice::from_ref(a_loop);
+    (!any(all, &St::waits)).then(|| of(p, function, all))
+}
+
 /// What code does that does nothing. Everybody begins with this.
 pub fn none() -> Facts {
     Facts {

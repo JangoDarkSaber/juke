@@ -1,0 +1,55 @@
+# Mistakes in what a C compiler is told: that everybody of a kind can have a turn at once (compiler/shortcuts.md), and what
+# stays where it is in memory (compiler/facts.md). tests/planted.rs says how to read and to run them.
+
+Everybody has every turn at once
+compiler/shortcuts.rs, at_once::who_has_a_turn_at_once
+-    p.at_once = p.kinds.iter().filter_map(|k| k.update).filter(|f| everybody(p, *f).is_ok()).collect();
++    p.at_once = p.kinds.iter().filter_map(|k| k.update).collect();
+
+Nobody asks whether it has to do with others
+compiler/shortcuts.rs, at_once::who_has_a_turn_at_once
+-        () if !does.alone => Err(InTurn::Others),
+
+Nobody asks whether it can fail
+compiler/shortcuts.rs, at_once::who_has_a_turn_at_once
+-        () if does.can_fail => Err(InTurn::CanFail),
+
+Whoever is called does no more than working out values
+compiler/shortcuts.rs, at_once::who_has_a_turn_at_once
+-            St::Return(_) | St::Call(..) | St::Do(_) | St::Wait(_) | St::Slide { .. } | St::Needs(..) => false,
++            St::Return(_) | St::Call(..) | St::Do(_) | St::Wait(_) | St::Slide { .. } | St::Needs(..) => true,
+
+Only the first way through an `if` counts
+compiler/shortcuts.rs, at_once::who_has_a_turn_at_once
+-            St::If(_, yes, no) => is_simple(yes) && is_simple(no),
++            St::If(_, yes, _) => is_simple(yes),
+
+Fields never move
+compiler/facts.rs, at_once::what_stays_where_it_is
+-        !self.makes.contains(&kind)
++        !self.makes.contains(&kind) || kind < 99
+
+Lists never move
+compiler/facts.rs, at_once::what_stays_where_it_is
+-        !self.reshapes.contains(list)
++        !self.reshapes.contains(list) || list.0 < 99
+
+A loop that goes on in a later step is like any other
+compiler/facts.rs, at_once::what_stays_where_it_is
+-    (!any(all, &St::waits)).then(|| of(p, function, all))
++    Some(of(p, function, all))
+
+A loop makes nobody
+compiler/facts.rs, at_once::what_stays_where_it_is
+-    (!any(all, &St::waits)).then(|| of(p, function, all))
++    (!any(all, &St::waits)).then(|| Facts { makes: Default::default(), ..of(p, function, all) })
+
+The last object has no turn
+runtime/juke_rt.h, at_once::they_go_the_same_way
+-#define V_EVERY_ROW(i, from, to) int i = (from); i < (to); i++
++#define V_EVERY_ROW(i, from, to) int i = (from); i < (to) - 1; i++
+
+The first object has no turn when the compiler is tested
+runtime/juke_rt.h, at_once::they_go_the_same_way
+-#define V_EVERY_ROW(i, from, to) int i = (to) - 1; i >= (from); i--
++#define V_EVERY_ROW(i, from, to) int i = (to) - 1; i > (from); i--

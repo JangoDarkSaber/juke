@@ -7,7 +7,8 @@
 //! has to stop at the same turn, whatever its lists have been through.
 //!
 //! It does not believe the compiler's facts either. Whatever a function does here is held against what the facts say about
-//! it, and about everybody who has called it: see `did`.
+//! it, and about everybody who has called it: see `did`. The same goes for what the compiler says about a single loop, and
+//! about an update that everybody of a kind has at once.
 pub mod pair;
 pub mod ways;
 use juke::facts;
@@ -120,6 +121,9 @@ struct Asked {
 /// One thing to do. Loops and branches have become jumps.
 enum Do {
     One(Stmt2),
+    /// A loop begins here, and here it is over, however it came to that.
+    Into(Stmt2),
+    OutOf(Stmt2),
     Unless(Expr, usize),
     Jump(usize),
     /// One more turn of the loop in this line.
@@ -181,6 +185,11 @@ pub struct Model {
     p: &'static Program,
     /// The functions that are running now, each of them called by the one before. Nobody, between two steps.
     on: Vec<usize>,
+    /// The loops that are running now, in all of these functions.
+    inside: Vec<Stmt2>,
+    /// For each loop in the program, by where it is in memory: what the compiler says about it. Nothing about a loop that
+    /// goes on in a later step.
+    loops: BTreeMap<*const Stmt, ir::Facts>,
     /// The functions that led to the task that is running.
     from: Rc<BTreeSet<usize>>,
     /// How many calls of functions that call themselves are inside of each other.
@@ -288,6 +297,9 @@ fn flatten_sifted(
             // it becomes jumps, and this only says that it has been here
             out.push(Do::One(s))
         }
+        if is_loop(&s.kind) {
+            out.push(Do::Into(s))
+        }
         match &s.kind {
             St::Sift { many, again, quick, each } => {
                 *loops += 1;
@@ -392,6 +404,22 @@ fn flatten_sifted(
             St::Continue => out.push(Do::Jump(around.expect("a loop"))),
             _ => out.push(Do::One(s)),
         }
+        // whoever leaves the loop early gets here as well
+        if is_loop(&s.kind) {
+            out.push(Do::OutOf(s))
+        }
+    }
+}
+fn is_loop(s: &St) -> bool {
+    matches!(s, St::While(..) | St::Count { .. } | St::Each { .. } | St::All { .. } | St::Items { .. })
+}
+/// What the compiler says about every loop in here.
+fn said_about(p: &Program, function: usize, b: &[Stmt], out: &mut BTreeMap<*const Stmt, ir::Facts>) {
+    for s in b {
+        if is_loop(&s.kind) {
+            out.extend(facts::during(p, function, s).map(|f| (std::ptr::from_ref(s), f)))
+        }
+        s.kind.inner().into_iter().for_each(|b| said_about(p, function, b, out))
     }
 }
 fn close(out: &mut [Do], breaks: Vec<(usize, usize)>) {
@@ -408,6 +436,8 @@ impl Model {
     pub fn new(p: Program, hz: u32) -> Model {
         let p: &'static Program = Box::leak(Box::new(p));
         p.funs.iter().enumerate().for_each(|(i, f)| takes_the_same_copies(p, i, &f.body));
+        let mut loops = BTreeMap::new();
+        p.funs.iter().enumerate().for_each(|(i, f)| said_about(p, i, &f.body, &mut loops));
         let code = p
             .funs
             .iter()
@@ -432,6 +462,8 @@ impl Model {
         Model {
             p,
             on: vec![],
+            inside: vec![],
+            loops,
             from: Default::default(),
             deep: 0,
             careful: false,
@@ -452,6 +484,10 @@ impl Model {
             moves: vec![],
             messages: vec![],
         }
+    }
+    /// Changes what is said about every loop, for a test of this model.
+    pub fn believe(&mut self, change: &dyn Fn(&mut ir::Facts)) {
+        self.loops.values_mut().for_each(change)
     }
     pub fn kinds(&self) -> Vec<&'static str> {
         self.p.kinds.iter().map(|k| &*k.name).collect()
@@ -502,6 +538,7 @@ impl Model {
     }
     /// One more turn of a loop.
     fn turn(&self) -> Result<(), &'static str> {
+        self.one_of_many(true, || "go on for longer than allowed".into());
         self.turns.set(self.turns.get() - 1);
         match self.turns.get() {
             0.. => Ok(()),
@@ -625,6 +662,17 @@ impl Model {
         for f in self.from.iter().filter(|f| !reaches(&self.p.funs[**f].facts)) {
             wrong(*f, "starts a task that can")
         }
+        // whoever is in a loop goes by where things are in memory. If something may move now, nobody may have said that it
+        // stays
+        for s in &self.inside {
+            let stays = self.loops.get(&std::ptr::from_ref(*s)).is_some_and(|f| match what {
+                Did::Make(k) => f.fields_stay(k),
+                Did::Reshape(k, c) => f.list_stays(&(k, c)),
+                _ => false,
+            });
+            assert!(!stays, "wrong facts: the loop in line {} can {}, and they do not say so", s.line, self.words(what))
+        }
+        self.one_of_many(!matches!(what, Did::Read(..) | Did::Change(..)), || self.words(what));
         self.claims.set(self.claims.get() + 1)
     }
     fn words(&self, what: Did) -> String {
@@ -642,11 +690,19 @@ impl Model {
             Did::NeedItsOwnStep => "fail or destroy somebody".into(),
         }
     }
+    /// In a turn that everybody of the kind has at once, nobody may do anything that somebody else can notice. Whatever is
+    /// read and changed there has to belong to the object itself, and `who` says when it does not.
+    fn one_of_many(&self, is_wrong: bool, what: impl Fn() -> String) {
+        if let Some(f) = self.on.first().filter(|f| is_wrong && self.p.at_once.contains(f)) {
+            panic!("wrong shortcut: everybody has the turn of {} at once, and it can {}", self.p.funs[*f].name, what())
+        }
+    }
     /// A function begins. What it is called for a step that can fail has to be written down, and in every circle of
     /// functions that call each other there has to be one that is known to call itself.
     fn begins(&mut self, fun: usize) {
         let facts = |f: usize| &self.p.funs[f].facts;
         self.on.push(fun);
+        self.one_of_many(self.on.len() > 1, || format!("call {}", self.p.funs[fun].name));
         let step = self.on[0];
         let undo = !facts(step).can_fail || facts(fun).undo;
         assert!(undo, "wrong facts: {} is part of a step that can fail, and they do not say so", self.p.funs[fun].name);
@@ -930,12 +986,14 @@ impl Model {
     fn exec(&mut self, f: &mut Frame, clock: &mut Option<(i64, i64)>) -> Res<Out> {
         self.begins(f.fun);
         let itself = self.p.funs[f.fun].facts.calls_itself;
+        let around = self.inside.len();
         let out = if itself { self.goes_deeper(f.fun).and_then(|_| self.run(f, clock)) } else { self.run(f, clock) };
         if out.is_err() {
             self.did(Did::NeedItsOwnStep)
         }
         self.deep -= itself as u32;
         self.on.pop();
+        self.inside.truncate(around);
         out
     }
     /// Calling a function that calls itself is a turn, and only so many calls can be inside of each other.
@@ -955,6 +1013,9 @@ impl Model {
             f.at += 1;
             match &code[f.at - 1] {
                 Do::Jump(to) => f.at = *to,
+                Do::Into(s) => self.inside.push(s),
+                // a task can wake up in the middle of a loop, and nothing is said about that one
+                Do::OutOf(s) => _ = self.inside.pop_if(|last| std::ptr::eq(*last, *s)),
                 Do::Unless(c, to) => {
                     if !self.truth(f, c) {
                         f.at = *to
