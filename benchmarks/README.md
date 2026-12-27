@@ -3,6 +3,7 @@
 | | What it is | How to run it |
 | --- | --- | --- |
 | `gameplay/` | Everyday gameplay, next to C and Rust written by hand, and Luau | `cargo bench --bench gameplay`, and only the live edits with `-- edits` |
+| `shortcuts.rs` | What each of the compiler's shortcuts brings, and what it costs. [shortcuts.md](../compiler/shortcuts.md) has the figures | `cargo bench --bench shortcuts` |
 | [sprites/](sprites/README.md) | Engine work: preparing 100,000 sprites for the graphics card, next to C++ and Rust | `cargo run --release -p engine_lab` |
 
 **What every comparison has to keep:** everyone does the same work, in the same order, from the same starting values. All C and C++ is compiled by the same compiler with the same settings, Rust at the same level, and nobody may reorder calculations. The results have to be the same in the last bit, or there is no figure. Everyone takes turns, so that a busy moment of the computer does not hit only one. The median counts.
