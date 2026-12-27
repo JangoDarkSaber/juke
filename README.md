@@ -150,7 +150,7 @@ An engine opens a game from its text, makes the first object, and lets the game 
 | **Hosts** | Bevy 0.20, plain C, Rust | |
 | **Shipping a game** | Players need a C compiler | A packed game that needs none |
 
-**How fast it is.** Everyday gameplay code takes about 3 times as long as C written by hand without any checks, and 4.5 times with 20,000 objects. Preparing sprites takes 1.1 to 2.3 times as long as a tuned version in Rust. A first trial in C++, with a layout made for the job, suggests that Juke still takes about 3 to 6 times as long as native code can. The next benchmark measures that properly. [benchmarks](benchmarks/README.md) has the numbers and how they were measured.
+**How fast it is.** Everyday gameplay code takes 2.4 to 2.9 times as long as the same in C or Rust with the same guarantees. In a crowd in which everybody looks at everybody it is up to 7 times. Preparing sprites takes 2.4 to 5.3 times as long as the fastest version in C++ or Rust. A small game does not notice any of that: a tick of `examples/gems` takes less than a thousandth of a millisecond. [benchmarks](benchmarks/README.md) has the numbers, how they were measured, and what could make Juke faster.
 
 **Other limits.** Touching compares everyone with everyone, which is fine for some hundreds. Numbers have 32 bits, so a world gets coarse at about 8 kilometers from its center. The only input that an engine passes on is a direction, a jump and a dash for each object. Everything else it has to write into fields, between two ticks. Nobody but its makers has written a game in Juke yet.
 
@@ -163,7 +163,7 @@ cargo test                          # the language: compiler, runtime and comman
 cargo test --workspace              # everything, also with Bevy, and what came before Juke
 ./check.sh                          # Juke from plain C
 cargo bench --bench gameplay        # how fast gameplay is, on a quiet computer
-cargo run --release -p engine_lab   # how fast engine work is
+cargo run --release -p engine_lab   # how fast engine work is, next to C++ and Rust
 ```
 
 The tests run on Linux, macOS and Windows for every pull request. Two games are recorded, and have to go the same way on all three, to the last bit. [CONTRIBUTING.md](CONTRIBUTING.md) says how changes are made.

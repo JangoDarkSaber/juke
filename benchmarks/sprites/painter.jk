@@ -14,6 +14,9 @@ part Sprite {
     cell_y = 0
     tint = 0
 
+    /// The engine hands over whole numbers from 0 up. Each is looked at by itself: image 256 of one layer is not image 0
+    /// of the next.
+    function has_image() { return layer < 4 and image < 256 }
     function group() { return layer * 256 + image }
 }
 /// What the graphics card reads for each sprite.
@@ -53,15 +56,18 @@ object Painter {
     sprites: list of Sprite         // the oldest first
     instances: list of Instance
     draws: list of Draw
+    done = false                    // whoever asks for a picture takes this back before, and looks at it afterward
     seen: list of number            // which of the sprites
     starts: list of number          // where in the instances each group begins
 
     on update {
-        find()
+        if not find() { return }
         count()
         write()
+        done = true
     }
-    /// Who can be seen, and how many there are of each group.
+    /// Who can be seen, and how many there are of each group. If one of them has an image that is not there, that is the
+    /// end of it, and the last picture stays.
     function find() {
         seen.clear()
         starts.clear()
@@ -69,10 +75,12 @@ object Painter {
         for each i in 0 to sprites.count - 1 {
             let sprite = sprites[i]
             if view.sees(sprite.x, sprite.y, sprite.half_width, sprite.half_height) {
+                if not sprite.has_image() { return false }
                 seen.add(i)
                 starts[sprite.group() + 1] += 1
             }
         }
+        return true
     }
     /// Turns how many there are of each group into where each group begins, and says what has to be drawn.
     function count() {

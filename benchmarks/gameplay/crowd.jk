@@ -1,0 +1,37 @@
+// Everybody looks at everybody: enemies walk around each other, and towers aim at the nearest one. These are the loops
+// that grow fastest when a game gets fuller. examples/gems/gems.jk has both of them.
+object Foe {
+    tuning {
+        speed = 2m/s
+        room = 0.8m
+    }
+    place: Place
+    goal: Place
+
+    on update {
+        let way = (goal - place).normalized()
+        for each other in all(Foe) {
+            let gap = place - other.place
+            if gap.length() < room { way += gap / room }
+        }
+        place += way.normalized() * speed * dt
+    }
+}
+object Tower {
+    tuning { reach = 1000m }
+    place: Place
+    target: Foe?
+    closest = 0m
+
+    on update {
+        target = none
+        closest = reach
+        for each foe in all(Foe) {
+            let far = (foe.place - place).length()
+            if far < closest {
+                closest = far
+                target = foe
+            }
+        }
+    }
+}

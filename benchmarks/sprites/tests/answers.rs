@@ -1,31 +1,37 @@
 //! Every painter has to come to the one right answer, in every scene, in every one of a row of pictures.
 use engine_lab::*;
 
-type Make = (&'static str, fn() -> Box<dyn Painter>);
-const ALL: [Make; 5] = [
-    ("Rust, plain", || Box::new(in_rust::Plain::default())),
-    ("Rust, tuned", || Box::new(in_rust::Tuned::default())),
-    ("Rust, an array for each field", || Box::new(in_rust::Columns::default())),
-    ("Juke", || Box::new(in_juke::InJuke::new(in_juke::SOURCE, true))),
-    ("Juke, compiled for editing", || Box::new(in_juke::InJuke::new(in_juke::SOURCE, false))),
-];
-
+/// All of them, and Juke compiled for editing as well.
+fn all() -> Vec<(String, Box<dyn Painter>)> {
+    let juke = |more: &str| {
+        [("Juke", in_juke::SOURCE), ("Juke, data-oriented", in_juke::FAST)]
+            .map(|(n, s)| (format!("{n}{more}"), s.into()))
+    };
+    let mut all = everyone(&juke(""), true);
+    all.extend(everyone(&juke(", for editing"), false).into_iter().filter(|p| p.0.contains("editing")));
+    all
+}
+/// What the graphics card would get.
+fn rows(p: &dyn Painter) -> Vec<Instance> {
+    let mut card = vec![Instance::default(); 200_000];
+    let n = p.pack(&mut card);
+    card.truncate(n);
+    card
+}
 fn hold(name: &str, p: &mut dyn Painter, sprites: &[Sprite], view: &View) {
     p.load(sprites);
-    p.draw(view);
-    let draws = p.draws();
-    check(sprites, view, p.rows(), &draws).unwrap_or_else(|e| panic!("{name}: {e}"))
+    assert!(p.draw(sprites, view), "{name}");
+    check(sprites, view, &rows(p), &p.draws()).unwrap_or_else(|e| panic!("{name}: {e}"))
 }
 
 #[test]
 fn random_pictures_come_out_right() {
-    for (name, make) in ALL {
-        let mut p = make();
+    for (name, mut p) in all() {
         for (count, seen, images) in [(2000, 0.1, 16), (2000, 0.5, 16), (2000, 1.0, 16), (3000, 1.0, 256), (7, 0.5, 3)]
         {
             let mut s = Scene::new(count, seen, images);
             for _ in 0..12 {
-                hold(name, &mut *p, &s.sprites, &s.view);
+                hold(&name, &mut *p, &s.sprites, &s.view);
                 s.next()
             }
         }
@@ -69,13 +75,13 @@ fn corners_come_out_right() {
     let strange = vec![at(f32::NAN, 5.0), one, at(5.0, f32::NAN), at(f32::INFINITY, 5.0), at(5.0, f32::NEG_INFINITY)];
     assert_eq!(strange.iter().filter(|s| view.sees(s)).count(), 1);
     let last = Sprite { layer: LAYERS - 1, image: IMAGES - 1, ..one };
-    for sprites in [vec![], vec![one], vec![at(99.0, 99.0)], vec![one; 100], edge, strange, vec![last, one, last]] {
-        for (name, make) in ALL {
-            let mut p = make();
+    let all_of_them = [vec![], vec![one], vec![at(99.0, 99.0)], vec![one; 700], edge, strange, vec![last, one, last]];
+    for (name, mut p) in all() {
+        for sprites in &all_of_them {
             // twice, with a full picture in between, so that nothing is left over
-            hold(name, &mut *p, &sprites, &view);
-            hold(name, &mut *p, &vec![one; 300], &view);
-            hold(name, &mut *p, &sprites, &view)
+            hold(&name, &mut *p, sprites, &view);
+            hold(&name, &mut *p, &vec![one; 1300], &view);
+            hold(&name, &mut *p, sprites, &view)
         }
     }
 }
@@ -104,30 +110,76 @@ fn a_wrong_answer_is_noticed() {
     assert!(!changed(&|_, d| d.push(draws[0])));
 }
 
-/// An error in the middle of a picture leaves the picture before as it was, and the one after is right again.
+/// Layers and images that are not there. Most of them would be another image if somebody only looked at both together.
+const NOT_THERE: [(u32, u32); 12] = [
+    (0, IMAGES),                  // like layer 1, image 0
+    (1, 300),                     // like layer 2, image 44
+    (LAYERS - 2, 2 * IMAGES - 1), // like the last one
+    (LAYERS - 1, IMAGES),
+    (LAYERS, 0),
+    (9, 0),
+    (0, LAYERS * IMAGES),
+    (0, u32::MAX),
+    (u32::MAX, 0),
+    (1 << 24, 0), // 32 bits are not enough for these, and what is left of them is layer 0, image 0
+    (u32::MAX, IMAGES),
+    (0x0100_0001, 3), // and here layer 1, image 3
+];
+/// A sprite with an image that is not there leaves the picture before as it was, in every version and every time, and the
+/// one after is right again. It is the first one that is seen, or the last one, so that most of the work is done by then.
 #[test]
-fn an_error_in_the_middle_of_a_picture_leaves_the_last_one() {
-    // the last sprites have an image that is not there, so their group has no place in `starts`
-    let mut p = in_juke::InJuke::new(in_juke::SOURCE, true);
-    let mut s = Scene::new(3000, 0.7, 16);
-    for round in 0..4 {
-        hold("before", &mut p, &s.sprites, &s.view);
-        let (rows, draws) = (p.rows().to_vec(), p.draws());
-        let mut wrong = s.sprites.clone();
-        let seen = wrong.iter().rposition(|x| s.view.sees(x)).unwrap();
-        wrong[seen].layer = 9;
-        p.load(&wrong);
-        p.draw(&s.view);
-        let why = p.error();
-        if round == 0 {
-            let why = why.expect("an error");
-            assert!(why.contains("There is no item 2") && why.contains("It has 1025"), "{why}")
+fn an_image_that_is_not_there_leaves_the_last_picture() {
+    for (name, mut p) in all() {
+        let mut s = Scene::new(3000, 0.7, 256);
+        for (i, (layer, image)) in NOT_THERE.into_iter().enumerate() {
+            hold(&name, &mut *p, &s.sprites, &s.view);
+            let (rows_before, draws) = (rows(&*p), p.draws());
+            let sees = |x: &Sprite| s.view.sees(x);
+            let (first, last) = (s.sprites.iter().position(sees).unwrap(), s.sprites.iter().rposition(sees).unwrap());
+            for at in [first, last] {
+                let mut wrong = s.sprites.clone();
+                (wrong[at].layer, wrong[at].image) = (layer, image);
+                p.load(&wrong);
+                // twice, because the second time is not the same for somebody who remembers things
+                for _ in 0..2 {
+                    assert!(!p.draw(&wrong, &s.view), "{name} takes layer {layer}, image {image}");
+                    assert!(rows(&*p) == rows_before && p.draws() == draws, "{name}: half of picture {i} was left")
+                }
+            }
+            s.next()
         }
-        assert!(p.rows() == rows && p.draws() == draws, "half of a picture was left");
-        s.next();
-        (0..70).for_each(|_| p.tick()) // so that the next error is news again, and spare memory is given back
+        hold(&name, &mut *p, &s.sprites, &s.view)
     }
-    hold("after", &mut p, &s.sprites, &s.view)
+}
+/// Everybody agrees on which pictures there are, whatever the numbers are. Whoever is not seen does not matter.
+#[test]
+fn everybody_refuses_the_same_pictures() {
+    let mut r = Rng(5);
+    let mut all = all();
+    let (mut fine, mut wrong) = (0, 0);
+    for _ in 0..300 {
+        let mut s = Scene::new(40, 0.5, 256);
+        for _ in 0..1 + r.below(2) {
+            let near = |r: &mut Rng, n: u32| match r.below(4) {
+                0 => r.below(n),
+                1 => n - 1 + r.below(3),
+                2 => n * r.below(6),
+                _ => u32::MAX - r.below(n),
+            };
+            let at = r.below(40) as usize;
+            (s.sprites[at].layer, s.sprites[at].image) = (near(&mut r, LAYERS), near(&mut r, IMAGES))
+        }
+        let there = s.sprites.iter().filter(|x| s.view.sees(x)).all(|x| x.layer < LAYERS && x.image < IMAGES);
+        *if there { &mut fine } else { &mut wrong } += 1;
+        for (name, p) in &mut all {
+            p.load(&s.sprites);
+            assert_eq!(p.draw(&s.sprites, &s.view), there, "{name}: {:?}", s.sprites);
+            if there {
+                check(&s.sprites, &s.view, &rows(&**p), &p.draws()).unwrap_or_else(|e| panic!("{name}: {e}"))
+            }
+        }
+    }
+    assert!(fine > 100 && wrong > 100, "{fine} and {wrong}")
 }
 /// The painter can be changed between two pictures, together with what it writes for each sprite.
 #[test]
@@ -156,7 +208,8 @@ fn a_hundred_thousand_fit_into_one_step() {
     hold("Juke", &mut p, &s.sprites, &s.view);
     let many = Scene::new(520_000, 1.0, 16);
     p.load(&many.sprites);
-    p.draw(&many.view);
-    assert_eq!(p.error().unwrap(), "Painter.update stopped at line 95: This ran too long and was stopped");
-    assert_eq!(p.rows().len(), 100_000)
+    p.view(&many.view);
+    p.tick();
+    assert_eq!(p.error().unwrap(), "Painter.update stopped at line 103: This ran too long and was stopped");
+    assert_eq!(rows(&p).len(), 100_000)
 }

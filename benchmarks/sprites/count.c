@@ -1,13 +1,15 @@
 /* Counts how often a program asks for memory, and how much it has. It is loaded in front of the C library (LD_PRELOAD),
- * so Rust and Juke are counted in exactly the same way. Only for Linux, and only for measuring. */
+ * so C++, Rust and Juke are counted in exactly the same way. Only for Linux, and only for measuring. */
 #define _GNU_SOURCE
 #include <dlfcn.h>
 #include <malloc.h>
 #include <stddef.h>
 #include <string.h>
 
-static __thread int on;
-static __thread long calls, held, most;
+/* It is there from the start, so its own variables need no memory later, when somebody loads another library. */
+#define MINE static __thread __attribute__((tls_model("initial-exec")))
+MINE int on;
+MINE long calls, held, most;
 static void *(*real_malloc)(size_t), *(*real_realloc)(void *, size_t), *(*real_calloc)(size_t, size_t);
 static void (*real_free)(void *);
 static char early[4096]; /* dlsym asks for memory itself */

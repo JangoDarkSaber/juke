@@ -13,8 +13,10 @@ fn checking_a_file_says_that_it_is_fine_or_what_is_wrong_and_where() {
     for file in [
         "examples/player.jk",
         "examples/gems/gems.jk",
+        "benchmarks/gameplay/crowd.jk",
         "benchmarks/gameplay/guards.jk",
         "benchmarks/gameplay/sparks.jk",
+        "benchmarks/sprites/fast.jk",
         "benchmarks/sprites/painter.jk",
         "tests/replay.jk",
     ] {

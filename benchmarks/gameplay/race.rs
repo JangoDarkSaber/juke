@@ -4,11 +4,14 @@
 //! If LUAU names a Luau program, it runs the same work too, with and without its own native code. It calculates with
 //! 64 bits, so a bounce can come a tick earlier or later. Of 600 values, 580 have to match in the first three digits.
 use juke::{
-    Input, Options, Speed, Value, World,
+    Input, Link, Options, Speed, Value, World,
     toolchain::{self, Folder, Library},
 };
 use std::ffi::c_void;
 use std::time::Instant;
+
+#[path = "in_rust.rs"]
+mod in_rust;
 
 const TIMES: usize = 7;
 const HZ: u32 = 60;
@@ -40,27 +43,34 @@ pub type Invite<'a> = &'a dyn Fn(Start) -> Option<Guest>;
 struct Lane<'a> {
     name: &'static str,
     tick: Box<dyn FnMut(usize) + 'a>,
-    ns: Vec<f64>,
+    /// Nanoseconds: the mean of each round, and every single tick.
+    rounds: Vec<f64>,
+    ticks: Vec<f64>,
 }
 fn lane<'a>(name: &'static str, tick: impl FnMut(usize) + 'a) -> Lane<'a> {
-    Lane { name, tick: Box::new(tick), ns: vec![] }
+    Lane { name, tick: Box::new(tick), rounds: vec![], ticks: vec![] }
 }
 /// Everyone in turn, several times over, so that a busy moment of this computer does not hit only one of them.
-fn race(what: &str, objects: usize, ticks: usize, guest: &mut Option<Guest>, own: Vec<Lane>) {
+fn race(title: &str, (count, what): (usize, &str), ticks: usize, guest: &mut Option<Guest>, own: Vec<Lane>) {
     let mut all: Vec<Lane> = guest.iter_mut().map(|g| lane(g.name, &mut g.tick)).chain(own).collect();
     for round in 0..TIMES {
         for l in &mut all {
-            let from = Instant::now();
             for t in 0..ticks {
-                (l.tick)(round * ticks + t)
+                let from = Instant::now();
+                (l.tick)(round * ticks + t);
+                l.ticks.push(from.elapsed().as_nanos() as f64 / count as f64)
             }
-            l.ns.push(from.elapsed().as_nanos() as f64 / (ticks * objects) as f64)
+            l.rounds.push(l.ticks[round * ticks..].iter().sum::<f64>() / ticks as f64)
         }
     }
-    println!("\n{what}: {objects} objects, {TIMES} times {ticks} ticks, nanoseconds for one object in one tick");
+    println!("\n{title}: {count} {what}, {TIMES} times {ticks} ticks, nanoseconds for each in one tick");
+    println!("  {:<42} {:>7}   {:<16} 95% of the ticks", "", "median", "all rounds");
     for l in &mut all {
-        l.ns.sort_by(f64::total_cmp);
-        println!("  {:<38} {:>9.2}   ({:.2} to {:.2})", l.name, l.ns[TIMES / 2], l.ns[0], l.ns[TIMES - 1])
+        l.rounds.sort_by(f64::total_cmp);
+        l.ticks.sort_by(f64::total_cmp);
+        let range = format!("{:.2} to {:.2}", l.rounds[0], l.rounds[TIMES - 1]);
+        let slow = l.ticks[l.ticks.len() * 95 / 100];
+        println!("  {:<42} {:>7.2}   {range:<16} under {slow:.2}", l.name, l.rounds[TIMES / 2])
     }
 }
 fn by_hand(name: &str, src: &str) -> (Folder, Library) {
@@ -143,7 +153,11 @@ fn sparks(n: usize, ticks: usize, invite: Invite) {
     let get = c_fn!(c, "get", extern "C" fn(*mut c_void, i32, i32, i32) -> f32);
     let (structs, columns) =
         (c_fn!(c, "structs", extern "C" fn(*mut c_void)), c_fn!(c, "columns", extern "C" fn(*mut c_void)));
-    let hand = make(n as i32, (1.0 / HZ as f64) as f32);
+    let dt = (1.0 / HZ as f64) as f32;
+    let hand = make(n as i32, dt);
+    let one = |v: &[f32; 6]| in_rust::sparks::Spark { place: [v[0], v[1], v[2]], velocity: [v[3], v[4], v[5]] };
+    let mut in_structs: Vec<_> = start.iter().map(one).collect();
+    let mut in_columns: [Vec<f32>; 6] = std::array::from_fn(|i| start.iter().map(|v| v[i]).collect());
     let mut guest = invite(Start::Sparks(&start));
     let mut all = vec![];
     for (i, v) in start.iter().enumerate() {
@@ -156,20 +170,23 @@ fn sparks(n: usize, ticks: usize, invite: Invite) {
     }
     race(
         "Sparks, only arithmetic",
-        n,
+        (n, "objects"),
         ticks,
         &mut guest,
         vec![
             lane("Juke", |_| assert!(juke.tick(&[]))),
             lane("C by hand, structs", |_| structs(hand)),
             lane("C by hand, columns", |_| columns(hand)),
+            lane("Rust, structs", |_| in_rust::sparks::structs(&mut in_structs, dt)),
+            lane("Rust, columns", |_| in_rust::sparks::columns(&mut in_columns, dt)),
         ],
     );
     for (i, s) in all.iter().enumerate() {
         for (j, f) in FIELDS.iter().enumerate() {
             let want = num(juke.get(*s, f));
-            let hand = [0, 1].map(|c| get(hand, c, i as i32, j as i32).to_bits());
-            assert_eq!(hand, [want.to_bits(); 2], "{f} of {i}");
+            let [a, b] = [0, 1].map(|c| get(hand, c, i as i32, j as i32));
+            let c = if j < 3 { in_structs[i].place[j] } else { in_structs[i].velocity[j - 3] };
+            assert_eq!([a, b, c, in_columns[j][i]].map(f32::to_bits), [want.to_bits(); 4], "{f} of {i}");
             agrees(&guest, i, j, want)
         }
     }
@@ -190,7 +207,14 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
     let set = c_fn!(c, "set", extern "C" fn(*mut c_void, i32, i32, f32));
     let get = c_fn!(c, "get", extern "C" fn(*mut c_void, i32, i32) -> f32);
     let tick = c_fn!(c, "tick", extern "C" fn(*mut c_void));
-    let hand = make(n as i32, (1.0 / HZ as f64) as f32);
+    let safe_make = c_fn!(c, "safe_make", extern "C" fn(i32, f32) -> *mut c_void);
+    let safe_set = c_fn!(c, "safe_set", extern "C" fn(*mut c_void, i32, i32, f32));
+    let safe_get = c_fn!(c, "safe_get", extern "C" fn(*mut c_void, i32, i32) -> f32);
+    let safe_tick = c_fn!(c, "safe_tick", extern "C" fn(*mut c_void));
+    let safe_undo = c_fn!(c, "safe_undo", extern "C" fn(*mut c_void));
+    let dt = (1.0 / HZ as f64) as f32;
+    let (hand, safe) = (make(n as i32, dt), safe_make(n as i32, dt));
+    let mut rust = in_rust::guards::Game::new(&start, dt);
     let mut guest = invite(Start::Guards(&start));
     let mut all =
         |kind: &str| -> Vec<_> { (0..n).map(|_| juke.each_mut().map(|w| w.spawn(kind, "x", 0).unwrap())).collect() };
@@ -199,12 +223,13 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
         for (w, g) in juke.iter_mut().zip(g) {
             assert!(w.set(*g, "target", Value::Link(mages[*target][0])) && w.set(*g, "delay", Value::Num(*delay)));
         }
-        set(hand, i as i32, *target as i32, *delay)
+        set(hand, i as i32, *target as i32, *delay);
+        safe_set(safe, i as i32, *target as i32, *delay)
     }
     let [undo, plain, edit] = &mut juke;
     race(
         "Guards and mages, everyday gameplay",
-        2 * n,
+        (2 * n, "objects"),
         ticks,
         &mut guest,
         vec![
@@ -212,6 +237,8 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
             lane("Juke, if errors undid nothing", |_| assert!(plain.tick(&[]))),
             lane("Juke, compiled for editing", |_| assert!(edit.tick(&[]))),
             lane("C by hand", |_| tick(hand)),
+            lane("C by hand, with links and undoing", |_| safe_tick(safe)),
+            lane("Rust, with links and undoing", |_| rust.tick()),
         ],
     );
     let mut hits = 0.0;
@@ -222,6 +249,9 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
                 .enumerate()
         {
             let want = get(hand, i as i32, what as i32);
+            let (m, g) = (&rust.mages[i], &rust.guards[i]);
+            let same = [safe_get(safe, i as i32, what as i32), [m.amount, m.walked, g.hits, g.age][what]];
+            assert_eq!(same.map(f32::to_bits), [want.to_bits(); 2], "{f} of {i}");
             for (w, h) in juke.iter().zip(who) {
                 assert_eq!(num(w.get(*h, f)).to_bits(), want.to_bits(), "{f} of {i}")
             }
@@ -231,6 +261,14 @@ fn guards(n: usize, ticks: usize, invite: Invite) {
             }
         }
     }
+    // the last step can still be undone, and that comes to the same in C and in Rust
+    let last = rust.guards[n - 1].age;
+    rust.undo();
+    safe_undo(safe);
+    let same = |(i, g): (usize, &in_rust::guards::Guard)| {
+        [g.age, g.hits, rust.mages[i].amount] == [3, 2, 0].map(|what| safe_get(safe, i as i32, what))
+    };
+    assert!(rust.guards.iter().enumerate().all(same) && rust.guards[n - 1].age <= last);
     println!("  every value is the same in all of these, after {hits} hits");
     let values: Vec<f32> = start.iter().flat_map(|(target, delay)| [*target as f32, *delay]).collect();
     luau("guards", include_str!("guards.luau"), &values, ticks, |i| {
@@ -269,7 +307,7 @@ fn players(n: usize, ticks: usize, invite: Invite) {
     let mut last = std::ptr::null();
     race(
         "Players of the jump lab, with input and movement",
-        n,
+        (n, "objects"),
         ticks,
         &mut guest,
         vec![
@@ -289,37 +327,281 @@ fn players(n: usize, ticks: usize, invite: Invite) {
     println!("  every move is the same in all of them");
 }
 
-/// From a changed text to the new code running.
-fn edits() {
-    let small = include_str!("../../examples/player.jk").to_string();
-    let guards = include_str!("guards.jk");
-    let many: Vec<_> = (0..40)
-        .map(|i| ["Health", "Mage", "Guard"].iter().fold(guards.to_string(), |s, n| s.replace(n, &format!("{n}{i}"))))
-        .collect();
-    let large = many.join("\n");
-    println!("\nA live edit, milliseconds from the text to the new code");
-    for (name, src) in [("the jump lab", &small), ("40 times the guards", &large)] {
-        for speed in [Speed::Edit, Speed::Play] {
-            let how = Options { speed, ..Default::default() };
-            let mut w = World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
-            let mut ms: Vec<f64> = (0..15)
-                .map(|i| {
-                    let src = &format!("{src}\n// {i}");
-                    let from = Instant::now();
-                    w.reload(src).unwrap_or_else(|e| panic!("{}", e.message));
-                    from.elapsed().as_secs_f64() * 1e3
-                })
-                .collect();
-            ms.sort_by(f64::total_cmp);
-            println!(
-                "  {name}, {} lines, to {speed:?}: {:.0} ({:.0} to {:.0})",
-                src.lines().count(),
-                ms[7],
-                ms[0],
-                ms[14]
-            );
+/// Everybody looks at everybody. Nobody comes or goes, and nobody but Juke checks whether the others are still there.
+fn crowd(n: usize, ticks: usize) {
+    use in_rust::crowd::{Columns, Foe, Tower, structs as in_structs};
+    let mut some = some_numbers();
+    let wide = (n as f32).sqrt(); // so that about two others are close to everyone, however many there are
+    let mut place = || [some(0.0, wide), 0.0, some(0.0, wide)];
+    let foes: Vec<Foe> = (0..n).map(|_| Foe { place: place(), goal: place() }).collect();
+    let towers: Vec<Tower> = (0..n / 5).map(|_| Tower { place: place(), target: None, closest: 0.0 }).collect();
+    let dt = (1.0 / HZ as f64) as f32;
+    let mut juke = [Speed::Play, Speed::Edit].map(|speed| world(include_str!("crowd.jk"), true, speed));
+    let (_folder, c) = by_hand("crowd", include_str!("crowd.c"));
+    let make = c_fn!(c, "make", extern "C" fn(i32, i32, f32) -> *mut c_void);
+    let set_foe = c_fn!(c, "set_foe", extern "C" fn(*mut c_void, i32, *const f32));
+    let set_tower = c_fn!(c, "set_tower", extern "C" fn(*mut c_void, i32, *const f32));
+    let foe = c_fn!(c, "foe", extern "C" fn(*mut c_void, i32, i32) -> f32);
+    let tower = c_fn!(c, "tower", extern "C" fn(*mut c_void, i32, i32) -> f32);
+    let (structs, columns) =
+        (c_fn!(c, "structs", extern "C" fn(*mut c_void)), c_fn!(c, "columns", extern "C" fn(*mut c_void)));
+    let hand = [0, 1].map(|_| make(n as i32, towers.len() as i32, dt));
+    let (mut in_juke, mut towers_in_juke) = (vec![], vec![]);
+    for (i, f) in foes.iter().enumerate() {
+        let values = [f.place, f.goal].concat();
+        hand.iter().for_each(|h| set_foe(*h, i as i32, values.as_ptr()));
+        in_juke.push(juke.each_mut().map(|w| {
+            let link = w.spawn("Foe", "f", 0).unwrap();
+            for (name, v) in ["place.x", "place.y", "place.z", "goal.x", "goal.y", "goal.z"].iter().zip(&values) {
+                assert!(w.set(link, name, Value::Num(*v)))
+            }
+            link
+        }))
+    }
+    for (i, t) in towers.iter().enumerate() {
+        hand.iter().for_each(|h| set_tower(*h, i as i32, t.place.as_ptr()));
+        towers_in_juke.push(juke.each_mut().map(|w| {
+            let link = w.spawn("Tower", "t", 0).unwrap();
+            assert!(["place.x", "place.y", "place.z"].iter().zip(t.place).all(|(name, v)| w.set(
+                link,
+                name,
+                Value::Num(v)
+            )));
+            link
+        }))
+    }
+    let (mut a, mut towers_a) = (foes.clone(), towers.clone());
+    let (mut b, mut towers_b) = (Columns::new(&foes), towers.clone());
+    let [play, edit] = &mut juke;
+    race(
+        &format!("A crowd of {n} enemies and {} towers, everybody looks at every enemy", towers.len()),
+        (n * n + towers.len() * n, "looks"),
+        ticks,
+        &mut None,
+        vec![
+            lane("Juke", |_| assert!(play.tick(&[]))),
+            lane("Juke, compiled for editing", |_| assert!(edit.tick(&[]))),
+            lane("C by hand, structs", |_| structs(hand[0])),
+            lane("C by hand, columns, 64 at a time", |_| columns(hand[1])),
+            lane("Rust, structs", |_| in_structs(&mut a, &mut towers_a, dt)),
+            lane("Rust, columns, 64 at a time", |_| b.tick(&mut towers_b, dt)),
+        ],
+    );
+    for (i, links) in in_juke.iter().enumerate() {
+        for (axis, f) in ["place.x", "place.y", "place.z"].iter().enumerate() {
+            let want = foe(hand[0], i as i32, axis as i32).to_bits();
+            let native = [foe(hand[1], i as i32, axis as i32), a[i].place[axis], b.place(i)[axis]].map(f32::to_bits);
+            assert_eq!(native, [want; 3], "{f} of {i}");
+            for (w, l) in juke.iter().zip(links) {
+                assert_eq!(num(w.get(*l, f)).to_bits(), want, "{f} of {i}")
+            }
         }
     }
+    for (i, links) in towers_in_juke.iter().enumerate() {
+        let (closest, target) = (tower(hand[0], i as i32, 0), tower(hand[0], i as i32, 1) as usize);
+        assert_eq!([tower(hand[1], i as i32, 0), tower(hand[1], i as i32, 1)], [closest, target as f32]);
+        assert_eq!([&towers_a[i], &towers_b[i]].map(|t| (t.closest, t.target)), [(closest, Some(target)); 2]);
+        for (j, (w, l)) in juke.iter().zip(links).enumerate() {
+            assert_eq!(num(w.get(*l, "closest")).to_bits(), closest.to_bits());
+            assert_eq!(w.get(*l, "target"), Some(Value::Link(in_juke[target][j])))
+        }
+    }
+    println!("  every value is the same in all of these")
+}
+
+/// Somebody who plays the game in examples/gems badly: runs in circles and uses everything there is. Gives back whether
+/// this tick begins a new game.
+fn play(game: Link, playing: bool, t: usize) -> (Input, bool) {
+    let (y, x) = (t as f32 / 40.0).sin_cos();
+    let press = |every: usize| t % every == 0;
+    let jump = if playing { press(90) } else { press(60) };
+    (Input::new(game, x, y, true, jump, press(50)), !playing && press(60))
+}
+fn how_many(w: &World) -> usize {
+    ["Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"].iter().map(|k| w.all(k).len()).sum()
+}
+fn whole_game() {
+    println!("\nA whole game: examples/gems, microseconds for one tick with everything in it");
+    for speed in [Speed::Play, Speed::Edit] {
+        let mut w = world(include_str!("../../examples/gems/gems.jk"), true, speed);
+        let game = w.spawn("Game", "Game", 0).unwrap();
+        let (mut us, mut most, mut games) = (vec![], 0, 0);
+        for t in 0..20_000 {
+            let (input, begins) = play(game, w.get(game, "playing") == Some(Value::Bool(true)), t);
+            games += begins as u32;
+            let from = Instant::now();
+            assert!(w.tick(&[input]));
+            us.push(from.elapsed().as_nanos() as f64 / 1e3);
+            most = most.max(how_many(&w));
+        }
+        us.sort_by(f64::total_cmp);
+        println!(
+            "  Juke, {speed:?}: median {:.2}, 95% under {:.2}, all under {:.0}. {games} games, up to {most} objects",
+            us[us.len() / 2],
+            us[us.len() * 95 / 100],
+            us[us.len() - 1].ceil()
+        )
+    }
+}
+
+/// What is changed in a text: every pair is something that is in it, and what stands there afterward.
+type Change = Vec<(&'static str, String)>;
+/// A program in the middle of its work, and what somebody changes in it.
+struct Edited {
+    name: &'static str,
+    text: String,
+    /// Hands over the world, and how many objects are in it.
+    world: fn(&str, Speed) -> (World, usize),
+    /// The number is another one every time, so that no text comes twice.
+    number: fn(usize) -> Change,
+    logic: fn(usize) -> Change,
+    /// Everyone gets a new part with a field, and a call to it.
+    structure: fn(usize) -> Change,
+    /// Where that can be seen: the number, and the field of the new part.
+    looks: [(&'static str, &'static str); 2],
+}
+const TIRED: &str = "part Stamina {\n    left = 0\n    function tire() { left += 1 }\n}\n";
+/// The jump lab, the game in examples/gems, and 40 times the guards. Each with somebody in it.
+fn programs() -> [Edited; 3] {
+    let guards = include_str!("guards.jk");
+    let many =
+        |i: usize| ["Health", "Mage", "Guard"].iter().fold(guards.to_string(), |s, n| s.replace(n, &format!("{n}{i}")));
+    [
+        Edited {
+            name: "The jump lab",
+            text: include_str!("../../examples/player.jk").into(),
+            world: |text, speed| {
+                let mut w = world(text, true, speed);
+                w.spawn("Player", "Player", 0).unwrap();
+                (w, 1)
+            },
+            number: |i| vec![("run_speed = 6m/s", format!("run_speed = 6.{:03}m/s", i + 1))],
+            logic: |i| vec![("can_jump and wants_jump {", format!("can_jump and wants_jump and dt < {}s {{", i + 1))],
+            structure: |i| {
+                vec![
+                    ("object Player {", format!("{TIRED}// {i}\nobject Player {{\n    stamina: Stamina")),
+                    ("body.gravity = gravity", "body.gravity = gravity\n        stamina.tire()".into()),
+                ]
+            },
+            looks: [("Player", "run_speed"), ("Player", "stamina.left")],
+        },
+        Edited {
+            name: "The game in examples/gems",
+            text: include_str!("../../examples/gems/gems.jk").into(),
+            // in the middle of a game, with everything in it
+            world: |text, speed| {
+                let mut w = world(text, true, speed);
+                let game = w.spawn("Game", "Game", 0).unwrap();
+                let mut t = 0;
+                while how_many(&w) < 15 || w.all("Archer").is_empty() {
+                    let playing = w.get(game, "playing") == Some(Value::Bool(true));
+                    assert!(w.tick(&[play(game, playing, t).0]) && t < 100_000);
+                    t += 1
+                }
+                let n = how_many(&w) + 1;
+                (w, n)
+            },
+            number: |i| vec![("pause = 1.5s ", format!("pause = 1.{:03}s ", i + 1))],
+            logic: |i| vec![("if far < closest {", format!("if far < closest and foe.speed < {}m/s {{", i + 9))],
+            structure: |i| {
+                vec![
+                    ("part Foe {", format!("{TIRED}// {i}\npart Foe {{\n    stamina: Stamina")),
+                    ("    function is_free() {", "    function is_free() {\n        stamina.tire()".into()),
+                ]
+            },
+            looks: [("Game", "pause"), ("Wolf", "foe.stamina.left")],
+        },
+        Edited {
+            name: "40 times the guards",
+            text: (0..40).map(many).collect::<Vec<_>>().join("\n"),
+            // 25 of each of the 80 kinds
+            world: |text, speed| {
+                let mut w = world(text, true, speed);
+                for i in 0..1000 {
+                    let mage = w.spawn(&format!("Mage{}", i / 25), &format!("m{i}"), 0).unwrap();
+                    let guard = w.spawn(&format!("Guard{}", i / 25), &format!("g{i}"), 0).unwrap();
+                    assert!(w.set(guard, "target", Value::Link(mage)))
+                }
+                (w, 2000)
+            },
+            number: |i| vec![("damage = 10", format!("damage = {}", i + 11))],
+            logic: |i| vec![("cooldown.finished() {", format!("cooldown.finished() and hits < {} {{", i + 1000))],
+            structure: |i| {
+                vec![
+                    ("object Guard0 {", format!("{TIRED}// {i}\nobject Guard0 {{\n    stamina: Stamina")),
+                    ("        age += dt", "        age += dt\n        stamina.tire()".into()),
+                ]
+            },
+            looks: [("Guard0", "damage"), ("Guard0", "stamina.left")],
+        },
+    ]
+}
+fn changed(text: &str, how: Change) -> String {
+    how.into_iter().fold(text.to_string(), |s, (from, to)| {
+        assert!(s.contains(from), "{from:?} is not in the text");
+        s.replacen(from, &to, 1)
+    })
+}
+/// From a changed text to the end of the next tick with the new code, for four kinds of changes. Each is made to the same
+/// text, and then taken back. That compiles nothing, because the code from before is still loaded, so it shows what it
+/// costs to take code into the world. A comment changes nothing that runs: it shows what the tools cost by themselves.
+pub fn edits() {
+    const TIMES: usize = 7;
+    println!("\nA live edit, milliseconds from the changed text to the end of the next tick");
+    for p in programs() {
+        for speed in [Speed::Edit, Speed::Play] {
+            let (mut w, objects) = (p.world)(&p.text, speed);
+            println!("  {}, {} lines, {objects} objects, compiled for {speed:?}", p.name, p.text.lines().count());
+            let [(who, number), (tired, left)] = p.looks;
+            let looks = |w: &World| w.tuning(w.all(who)[0], number).unwrap().0;
+            for kind in ["a comment", "a number", "logic", "a new part"] {
+                let (mut there, mut front, mut back) = (vec![], vec![], vec![]);
+                for i in 0..TIMES {
+                    let text = match kind {
+                        "a comment" => format!("{}\n// {i}", p.text),
+                        "a number" => changed(&p.text, (p.number)(i)),
+                        "logic" => changed(&p.text, (p.logic)(i)),
+                        _ => changed(&p.text, (p.structure)(i)),
+                    };
+                    let ms = |from: Instant| from.elapsed().as_nanos() as f64 / 1e6;
+                    let before = looks(&w);
+                    let from = Instant::now();
+                    w.reload(&text).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+                    assert!(w.tick(&[]));
+                    there.push(ms(from));
+                    // the new code is what runs
+                    assert_eq!(looks(&w) != before, kind == "a number", "{kind}");
+                    let left = w.get(w.all(tired)[0], left);
+                    assert_eq!(left, (kind == "a new part").then_some(Value::Num(1.0)), "{kind}");
+                    // Juke's own work: reading the text, checking it, and writing the C
+                    let from = Instant::now();
+                    std::hint::black_box(juke::c::write(&juke::check::check(&text).unwrap(), "game.jk"));
+                    front.push(ms(from));
+                    let from = Instant::now();
+                    w.reload(&p.text).unwrap_or_else(|e| panic!("{}", e.message));
+                    back.push(ms(from));
+                    assert_eq!(looks(&w), before)
+                }
+                let [there, front, back] = [there, front, back].map(|mut all| {
+                    all.sort_by(f64::total_cmp);
+                    all
+                });
+                println!(
+                    "    {kind}: {:.0} ({:.0} to {:.0}). Of that, Juke itself {:.1}, and into the world {:.2}",
+                    there[TIMES / 2],
+                    there[0],
+                    there[TIMES - 1],
+                    front[TIMES / 2],
+                    back[TIMES / 2]
+                )
+            }
+        }
+    }
+    let mut w = (programs()[0].world)(include_str!("../../examples/player.jk"), Speed::Edit).0;
+    let me = w.all("Player")[0];
+    let from = Instant::now();
+    (0..10_000).for_each(|i| assert!(w.tune(me, "run_speed", Some(i as f32))));
+    println!("  One tuned value of one object, while it runs: {:.5}", from.elapsed().as_nanos() as f64 / 1e10)
 }
 
 pub fn everything(invite: Invite) {
@@ -333,5 +615,8 @@ pub fn everything(invite: Invite) {
     guards(1_000, 300, invite);
     guards(10_000, 60, invite);
     players(1_000, 300, invite);
+    crowd(100, 300);
+    crowd(1_000, 20);
+    whole_game();
     edits();
 }

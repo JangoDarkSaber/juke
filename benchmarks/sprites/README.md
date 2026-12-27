@@ -1,126 +1,169 @@
 # Can Juke do engine work?
 
-The first experiment: preparing sprites for the graphics card. Once per picture, an engine leaves out what nobody can see, puts the rest in order by layer and image, and writes down what the graphics card needs. [painter.jk](painter.jk) does that in Juke, and [src/in_rust.rs](src/in_rust.rs) does the same in Rust.
+Preparing sprites for the graphics card: once per picture, an engine leaves out what nobody can see, puts the rest in order by layer and image, and writes down what the graphics card needs. [painter.jk](painter.jk) does that in Juke, [painter.cpp](painter.cpp) in C++ and [src/in_rust.rs](src/in_rust.rs) in Rust.
 
-**The answer so far: yes, with a gap that is known.** Juke needs 1.1 to 2.3 times as long as the fastest Rust version. Compared with Rust that keeps its data in the same way as Juke, it is 1.1 to 1.5 times. When the experiment began, it was up to 4.6 times. No new word was needed for that.
+**The answer so far: yes, but not fast enough yet.** Juke takes 2.4 to 5.3 times as long as the fastest native version if everyone takes turns, and 3.3 to 8.4 times if each of them runs alone. For the whole way from the engine's sprites to the graphics card it is 3 to 7 times. The first threshold is 1.5 times. No scene reaches it.
+
+**Little of that is the language.** Compared with Rust that keeps its data in the same way, Juke takes 1.0 to 1.1 times as long, or 1.1 to 1.5 times if nothing else runs in between. The rest comes from the layout, where every field has an array of its own, and from testing sprites one at a time.
+
+This is the baseline from 26 December 2026, for `main` at `d365840`, before anything is done about it. [first-experiment.md](first-experiment.md) has the report before this one.
+
+**Corrected after an independent review.** Every version took image 256 of layer 0 for image 0 of layer 1, or drew it, because nobody looked at the two numbers separately. All of them do that now, and everything that this touches was measured again. Juke pays up to 5% for it if everything is seen, and the native versions less than can be told.
 
 ```
-cargo run --release -p engine_lab     # measures everything below. Needs clang or gcc, and a quiet computer
-cargo test -p engine_lab              # makes sure that every version gives the same answer
+cargo run --release -p engine_lab             # measures everything below, in 9 minutes. Needs clang or gcc, and a quiet computer
+cargo run --release -p engine_lab -- alone    # every version by itself, instead of taking turns
+cargo run --release -p engine_lab -- edits    # only the changes to the code
+cargo test -p engine_lab                      # makes sure that every version gives the same answer
 ```
 
 ## What is compared
 
-| | |
+| | How it works |
 | --- | --- |
-| Rust, plain | The way most people would write it: pick, sort, write down |
-| Rust, tuned | Counts how many there are of each group and puts everyone in its place. Structs, and memory that is kept |
-| Rust, Juke's layout | The same with an array for each field, as Juke keeps things |
-| Juke | The same three steps, through the C interface |
+| Everyday | The way most people would write it: pick, sort with the standard library, write down. C++ has two of these, because sorting pointers is very slow there, and sorting small keys is just as common |
+| Tuned | Counts how many there are of each group, and puts everyone in its place. Structs, and memory that is kept |
+| Tuned, in blocks | The same, but it takes the numbers for the test out of 512 structs at a time, so that the processor tests several at once |
+| Data-oriented | What is looked at together lies together. The sprites have to be handed over for that |
+| Rust, Juke's layout | Tuned, with an array for each field, as Juke keeps things |
+| Juke | [painter.jk](painter.jk), the simple version, through the C interface |
+| Juke, data-oriented | [fast.jk](fast.jk), the same idea as the native ones, as far as Juke can say it |
 
-All of them use one thread, optimization level 2 and checks for reaching outside of a list. There is exactly one right answer: everyone who is seen, by layer, then image, then age, and one order for each image in each layer. Every picture of every version is compared with it, bit for bit, before it counts. Between two pictures a tenth of the sprites moves, one in a hundred goes, and as many come.
+**What is the same for everyone:**
 
-## Speed
+- One thread, and the same row of pictures. Between two pictures a tenth of the sprites moves, one in a hundred goes, and as many come.
+- Optimization level 2, with clang 18 for C++ and for the C that Juke makes. Only instructions that every processor of this kind has. Nobody may reorder calculations.
+- One right answer: everyone who is seen, by layer, then image, then age, and one order for each image in each layer. Every picture of every version is compared with it, bit for bit, before it counts.
+- Layer and image are looked at each by itself. If somebody who is seen has an image that is not there, the last picture stays as it was. Everybody looks for that before writing anything, the everyday versions too.
 
-100,000 sprites. A picture may take 16.67 ms at 60 pictures a second. In each cell: the median, what 95% of the pictures stay under, and the median's part of a picture. The middle of seven runs of 240 pictures, on two shared processors in the cloud with clang 18.
+**What is not the same:** Rust and Juke check every place in a list, and C++ does not. Juke also puts everything back after any other error, and stops code that never ends. But no language notices by itself that an image is too large when the number of its group still fits into the list. That has to be written down in all three.
+
+Everyone takes turns, another one goes first in each picture, and the program starts itself seven times. Each figure is the middle of these seven runs, on two shared Intel Xeon processors in the cloud.
+
+## Preparing the picture
+
+100,000 sprites, in milliseconds: the median, and what 95% of the pictures stay under. A picture may take 16.7 ms at 60 pictures a second.
 
 | | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
 | --- | --- | --- | --- | --- |
-| Rust, plain | 3.22, 3.53, 19% | 2.13, 2.34, 13% | 1.22, 1.30, 7% | 3.88, 4.11, 23% |
-| Rust, tuned | 1.04, 1.34, 6% | 0.98, 1.29, 6% | 1.03, 1.15, 6% | 1.11, 1.45, 7% |
-| Rust, Juke's layout | 1.37, 1.69, 8% | 1.13, 1.33, 7% | 1.03, 1.08, 6% | 1.85, 2.20, 11% |
-| Juke, at first | 5.04, 5.36, 30% | 3.49, 3.68, 21% | 2.02, 2.13, 12% | 5.64, 6.02, 34% |
-| **Juke, now** | **2.03, 2.24, 12%** | **1.47, 1.64, 9%** | **1.14, 1.20, 7%** | **2.52, 2.67, 15%** |
-| Against the fastest Rust | 1.9 (1.8 to 2.1) | 1.5 (1.4 to 1.5) | 1.1 (1.1 to 1.1) | 2.3 (2.1 to 2.4) |
-| Against Rust in Juke's layout | 1.5 (1.4 to 1.6) | 1.3 (1.3 to 1.3) | 1.1 (1.1 to 1.1) | 1.4 (1.3 to 1.4) |
+| C++, everyday | 14.3, 14.9 | 6.99, 7.37 | 1.87, 1.92 | 14.4, 14.8 |
+| C++, everyday, sorting keys | 6.36, 6.51 | 3.57, 3.66 | 1.46, 1.51 | 6.33, 6.49 |
+| C++, tuned | 0.82, 0.87 | 0.84, 0.89 | 1.00, 1.02 | 0.83, 0.88 |
+| C++, tuned, in blocks | 0.86, 0.93 | 0.47, 0.51 | 0.27, 0.33 | 0.91, 0.96 |
+| C++, data-oriented | 0.79, 0.85 | 0.48, 0.53 | 0.22, 0.27 | 0.86, 0.92 |
+| Rust, everyday | 3.26, 3.42 | 2.17, 2.27 | 1.20, 1.25 | 3.82, 3.94 |
+| Rust, tuned | 0.84, 0.90 | 0.82, 0.88 | 0.96, 0.99 | 0.90, 0.95 |
+| Rust, tuned, in blocks | 0.92, 0.98 | 0.49, 0.56 | 0.29, 0.34 | 0.92, 0.97 |
+| Rust, data-oriented | 0.76, 0.83 | 0.49, 0.54 | 0.22, 0.27 | 0.81, 0.87 |
+| Rust, Juke's layout | 1.75, 1.84 | 1.34, 1.42 | 1.04, 1.10 | 2.12, 2.30 |
+| **Juke** | **1.79, 1.87** | **1.40, 1.46** | **1.15, 1.20** | **2.20, 2.31** |
+| Juke, data-oriented | 1.72, 1.80 | 1.36, 1.42 | 1.06, 1.10 | 2.13, 2.24 |
 
-In all of these scenes, layer or image change from almost every sprite to the next. The last one has 1,024 different ones, the others 64. With 10,000 sprites Juke takes 0.10 to 0.15 ms, which is 1.2 to 2.9 times the fastest Rust.
+Juke's time as a multiple, with the smallest and the largest of the seven runs:
 
-Tuned Rust took between 0.92 and 1.27 ms for the first scene, from run to run on this shared computer, and the ratios vary with it.
-
-## What each improvement brought
-
-Milliseconds for one picture. On the left they are added one after the other, on the right each one is taken out of the final version by itself. The two sides come from different runs.
-
-| | Added: all seen | Added: a tenth seen | Without it: all seen | Without it: a tenth seen |
+| | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
 | --- | --- | --- | --- | --- |
-| Lists of parts, before any of this | 5.23 | 2.03 | | |
-| A step owns the memory it gets for a list, so nothing has to be written down for undoing it | 2.99 | 1.60 | 4.66 | 1.30 |
-| A loop asks once where a list is, and copies none that it does not change | 2.40 | 1.63 | 2.57 | 1.34 |
-| A loop asks once where the object's fields are | 2.66, in a noisy run | 1.63 | 2.34 | 1.59 |
-| Numbers that a loop counts stay whole | 2.13 | 1.16 | 2.16 | 1.61 |
-| All of them | | | 2.01 | 1.13 |
+| **Of the fastest native version** | **2.4** (2.3 to 2.4) | **3.0** (2.9 to 3.1) | **5.3** (4.9 to 6.3) | **2.7** (2.7 to 2.8) |
+| The same, if everyone is alone | 3.3 (3.2 to 4.0) | 4.3 (4.2 to 4.3) | 8.4 (8.3 to 8.5) | 3.8 (3.6 to 4.2) |
+| Of Rust with the same layout | 1.0 | 1.0 | 1.1 | 1.0 |
+| The same, if everyone is alone | 1.5 | 1.3 | 1.1 | 1.3 |
 
-For the second one, the right side only leaves out the first half. Keeping the memory of lists, which is part of the first one, saves about 0.16 ms and four requests for memory in every picture.
+**Both ways of measuring are right.** When everyone takes turns, the memory of the others is in the processor's cache, as it is in a game that does other things between two pictures. Alone, everything fits better, and that helps the versions with little memory the most: the fastest native one needs 0.44 instead of 0.76 ms for the first scene, and Juke 1.49 instead of 1.79.
 
-Tried and left out, because it brought 4% or less: counting the turns of loops in a register, conditions without jumps, a shorter check for whole numbers, and adding to a list without going through memory.
+## From the engine's sprites to the graphics card
 
-## Memory
+Here the sprites belong to the engine, as an array of structs with 40 bytes each. They are handed over, the picture is prepared, and the instances are copied as rows of 32 bytes to where a graphics card would read them. The tuned versions read the engine's own array, so nothing has to be handed over.
 
-Bytes for each of 100,000 sprites, all of them seen. For Rust and Juke, the same program counts every request for memory.
-
-| | The sprites | Everything else | Most in use | Requests for memory in each picture, from the 11th on |
+| Handing over + preparing + packing, in milliseconds | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
 | --- | --- | --- | --- | --- |
-| Rust, plain | 40 | 32 | 115 | 27 |
-| Rust, tuned | 40 | 37 | 77 | 0 |
-| Juke, at first | 40 | 373 | 460 | 36 |
-| **Juke, now** | 40 | 88 | 128 | **0** |
+| C++, tuned | 0 + 0.82 + 0.21 | 0 + 0.84 + 0.10 | 0 + 1.00 + 0.01 | 0 + 0.83 + 0.21 |
+| C++, tuned, in blocks | 0 + 0.86 + 0.21 | 0 + 0.47 + 0.11 | 0 + 0.27 + 0.01 | 0 + 0.91 + 0.23 |
+| C++, data-oriented | 0.41 + 0.79 + 0.20 | 0.37 + 0.48 + 0.10 | 0.33 + 0.22 + 0.01 | 0.39 + 0.86 + 0.20 |
+| Rust, Juke's layout | 0.60 + 1.75 + 0.22 | 0.59 + 1.34 + 0.09 | 0.56 + 1.04 + 0.02 | 0.59 + 2.12 + 0.20 |
+| **Juke** | 1.12 + 1.79 + 0.23 | 1.04 + 1.40 + 0.11 | 0.85 + 1.15 + 0.02 | 1.08 + 2.20 + 0.22 |
 
-Juke has 1.7 times as much in use as tuned Rust, and the limit was 1.25 times. While a list is filled again, the old one has to stay, in case the step fails. That is what the second half is for.
+The whole way, and what 95% of the pictures stay under:
 
-## Layout and copying
+| | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
+| --- | --- | --- | --- | --- |
+| The fastest native version | 1.03, 1.09 | 0.58, 0.62 | 0.29, 0.34 | 1.05, 1.11 |
+| **Juke** | 3.13, 3.24 | 2.55, 2.66 | 2.03, 2.12 | 3.51, 3.67 |
+| **As a multiple** | **3.0** (3.0 to 3.1) | **4.4** (4.3 to 4.5) | **7.0** (6.7 to 7.2) | **3.4** (3.3 to 3.5) |
+| The same, if everyone is alone | 3.3 (3.3 to 3.7) | 3.9 (3.7 to 4.0) | 6.8 (6.5 to 7.4) | 3.6 (3.5 to 3.9) |
 
-| | |
-| --- | --- |
-| Juke's layout | Every field has an array of its own. That is good for finding who is seen, and bad for writing many fields to many places |
-| What the layout costs in Rust | 1.3 times as long with all seen, 1.6 times with 1,024 images and layers, nothing with a tenth seen |
-| Eight arrays into rows of 32 bytes, if the host wants those | 0.35 ms with all seen, on top of the figures above |
-| Handing 100,000 sprites to Juke through C | 1.7 ms, for collecting and copying ten numbers each. A game that keeps its sprites in Juke does not need this |
-| Reading a list through C | Nothing is copied. `juke_list` gives the address |
+Handing the sprites to Juke is a third to nearly half of it. The host first makes an array for each field, and `juke_set_list` then copies each of them. A game that keeps its sprites in Juke does not need that. `juke_list` gives the address of a list, so nothing is copied on the way back.
+
+## Memory and machine code
+
+Bytes for each of 100,000 sprites, all of them seen. The same program counts every request for memory of all versions. "Handing over" is the copy of the sprites, and for Juke also the arrays that the host makes for it.
+
+| | Handing over | Everything else | Most in use | Requests for memory in a picture | Machine code |
+| --- | --- | --- | --- | --- | --- |
+| C++, everyday | 0 | 42 | 116 | 48 | 7.4 KB |
+| Rust, everyday | 0 | 32 | 75 | 27 | 6.9 KB |
+| C++ or Rust, tuned | 0 | 37 | 37 | 0 | 1.1 to 1.3 KB |
+| C++ or Rust, tuned, in blocks | 0 | 36 | 36 | 0 | 1.9 to 2.3 KB |
+| C++ or Rust, data-oriented | 46 | 37 | 83 | 0 | 2.1 to 3.0 KB |
+| Rust, Juke's layout | 40 | 37 | 77 | 0 | 2.4 KB |
+| **Juke** | 40 + 40 | 88 | 168 | 0 | 5.7 KB, and a runtime of 49 KB that all code shares |
+
+Juke holds 88 instead of 37 bytes besides the sprites, because the last picture has to stay while the next one is made. The native versions know that nothing can go wrong any more once they begin to write, so they write over it.
+
+## Changing the code
+
+From a change in the text to the next right picture, in milliseconds, with 100,000 sprites in the world:
+
+| | A comment | A number | Logic | A new field, for every sprite and every instance |
+| --- | --- | --- | --- | --- |
+| Juke, for editing | 78 | 78 | 77 | 79 |
+| Of that, taking the code into the world | 0.01 | 0.02 | 0.02 | 0.6 |
+| Juke, for playing | 169 | 169 | 169 | 173 |
+| Of that, taking the code into the world | 0.01 | 0.01 | 0.01 | 0.6 |
+
+**It makes no difference what is changed.** The C compiler always compiles everything again, and that is nearly all of the time. A comment changes nothing that runs, so the first column is what the tools cost by themselves. Before the review, only that kind was measured here.
+
+C++ takes 730 milliseconds without optimizing and 1,186 at level 2, whatever is changed, and Rust 2,000 with `cargo build`. Juke keeps the sprites and everything else in the world. C++ is only compiled as a library here and loaded, and then the sprites have to be handed over again. An engine that keeps its state while C++ code is replaced has to do that by itself.
+
+## With other settings
+
+Juke's time for preparing the picture, as a multiple of the fastest native version, with the smallest and the largest of seven runs:
+
+| | All seen | Half seen | A tenth seen | All seen, 1,024 images and layers |
+| --- | --- | --- | --- | --- |
+| clang 18, as above | 2.4 (2.3 to 2.4) | 3.0 (2.9 to 3.1) | 5.3 (4.9 to 6.3) | 2.7 (2.7 to 2.8) |
+| GCC 14 for C++ and for Juke | 2.3 (2.3 to 2.8) | 2.9 (2.7 to 3.0) | 4.8 (4.3 to 4.9) | 2.5 (2.2 to 2.7) |
+| All instructions of this processor, for everyone | 2.5 (2.4 to 2.7) | 3.1 (3.1 to 3.2) | 5.7 (5.1 to 6.1) | 2.5 (2.5 to 2.7) |
+
+For the whole way it is 2.9 to 7.3 times with any of them. With GCC, Juke itself takes up to 8% longer than with clang. More instructions save the data-oriented versions up to 8%, and cost them up to 17% in the last scene. Juke's time changes by 4% at most.
+
+If C++ checks every place in a vector as well (`-D_GLIBCXX_ASSERTIONS`), its tuned version takes 1 to 27% longer, and the data-oriented one 13 to 42%. The figures for Rust and Juke always include such checks.
+
+```
+JUKE_CC=gcc-14 JUKE_CXX=g++-14 cargo run --release -p engine_lab
+CXX_MORE=-D_GLIBCXX_ASSERTIONS cargo run --release -p engine_lab
+```
+
+## Where the rest of the time goes
+
+| | What shows it | How much |
+| --- | --- | --- |
+| **Every field has an array of its own** | Rust, tuned against Rust with Juke's layout | 1.1 to 2.4 times as long. Writing eight numbers to eight places for every sprite is what costs, so it is the worst if everything is seen |
+| **Sprites are tested one at a time** | Tuned against tuned in blocks | 1.7 to 1.8 times as long if half of them are seen, 3.3 to 3.7 times with a tenth. The processor has to guess who is seen, and it is often wrong |
+| **Undoing, checks and whole numbers** | Juke against Rust with the same layout | 1.0 to 1.1 times as long, or 1.1 to 1.5 if everyone is alone |
+| **Handing over** | The table above | 0.9 to 1.1 ms, if the sprites belong to the engine |
+
+The data-oriented version in Juke is only 3 to 8% faster than the simple one. Laying out the data by hand does not help much as long as the loop goes from sprite to sprite.
+
+`juke_list` promises an array of its own for every field. Whatever the compiler does about the layout has to keep that promise.
 
 ## The C interface
 
 | | |
 | --- | --- |
 | One tick in which nothing happens | 18 ns |
-| Asking where a list is | 76 ns |
+| Asking where a list is | 84 ns |
 | Setting the four edges of the view, by name | 190 ns |
-
-For a picture with eight lists to read, that is less than a thousandth of a millisecond.
-
-## Reading it
-
-| | Juke | Rust, tuned |
-| --- | --- | --- |
-| Lines, with the data and without comments | 96 | 101 |
-| Lines that are also about types, borrowing or memory | 11 | 29 |
-| Conversions between kinds of numbers | None | 7 |
-
-The two have the same shape, so put them side by side and judge for yourself. In my judgment, Juke is easier to read in the loops, and Rust is better in two places:
-
-- Rust writes `view.sees(s)`. Juke has to write `view.sees(sprite.x, sprite.y, sprite.half_width, sprite.half_height)`, because a part of a list cannot be handed to a function yet.
-- Rust has `s.instance()`. In Juke, a function cannot give back a part, so eight lines stand in the loop.
-
-Neither needs new syntax.
-
-## What it added to Juke
-
-1,118 lines in the compiler and its runtime: 749 for lists of parts, and 369 for speed. Another 40 are in the C interface. There are 6,693 now, and at 8,000 we look at the architecture again. The two new forms are `list[3]` and `Part(field: value)`, and the new function is `resize`. Everyday gameplay runs as fast as before, within 1%, and the recorded games are the same to the last bit. A live edit takes 73 ms instead of 71 for the jump lab, and 244 instead of 224 for 1,839 lines.
-
-The shortcuts for loops are where mistakes can hide. The compiler has to be right about what a loop can change. The tests found one such mistake of mine: a loop that changed its own number.
-
-## Where the rest of the time goes
-
-| | Is it the language? |
-| --- | --- |
-| The layout of what is written | **No, the compiler.** Nothing in the language says how a list is kept. I tried rows for `Instance` in a copy: 1.52 ms instead of 2.24 with all seen, 2.21 instead of 2.55 with 1,024 images and layers, and the 0.35 ms for turning arrays into rows are gone too |
-| A second copy of what is filled again | **Yes, the promise that an error undoes a step.** Without it, memory goes from 88 to 43 bytes for each sprite, and the time down by 0 to 15% |
-| Numbers with fractions as places in a list | **Yes.** Each one is checked for being whole. A cheaper check saved 3% |
-| Checking that something is in the list, and counting turns | **Yes, but it costs next to nothing:** 2% at most for the turns |
-| What is left with the same layout, 1.1 to 1.5 times | **Mostly the compiler:** lengths that go through memory, and a check in front of every change |
-
-One limit is part of the language: a step may have a million turns of loops. The painter takes two for each sprite that is seen, so it stops at about 499,000.
 
 ## What this does not show
 
-One thread, one kind of work, and no real picture yet. All of it was measured on one kind of processor.
+One thread, one kind of work, one kind of processor, and no real graphics card. "Packing" copies into ordinary memory. The C++ and Rust versions were written for this benchmark, and somebody else may write faster ones.
