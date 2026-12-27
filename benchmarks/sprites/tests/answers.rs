@@ -55,6 +55,15 @@ fn as_many_are_seen_as_the_scene_promises() {
     };
     assert!(changes(16) > 0.98 && changes(256) > 0.998, "layer or image change from one sprite to the next");
 }
+/// Nobody has to have a C++ compiler. But every system that GitHub tests on has one, so there nobody may be left out
+/// without a word.
+#[test]
+fn on_github_all_painters_take_part() {
+    if std::env::var_os("GITHUB_ACTIONS").is_some() {
+        let names: Vec<String> = all().into_iter().map(|(name, _)| name).collect();
+        assert_eq!(names.iter().filter(|n| n.starts_with("C++")).count(), 5, "{names:?}")
+    }
+}
 /// Nobody, one, everyone in one group, on the edge, and places that are not numbers.
 #[test]
 fn corners_come_out_right() {
