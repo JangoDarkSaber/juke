@@ -188,7 +188,9 @@ fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
         facts::forget(&mut p)
     }
     if how.shortcuts {
-        shortcuts::take(&mut p);
+        // without optimizing, asking many at once brings nothing, and there is more to compile
+        let usual = if how.speed == Speed::Edit { 0 } else { shortcuts::MANY };
+        shortcuts::take(&mut p, how.many.unwrap_or(usual));
     }
     let make = || {
         let folder = Folder::new()?;
@@ -244,6 +246,9 @@ pub struct Options {
     /// Whether the compiler takes the shortcuts in shortcuts.rs. A game goes the same way without them, only slower. This
     /// is for finding out whether a mistake is in one of them, and for measuring what they bring.
     pub shortcuts: bool,
+    /// How many a loop asks at once who has a turn, as one of the shortcuts. One by one if this is 0, and at most 64. If
+    /// nobody says anything, it is up to the compiler: 32 for playing, and one by one for editing.
+    pub many: Option<u32>,
     /// Whether the compiler goes by what it has found out about each function (facts.rs). Without, everything that a function
     /// could do counts as something that it does. That is for finding mistakes as well. A game goes the same way, only
     /// slower, and an edit has to wait for a task more often. A loop over a list also counts its copy more often, so a step
@@ -253,7 +258,8 @@ pub struct Options {
 impl Default for Options {
     fn default() -> Options {
         let (hz, max_tasks, max_objects, file) = (60, 1024, 65536, "game.jk".into());
-        Options { hz, max_tasks, max_objects, speed: Speed::Edit, file, undo: true, shortcuts: true, facts: true }
+        let speed = Speed::Edit;
+        Options { hz, max_tasks, max_objects, speed, file, undo: true, shortcuts: true, many: None, facts: true }
     }
 }
 pub struct World {
@@ -274,6 +280,9 @@ impl World {
         let wrong = |message: &str| Refusal { code: true, message: message.into(), ..Default::default() };
         if !(1..=1000).contains(&how.hz) || !(1..=1_000_000).contains(&how.max_tasks) {
             return Err(wrong("a game has 1 to 1000 ticks in a second, and 1 to 1000000 tasks"));
+        }
+        if how.many.is_some_and(|n| n > 64) {
+            return Err(wrong("a loop can ask 64 at once at most"));
         }
         if !(1..=1 << 24).contains(&how.max_objects) {
             return Err(wrong("a game has room for 1 to 16777216 objects"));

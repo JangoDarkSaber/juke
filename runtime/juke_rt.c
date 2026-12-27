@@ -508,10 +508,12 @@ static void set_first(const Col *c, int row) {
 static void make_room(World *w, Kind *k, VKind *seen, int room) {
     for (int i = 0; i < k->count; i++) {
         VColumn *c = &k->cols[i]->c;
-        size_t wide = WIDTH[k->cols[i]->store];
+        size_t wide = WIDTH[k->cols[i]->store], was = (size_t)k->room * wide;
         uintptr_t old = (uintptr_t)c->data;
         c->data = more(c->data, (size_t)room * wide);
-        moved(w, old, (size_t)k->room * wide, c->data);
+        /* a loop that asks many at once also looks at rows that nobody has yet, see v_room */
+        memset((char *)c->data + was, 0, (size_t)room * wide - was);
+        moved(w, old, was, c->data);
         if (k->cols[i]->tuning) c->own = more(c->own, (size_t)room);
     }
     seen->place = more(seen->place, (size_t)room * sizeof(int32_t));
@@ -546,7 +548,7 @@ static VLink new_object(World *w, int k, char *name, uint64_t host_id) {
     Kind *kind = &w->kinds[k];
     VKind *seen = &v->kinds[k];
     int row = seen->rows; /* newcomers go last, whichever place they get */
-    if (row == kind->room) make_room(w, kind, seen, row ? row * 2 : 16);
+    if (row == kind->room) make_room(w, kind, seen, row ? row * 2 : V_ROOM);
     seen->rows++, seen->alive++, w->objects++;
     for (int i = 0; i < kind->count; i++) {
         set_first(kind->cols[i], row);

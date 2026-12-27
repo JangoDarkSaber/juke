@@ -262,9 +262,12 @@ static inline void v_begin(VWorld *w, int row) {
 /* Whether somebody has left before its turn came. */
 static inline int v_left(const VWorld *w, const VBound *b, int kind, int row) { return w->places[w->kinds[b->rows[kind]].place[row]].kind < 0; }
 /* Whether somebody is there, and was there already when a loop began. */
-static inline int v_is_there(const VWorld *w, const VBound *b, int kind, int row, uint64_t born) {
-    const VPlace *p = &w->places[w->kinds[b->rows[kind]].place[row]];
+static inline int v_is_in(const VWorld *w, const VKind *all, int row, uint64_t born) {
+    const VPlace *p = &w->places[all->place[row]];
     return p->kind >= 0 && p->born <= born;
+}
+static inline int v_is_there(const VWorld *w, const VBound *b, int kind, int row, uint64_t born) {
+    return v_is_in(w, &w->kinds[b->rows[kind]], row, born);
 }
 #define V_TOO_LONG "This ran too long and was stopped"
 #define V_ALL_TOO_LONG "All loops of this tick together ran too long"
@@ -272,6 +275,100 @@ static inline int v_is_there(const VWorld *w, const VBound *b, int kind, int row
 static inline void v_spend(VWorld *w, int line) {
     w->line = line;
     if (--w->budget < 0) w->rt->fault(w, line, w->given < V_BUDGET ? V_ALL_TOO_LONG : V_TOO_LONG);
+}
+/* A loop that begins with a question is there twice. One by one, as it has always been. And next to that, the question is
+ * worked out for many at once, and only those who pass have a turn. Everybody else is a turn all the same, and is counted as
+ * one. */
+typedef struct VAsked {
+    uint64_t in;   /* who passes and has had no turn yet, one bit for each, and the lowest one is the first */
+    int first, to; /* from here to there everybody has been asked, and nothing that matters has changed since */
+    int then;      /* everybody before this one goes one by one */
+    int pause;     /* so many do that if asking many does not bring much */
+    int half;      /* they were only asked the first half of the question */
+} VAsked;
+static inline int v_least(int a, int b) { return a < b ? a : b; }
+/* The runtime gives every field of a kind memory for so many objects, or for twice, four times... as many. */
+#define V_ROOM 64
+/* So this is how far one can look if there are so many. Behind the last one, the answers mean nothing. */
+static inline int v_room(int rows) { return (rows + V_ROOM - 1) / V_ROOM * V_ROOM; }
+/* Not in a pause. And not if fewer than 28 of 32 are left, because then it can cost more than it brings, or if there are not
+ * enough turns for them. */
+static inline int v_can_ask(const VWorld *w, VAsked *a, int i, int rows, int room, int many) {
+    if (i < a->then) return 0;
+    if ((rows - i) * 8 >= many * 7 && room >= many && w->budget >= v_least(rows - i, many)) return 1;
+    a->then = INT32_MAX;
+    return 0;
+}
+/* Of those who are asked from `from` on, who counts: nobody who has had a turn, and nobody behind the last one. */
+static inline uint64_t v_here(int i, int from, int rows, int room, int many) {
+#ifdef V_CHECK
+    if (from < 0 || from > i || from + many > room) {
+        fprintf(stderr, "Asks from number %d on, with room for %d. That is a mistake in Juke\n", from, room);
+        abort();
+    }
+#else
+    (void)room, (void)many;
+#endif
+    return ~(uint64_t)0 << (i - from) & (rows - from < 64 ? ((uint64_t)1 << (rows - from)) - 1 : ~(uint64_t)0);
+}
+/* One bit for each answer. As a table, because a processor can look up several at once, and shift only one. */
+static const uint32_t V_BIT[32] = {
+    1u << 0,  1u << 1,  1u << 2,  1u << 3,  1u << 4,  1u << 5,  1u << 6,  1u << 7,  1u << 8,  1u << 9,  1u << 10,
+    1u << 11, 1u << 12, 1u << 13, 1u << 14, 1u << 15, 1u << 16, 1u << 17, 1u << 18, 1u << 19, 1u << 20, 1u << 21,
+    1u << 22, 1u << 23, 1u << 24, 1u << 25, 1u << 26, 1u << 27, 1u << 28, 1u << 29, 1u << 30, 1u << 31,
+};
+/* The question is a function of its own, and stays one. Otherwise the registers that it needs would be missing in the loop
+ * around it, also when nobody is asked. */
+#define V_APART static __attribute__((noinline))
+/* clang writes a short loop out before it looks whether several turns of it can be done at once, and then it is too late. */
+#ifdef __clang__
+#define V_TOGETHER _Pragma("clang loop unroll(disable)")
+#else
+#define V_TOGETHER
+#endif
+/* The first half of the question is little work. If no more than one of eight passes that, they are asked the rest in their
+ * turn, and nobody else is. */
+static inline int v_few(VAsked *a, uint64_t in, int many) { return a->half = !in || __builtin_popcountll(in) * 8 <= many; }
+/* The answers of those from `i` to `to`. If more than two of three pass, asking brings less than it costs, so there is a
+ * pause after them. */
+static inline void v_answers(VAsked *a, uint64_t in, int i, int from, int to, int many, int again) {
+    a->in = in, a->first = from, a->to = a->then = to;
+    if (in && __builtin_popcountll(in) * 3 > (to - i) * 2) {
+        a->pause = a->pause < 1000 ? a->pause * 2 + many : a->pause;
+        a->then += a->pause;
+    } else if (!again) a->pause = 0;
+}
+#ifdef V_CHECK /* the compiler itself is tested: everybody comes next and is asked again, and has to say the same */
+static inline int v_next(VWorld *w, VAsked *a, int i, int line) {
+    if (i < a->to) v_spend(w, line);
+    return i;
+}
+static inline int v_passes(const VAsked *a, int i, int passes, int line) {
+    const int asked = (int)(a->in >> (i - a->first) & 1);
+    if (asked == passes || (asked && a->half)) return passes;
+    fprintf(stderr, passes ? "Line %d would leave out number %d, who passes. That is a mistake in Juke\n"
+                           : "Line %d would give number %d a turn, who does not pass. That is a mistake in Juke\n", line, i);
+    abort();
+}
+#define v_known(a) 0
+#else
+/* The next one who passes, or the first one behind those who were asked. Counts everybody up to there. */
+static inline int v_next(VWorld *w, VAsked *a, int i, int line) {
+    const int one = i < a->to && a->in, next = one ? a->first + __builtin_ctzll(a->in) : a->to, turns = next - i + one;
+    if (w->budget < turns) { a->to = i; return i; } /* they run out before `then`, so from here on it goes one by one */
+    a->in &= a->in - 1;
+    w->budget -= turns;
+    w->line = line;
+    return next;
+}
+#define v_passes(a, i, passes, line) (passes)
+#define v_known(a) (!(a)->half)
+#endif
+/* This turn can change what was asked. If that comes often, asking many brings nothing, so there is a pause in between. */
+static inline void v_ask_again(VAsked *a, int i, int many) {
+    const int got = i - a->first + 1;
+    a->pause = got * 2 >= many ? a->pause / 2 : a->pause < 128 ? a->pause * 2 + 1 : a->pause;
+    a->to = i + 1, a->then = i + 1 + a->pause;
 }
 /* The place of an item that has been found before. The list can have become shorter since. */
 static inline int64_t v_at(VWorld *w, int count, int64_t i, int line) {

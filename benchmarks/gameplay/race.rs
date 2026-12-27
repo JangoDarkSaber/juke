@@ -329,6 +329,16 @@ fn players(n: usize, ticks: usize, invite: Invite) {
 
 /// Everybody looks at everybody. Nobody comes or goes, and nobody but Juke checks whether the others are still there.
 fn crowd(n: usize, ticks: usize) {
+    // as it is, and with other numbers of enemies who are asked at once whether they are close
+    let ways = [
+        ("Juke", Speed::Play, None),
+        ("Juke, asking one by one", Speed::Play, Some(0)),
+        ("Juke, asking 8 at once", Speed::Play, Some(8)),
+        ("Juke, asking 16 at once", Speed::Play, Some(16)),
+        ("Juke, asking 32 at once", Speed::Play, Some(32)),
+        ("Juke, asking 64 at once", Speed::Play, Some(64)),
+        ("Juke, compiled for editing", Speed::Edit, None),
+    ];
     use in_rust::crowd::{Columns, Foe, Tower, structs as in_structs};
     let mut some = some_numbers();
     let wide = (n as f32).sqrt(); // so that about two others are close to everyone, however many there are
@@ -336,7 +346,9 @@ fn crowd(n: usize, ticks: usize) {
     let foes: Vec<Foe> = (0..n).map(|_| Foe { place: place(), goal: place() }).collect();
     let towers: Vec<Tower> = (0..n / 5).map(|_| Tower { place: place(), target: None, closest: 0.0 }).collect();
     let dt = (1.0 / HZ as f64) as f32;
-    let mut juke = [Speed::Play, Speed::Edit].map(|speed| world(include_str!("crowd.jk"), true, speed));
+    let mut juke = ways.map(|(_, speed, many)| {
+        World::new(include_str!("crowd.jk"), Options { hz: HZ, speed, many, ..Default::default() }).unwrap()
+    });
     let (_folder, c) = by_hand("crowd", include_str!("crowd.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, i32, f32) -> *mut c_void);
     let set_foe = c_fn!(c, "set_foe", extern "C" fn(*mut c_void, i32, *const f32));
@@ -372,20 +384,20 @@ fn crowd(n: usize, ticks: usize) {
     }
     let (mut a, mut towers_a) = (foes.clone(), towers.clone());
     let (mut b, mut towers_b) = (Columns::new(&foes), towers.clone());
-    let [play, edit] = &mut juke;
+    let mut lanes: Vec<Lane> =
+        juke.iter_mut().zip(ways).map(|(w, (name, ..))| lane(name, |_| assert!(w.tick(&[])))).collect();
+    lanes.extend([
+        lane("C by hand, structs", |_| structs(hand[0])),
+        lane("C by hand, columns, 64 at a time", |_| columns(hand[1])),
+        lane("Rust, structs", |_| in_structs(&mut a, &mut towers_a, dt)),
+        lane("Rust, columns, 64 at a time", |_| b.tick(&mut towers_b, dt)),
+    ]);
     race(
         &format!("A crowd of {n} enemies and {} towers, everybody looks at every enemy", towers.len()),
         (n * n + towers.len() * n, "looks"),
         ticks,
         &mut None,
-        vec![
-            lane("Juke", |_| assert!(play.tick(&[]))),
-            lane("Juke, compiled for editing", |_| assert!(edit.tick(&[]))),
-            lane("C by hand, structs", |_| structs(hand[0])),
-            lane("C by hand, columns, 64 at a time", |_| columns(hand[1])),
-            lane("Rust, structs", |_| in_structs(&mut a, &mut towers_a, dt)),
-            lane("Rust, columns, 64 at a time", |_| b.tick(&mut towers_b, dt)),
-        ],
+        lanes,
     );
     for (i, links) in in_juke.iter().enumerate() {
         for (axis, f) in ["place.x", "place.y", "place.z"].iter().enumerate() {

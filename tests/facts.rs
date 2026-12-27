@@ -33,8 +33,10 @@ fn names(p: &Program, kind: usize, all: &Columns) -> String {
 fn said(p: &Program, name: &str) -> String {
     let (i, f) = (fun(p, name), &p.funs[fun(p, name)]);
     let kind = f.kind.unwrap();
-    let Facts { uses, changes, reaches, can_fail, undo, calls_itself, ends, alone, makes, reshapes } = &f.facts;
+    let Facts { uses, changes, reaches, can_fail, undo, calls_itself, ends, alone, makes, reshapes, reads } = &f.facts;
     assert!(changes.is_subset(uses) && uses.is_subset(reaches) && reshapes.is_subset(changes), "{name}");
+    // one number of a place is only this one, and a Body is only what is asked of it
+    assert!(changes.is_subset(reads) && reads.is_subset(uses), "{name}");
     let mut out = vec![];
     let mut part = |what: &str, all: &Columns| {
         if !all.is_empty() {
@@ -204,6 +206,10 @@ fn what_each_statement_does() {
             "for each l in all(Life) { l.hp = 0 }",
             "reads every Sheep every Wolf, changes Sheep.life.hp life.hp, can fail, others",
         ),
+        (
+            "for each s in all(Sheep) { if s.wool > n { s.wool = 0 } }",
+            "reads every Sheep n, changes Sheep.wool, can fail, others",
+        ),
         ("destroy self", "can fail, others"),
         ("make Sheep", "reads every Sheep, makes Sheep, can fail, others"),
         (
@@ -256,7 +262,11 @@ fn what_each_statement_does() {
         // for whoever starts it, the task looks at one more field
         let p = program(&FIELD.replace("UPDATE", code).replace("TASK", "wait 1s\nif xs.has(1) { stop work }"));
         assert_eq!(said(&p, "Wolf.update"), want, "{code}");
-        play_alone(p, &mut played)
+        play_alone(p, &mut played);
+        // the shortcuts write statements of their own
+        let mut short = program(&FIELD.replace("UPDATE", code).replace("TASK", "wait 1s"));
+        shortcuts::take(&mut short, 2);
+        play_alone(short, &mut played)
     }
     let tasks = [
         ("wait 1s", ""),
@@ -906,7 +916,7 @@ fn what_really_happens_is_what_the_facts_say() {
         let speed = [Speed::Edit, Speed::Play, Speed::Check][seed as usize % 3];
         let (with_facts, with_shortcuts) = (seed % 4 != 1, seed % 5 != 2);
         if seed % 2 == 0 {
-            shortcuts::take(&mut p);
+            shortcuts::take(&mut p, 4);
         }
         let mut g = Pair { model: Model::new(p, 60), world: world(&src, with_facts, with_shortcuts, speed) };
         g.model.careful = !with_facts;
@@ -989,10 +999,14 @@ object Bee { life: Life }";
     };
     let p = program(src);
     for (i, f) in p.funs.iter().enumerate() {
-        let Facts { uses, changes, reaches, can_fail, undo, calls_itself, ends, alone, makes, reshapes } = &f.facts;
+        let Facts { uses, changes, reaches, can_fail, undo, calls_itself, ends, alone, makes, reshapes, reads } =
+            &f.facts;
         for (k, c) in uses {
             // `xs.count` for one is read by whoever changes it
             notice(format!("{} does not use {k} {c}", f.name), &|p| _ = p.funs[i].facts.uses.remove(&(*k, *c)))
+        }
+        for (k, c) in reads.difference(changes) {
+            notice(format!("{} does not read {k} {c}", f.name), &|p| _ = p.funs[i].facts.reads.remove(&(*k, *c)))
         }
         for (k, c) in changes {
             notice(format!("{} does not change {k} {c}", f.name), &|p| _ = p.funs[i].facts.changes.remove(&(*k, *c)))
@@ -1040,6 +1054,7 @@ fn knowing_nothing_covers_everything() {
                 (&one.changes, &all.changes),
                 (&one.reaches, &all.reaches),
                 (&one.reshapes, &all.reshapes),
+                (&one.reads, &all.reads),
             ] {
                 assert!(a.is_subset(b), "{}", f.name)
             }

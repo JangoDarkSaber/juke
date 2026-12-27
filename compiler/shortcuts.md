@@ -14,14 +14,14 @@ A loop over `all(Foe)` knows in which row everybody is. So `foe.place` does not 
 | The loop waits, and goes on in a later step, when everybody can be somewhere else | The language does not allow that. The compiler looks again all the same, in case it ever does | `Why::Waits` |
 | Somebody is destroyed in the middle of a turn | `destroy` takes a note. Whoever it is leaves when the step is over | The runtime, `finish_step` |
 | Rows close up when somebody has left | That happens at the end of the tick | The runtime, `sweep` |
-| `make` needs more room, and all fields of that kind move in memory | The compiled code asks for their address at every single access | `c.rs`, `V_AT` |
+| `make` needs more room, and all fields of that kind move in memory | The compiled code asks for their address at every single access. A loop that asks many at once does so only once, if the facts say that nothing in it makes anybody of that kind | `c.rs`, `V_AT` and `Rows` |
 | The same object is known under two names, and one of them changes it | No value is kept. Each access reads the memory, and the C compiler is never told that two names are different objects | `c.rs` |
 | A live edit comes in between | It comes between two ticks, and no loop over everyone lasts that long. A task in older code has that version's own table of kinds and fields | The runtime, `vr_adopt` |
 | A step fails and has to be put back | The same address is written down as before | `c.rs`, `v_set_num` and the others |
 
 The order of things, the number of turns that are counted, and the lines in messages do not change. So the limits of a step end it in the same place.
 
-`juke steps FILE` says at the end what became of every loop over everyone, and why.
+`juke steps FILE` says at the end what became of every loop over everyone and over a list, and why.
 
 ### What it brings
 
@@ -54,12 +54,101 @@ And what it costs:
 
 Programs without a loop over everyone, such as the jump lab, the guards and the painter, become exactly the same C as before.
 
+## The second one: asking many at once
+
+Many loops begin with a question that few pass: is it close, can it be seen? When such a loop is compiled for playing, it asks 32 of them at once, before anybody has a turn, and then only those who pass have one, in the same order as before. **That way the processor can work out several answers with one instruction.**
+
+For that, one thing has to be certain: **the answer in advance is the answer that everybody would get in their own turn, and nobody can notice that it came early.**
+
+| What could go wrong | Why it does not | Where that is made sure |
+| --- | --- | --- |
+| A turn changes what others are asked, as in `closest = far` | The facts say what a turn can change, and what the question reads. If they have a field or a name in common, everybody after such a turn is asked again | `Sifter::loops`, `v_ask_again` |
+| Somebody notices that the question was asked early | Only what cannot be noticed may be in it: arithmetic, fields of the object itself and of whoever the loop is at, and functions that only look at their own object. Whatever can fail, changes something, follows a link or asks the runtime stays out | `Can`, `OneByOne::Hard` |
+| Something from one turn is needed in a later one, or after the loop | The compiler looks for such names, and if there is one, the loop stays as it is | `OneByOne::Keeps` |
+| A task goes on later and still knows what it worked out on the way | Loops in tasks stay as they are | `OneByOne::InTask` |
+| The step stops at another turn than before | Whoever is left out counts as a turn all the same. If the turns run out among them, the loop goes on one by one from there | `v_next` |
+| An error comes in another order | The question cannot fail, and the turns come in the same order | `Can` |
+| A number comes out differently in the last bit | The same instructions are used, only for several numbers. And no value that a game can see comes from the question: everything that a turn needs is worked out in the turn | `c.rs`, `answers` |
+| Somebody is asked who is not there | If fewer than 32 are left, the question is also asked for rows that nobody has yet. The runtime gives every field memory for 64, 128, 256... objects, and sets it to zero. The answers do not count. For a list, only what is in it is asked | `v_room`, `v_here`, `make_room` |
+| Somebody has left or come in the meantime | Whoever leaves keeps the row until the step is over. Whoever comes has a row behind all others, and has no turn yet. Every turn looks at both, as before | `v_is_in` |
+
+### When it asks one by one
+
+The loop is there twice: one by one, as it has always been, and many at once. The compiled code goes from one to the other and back, because asking many is not always worth it:
+
+- **Fewer than 28 are left.** Then one by one is as quick.
+- **More than two of three pass.** Then it goes one by one for 32, and if that goes on, for up to 2,000, before it tries again.
+- **Turns often change the question.** Then there is a pause as well, which gets longer each time.
+- **The first half of the question is easy, and few pass it,** as in `if foe.asleep and (foe.place - place).length() < 1m`. Then only that half is asked at once, and the rest in the turn.
+- **For editing.** Without optimizing, it brings nothing, and there would be more to compile.
+
+If a turn has more than about a hundred statements, or a loop is deep inside of others that do the same, the code would grow too much. Those loops stay as they are too.
+
+### What it brings
+
+From 27 December 2026, on two shared Intel Xeon processors in the cloud: the middle of three runs of `cargo bench --bench shortcuts`. The first number is the median, and 95% of the ticks stay under the second one. Everything is compiled for playing:
+
+| | By row alone | 32 at once | Times as fast with clang 18 | With GCC 14 |
+| --- | --- | --- | --- | --- |
+| Everybody looks at everybody, 100 enemies, nanoseconds for each look | 2.82, 3.31 | 1.90, 2.16 | **1.5** | **1.5** |
+| The same with 1,000 enemies | 2.38, 2.40 | 1.38, 1.39 | **1.7** | **1.9** |
+| 1,000, and about half of them are close enough | 7.26, 7.76 | 2.72, 2.82 | **2.7** | **3.1** |
+| 1,000, and all of them are | 3.20, 3.22 | 3.20, 3.22 | 1.0 | 1.1 |
+| 1,000, and each one is closer than all before. So the rest is asked again after every single turn | 3.91, 3.95 | 2.98, 3.02 | **1.3** | **1.3** |
+| A part that 16 kinds have, for each look | 5.79, 6.14 | 2.16, 2.43 | **2.7** | **3.1** |
+| A list of 20,000 of which a tenth passes, for each item | 1.67, 2.06 | 1.24, 1.59 | **1.4** | **1.6** |
+| A list of 20,000 of which all pass | 2.57, 3.69 | 2.59, 3.67 | 1.0 | 1.1 |
+| The gem game as it is, with 3 wolves, microseconds for a whole tick | 0.37, 0.57 | 0.36, 0.56 | No difference that can be told | No difference |
+| With 30 wolves | 2.3, 3.0 | 2.1, 2.6 | 1.1 | **1.3** |
+| With 100 wolves | 23.9, 28.8 | 17.4, 19.1 | **1.4** | **1.7** |
+| With 300 wolves | 207, 224 | 138, 153 | **1.5** | **1.8** |
+
+**Small groups got up to 5% slower with clang.** Fewer than 28 are never asked at once, but the loop is longer in machine code, and clang does not get it quite as tight. With 9 enemies, a look takes 4.60 instead of 4.40 ns. The gem game with 12 and 20 wolves takes 2 and 5% longer, 0.06 microseconds at most, and 95% of the ticks stay under 1.87 instead of 1.74. With 7, 12, 16 or 24 enemies there is no difference, and with GCC nothing got more than 2% slower.
+
+**Next to C, C++ and Rust,** from the same day and in the same runs. How many times as long as the fastest native version Juke takes, everyone taking turns:
+
+| | By row alone | 32 at once |
+| --- | --- | --- |
+| The crowd, 100 enemies | 2.4 | **1.6** |
+| The crowd, 1,000 enemies | 4.8 | **2.8** |
+| 100,000 sprites, all seen | 2.3 | 2.3 |
+| Half of them seen | 3.0 | **2.2** |
+| A tenth seen | 4.8 | **1.4** |
+| All seen, with 1,024 images and layers | 2.6 | 2.6 |
+
+With GCC for both C++ and Juke, half of them take 2.1 instead of 3.1 times as long, a tenth 1.2 instead of 4.3, and the crowds 1.5 instead of 2.2 and 2.6 instead of 4.9 times.
+
+So the first scene is under the threshold of 1.5. And compared with the crowds as most people would write them in Rust and C, with structs, Juke is faster now: 1.93 ns for each look next to 2.03 and 3.17 with 100 enemies, and 1.38 next to 1.70 and 2.99 with 1,000.
+
+**What is still missing in the crowd is mostly the root** in `gap.length() < room`. The fastest versions compare squares, and look twice only at whoever may be close. That is a shortcut of its own, and not in here. I tried it by rewriting the generated C on the way to the C compiler: on top of asking 32 at once, it makes the crowds 1.7 and 2.3 times as fast, and the gem game with 100 and 300 wolves 1.5 and 1.8 times. The crowds would then take 1.0 and 1.2 times as long as the fastest native version.
+
+**How many at once?** 32 is as good as anything else in every row, or close to it:
+
+| | One by one | 8 | 16 | **32** | 64 |
+| --- | --- | --- | --- | --- | --- |
+| The crowd, 100 enemies, nanoseconds | 2.82 | 2.45 | 2.01 | **1.90** | 2.21 |
+| The crowd, 1,000 enemies | 2.38 | 2.07 | 1.56 | **1.38** | 1.32 |
+| The crowd, 9 enemies | 4.39 | 6.82 | 4.62 | **4.60** | 4.59 |
+| The gem game with 100 wolves, microseconds | 23.9 | 22.8 | 19.4 | **17.4** | 18.8 |
+| 100,000 sprites, half seen, milliseconds | 1.44 | 1.29 | 1.16 | **1.04** | 1.00 |
+| 100,000 sprites, a tenth seen | 1.16 | 0.52 | 0.41 | **0.34** | 0.31 |
+
+### What it costs
+
+| | Milliseconds to compile for playing, clang | GCC | Bytes of machine code, clang | GCC |
+| --- | --- | --- | --- | --- |
+| The gem game | 724 → 890 (+23%) | 981 → 1,219 (+24%) | 45,940 → 51,456 (+12%) | 52,935 → 60,177 (+14%) |
+| The painter | 166 → 210 (+27%) | 179 → 235 (+31%) | 9,251 → 10,825 (+17%) | 9,707 → 11,681 (+20%) |
+| The enemies | 118 → 181 (+53%) | 113 → 196 (+73%) | 4,923 → 7,834 (+59%) | 5,163 → 8,141 (+58%) |
+
+Each loop that asks many at once costs 20 to 45 ms with clang and up to 60 with GCC, because it is there twice. **For editing, nothing changes.** Memory hardly does: every kind of object has room for 64 at first instead of 16, so a process that plays the gem game takes 4.9 instead of 4.8 MB. The painter needs 168 bytes for each sprite, as before.
+
 ## Who checks it
 
-1. **The model.** [tests/model](../tests/model/mod.rs) runs the form in between, and nothing else, as simply as it can be done. It runs a program before and after the shortcuts. At every shortcut it asks whether the link really leads to the row that the loop is at.
-2. **The compiled code itself.** With `Speed::Check`, somebody looks after all at every shortcut, and if it leads to another place, the program ends at once.
-3. **Random games** (`tests/busy.rs`) are played in both of these ways, with and without shortcuts, and are the same after every tick in the last bit.
-4. **Wrong shortcuts.** `tests/shortcuts.rs` plants some and makes sure that the model notices.
+1. **The model.** [tests/model](../tests/model/mod.rs) runs the form in between, and nothing else, as simply as it can be done. It runs a program before and after the shortcuts. At every shortcut it asks whether the link really leads to the row that the loop is at. And whoever was asked in advance is asked again in their turn, and has to get the same answer.
+2. **The compiled code itself.** With `Speed::Check`, somebody looks after all at every shortcut. If it leads to another place, or if an answer is another one, the program ends at once.
+3. **Random games** (`tests/busy.rs`, and `tests/many.rs` with loops that ask) are played in both of these ways, with and without shortcuts, and are the same after every tick in the last bit.
+4. **Wrong shortcuts.** `tests/shortcuts.rs` and `tests/many.rs` plant some and make sure that the model notices.
 
 **This is testing, and no proof.** It covers the programs that were run. A mistake in a rare case that nobody has played can still be there.
 

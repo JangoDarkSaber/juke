@@ -29,6 +29,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 - **Undoing.** In a step that can fail, an old value is written down before it changes, and after an error everything is put back from the end. A list that a step fills again gets other memory, so there is nothing to write down for it. If very many values in lists change, the runtime keeps a copy of the whole list instead of every single value. If the compiler can see that nothing can fail, it leaves all of this out.
 - **Many at once.** If an update only calculates with its own object, the C compiler can do several objects at a time. Nobody has to ask for it, and it changes no result.
 - **Loops over everyone read by row.** `foe.place` in a loop over `all(Foe)` does not have to look up where `foe` leads to, because the loop knows its row.
+- **Loops ask many at once.** If a loop begins with a question that few pass, such as whether somebody is close, it asks 32 of them at once and leaves out all others, if the compiler can see that nobody will notice. Only for playing.
 - **Loops ask once.** Where a list or a field is, how long the list is, and whether a number is whole is asked once for a loop, if the compiler can see that the loop does not change it.
 - **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.
 - **What a game cannot see decides nothing.** Room that a list has in memory, links to whoever is gone, and effects that are over never count for the limits of a step. Such links are taken out once after somebody has left, so that no loop has to go past them again and again.
@@ -48,6 +49,6 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 
 - `tests/model` is a second implementation that is as simple as it can be, and copies the whole world before every step. `tests/busy.rs` writes random games and holds the compiled code against it after every tick, bit for bit. `GAMES=1000` plays more.
 - `tests/facts.rs` says what the facts of small programs have to be, and plays random functions that call each other. The model holds everything that it does against the facts, here and in every other test that uses it.
-- `tests/shortcuts.rs` plays games with the shortcuts and without, and tries everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
+- `tests/shortcuts.rs` and `tests/many.rs` play games with the shortcuts and without, and try everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
 - `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
 - `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.
