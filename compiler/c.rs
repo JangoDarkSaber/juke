@@ -1,5 +1,6 @@
 //! The intermediate form to C. Everything that knows about C is in here, in ../runtime and in toolchain.rs, so another
 //! backend can stand next to it without touching the language.
+use crate::facts;
 use crate::ir::*;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -22,13 +23,8 @@ struct C<'a> {
     out_of: Vec<Option<u32>>,
     /// Inside of a loop that does many objects at once, where the start of every column is already at hand.
     many: bool,
-    /// For each function, the lists that can become longer or shorter in it, or in whatever it calls.
-    shapes: Vec<Lists>,
     /// Lists of the object whose turn it is that stay as long as they are around here, and what they are called in C.
     held: Vec<((usize, usize), String)>,
-    /// For each function, the kinds of objects that can be made in it, or in whatever it calls. That can move the fields
-    /// of everyone of that kind in memory.
-    makes: Vec<BTreeSet<usize>>,
     /// Which functions are called in a loop.
     in_loop: Vec<bool>,
     /// For those, the fields of the object that the loop tells them the place of. Nothing if there are too many.
@@ -44,8 +40,6 @@ struct C<'a> {
 }
 /// More fields than this are not handed over.
 const FEW: usize = 8;
-/// By kind and column.
-type Lists = BTreeSet<(usize, usize)>;
 /// The columns that a value can be in, whether that is a vector, and whether the row is known or has to be looked up through
 /// a link. If it is only about where a link leads to, there are no columns.
 type Reach = (Vec<(usize, usize)>, bool, bool);
@@ -70,9 +64,7 @@ pub fn write(p: &Program, file: &str) -> String {
         states: 0,
         out_of: vec![],
         many: false,
-        shapes: vec![Lists::new(); p.funs.len()],
         held: vec![],
-        makes: vec![BTreeSet::new(); p.funs.len()],
         in_loop: vec![false; p.funs.len()],
         lent: vec![Some(BTreeSet::new()); p.funs.len()],
         fields: None,
@@ -80,16 +72,13 @@ pub fn write(p: &Program, file: &str) -> String {
         whole: BTreeMap::new(),
     };
     loop {
-        let shapes: Vec<_> = p.funs.iter().map(|f| c.reshaped(&f.body)).collect();
-        let makes: Vec<_> = p.funs.iter().map(|f| c.made(&f.body)).collect();
         let before = c.in_loop.clone();
         for f in 0..p.funs.len() {
             c.mark_loops(&p.funs[f].body, before[f])
         }
-        if (&shapes, &makes, &before) == (&c.shapes, &c.makes, &c.in_loop) {
+        if c.in_loop == before {
             break;
         }
-        (c.shapes, c.makes) = (shapes, makes)
     }
     // which fields a function asks for is known once it is written, and then whoever calls it has to be written again
     loop {
@@ -290,7 +279,7 @@ impl C<'_> {
             self.put(&mine.join("\n"))
         }
         let p = self.p;
-        let mine = self.list_of(self.f).filter(|l| !self.shapes[self.f].contains(l));
+        let mine = self.list_of(self.f).filter(|l| !p.funs[self.f].facts.reshapes.contains(l));
         self.held = mine.into_iter().map(|l| (l, "(*l_)".to_string())).collect();
         self.fields = self.takes_fields(self.f).then(BTreeSet::new);
         self.whole.clear();
@@ -351,7 +340,7 @@ impl C<'_> {
     /// Whether whoever calls this tells it where the object's fields are, and which.
     fn takes_fields(&self, i: usize) -> bool {
         let f = &self.p.funs[i];
-        let stay = f.kind.is_some_and(|k| !self.makes[i].contains(&k));
+        let stay = f.kind.is_some_and(|k| !f.facts.makes.contains(&k));
         self.in_loop[i] && stay && !f.is_task && !f.facts.calls_itself && self.lent[i].is_some()
     }
     fn lent_to(&self, i: usize) -> Vec<usize> {
@@ -367,51 +356,8 @@ impl C<'_> {
             s.kind.inner().into_iter().for_each(|b| self.mark_loops(b, inside))
         }
     }
-    /// The kinds of objects that can be made in here.
-    fn made(&self, b: &[Stmt]) -> BTreeSet<usize> {
-        let mut out = BTreeSet::new();
-        for s in b {
-            match &s.kind {
-                St::Make { kind, .. } => _ = out.insert(*kind),
-                St::Call(_, c) => c.funs.iter().for_each(|f| out.extend(self.makes[f.1].iter().copied())),
-                _ => {}
-            }
-            s.kind.inner().into_iter().for_each(|b| out.extend(self.made(b)))
-        }
-        out
-    }
-    /// The lists that can become longer or shorter in here, whoever has them.
-    fn reshaped(&self, b: &[Stmt]) -> Lists {
-        let mut out = Lists::new();
-        for s in b {
-            match &s.kind {
-                St::Do(Act::Add(p, _) | Act::Remove(p, _) | Act::Empty(p) | Act::Resize(p, _))
-                | St::PutItem { list: p, at: None, .. } => out.extend(p.at.iter().copied()),
-                St::Call(_, c) => c.funs.iter().for_each(|f| out.extend(self.shapes[f.1].iter().copied())),
-                _ => {}
-            }
-            s.kind.inner().into_iter().for_each(|b| out.extend(self.reshaped(b)))
-        }
-        out
-    }
-    /// The same, together with those in which something is written.
-    fn rewritten(&self, b: &[Stmt]) -> Lists {
-        let mut out = self.reshaped(b);
-        for s in b {
-            match &s.kind {
-                St::SetItem(i, _) | St::SetItemVec(i, _) => out.extend(i.list.at.iter().copied()),
-                St::PutItem { list, .. } => out.extend(list.at.iter().copied()),
-                St::Call(_, c) => {
-                    c.funs.iter().for_each(|f| out.extend(self.p.funs[f.1].facts.changes.iter().copied()))
-                }
-                _ => {}
-            }
-            s.kind.inner().into_iter().for_each(|b| out.extend(self.rewritten(b)))
-        }
-        out
-    }
     /// The object's own lists that are looked into in here.
-    fn looked_into(&self, b: &[Stmt], out: &mut Lists) {
+    fn looked_into(&self, b: &[Stmt], out: &mut Columns) {
         for s in b {
             match &s.kind {
                 St::Find { list, .. }
@@ -434,12 +380,10 @@ impl C<'_> {
     }
     /// Asks once where the lists are that a loop looks into, and how long they are. Only for those that the loop cannot
     /// make longer or shorter, and not in a loop that waits.
-    fn hold(&mut self, s: &Stmt) {
-        let all = std::slice::from_ref(s);
-        let mut lists = Lists::new();
-        self.looked_into(all, &mut lists);
-        let changed = self.reshaped(all);
-        for l in lists.into_iter().filter(|l| !changed.contains(l)) {
+    fn hold(&mut self, s: &Stmt, does: &Facts) {
+        let mut lists = Columns::new();
+        self.looked_into(std::slice::from_ref(s), &mut lists);
+        for l in lists.into_iter().filter(|l| !does.reshapes.contains(l)) {
             if !self.held.iter().any(|h| h.0 == l) {
                 self.states += 1;
                 let name = format!("h{}_", self.states);
@@ -496,14 +440,15 @@ impl C<'_> {
                 continue;
             }
             let kind = self.fun().kind.expect("kind");
-            let find_fields = self.fields.is_none() && !self.made(all).contains(&kind);
+            let does = facts::of(self.p, self.f, all);
+            let find_fields = self.fields.is_none() && !does.makes.contains(&kind);
             if find_fields {
                 self.fields = Some(BTreeSet::new())
             }
             let before = self.held.len();
             self.put("{");
             let start = self.out.len();
-            self.hold(s);
+            self.hold(s, &does);
             self.stmt(s);
             self.put("}");
             self.held.truncate(before);
@@ -752,7 +697,7 @@ impl C<'_> {
             St::Each { item, list, kinds, body } => {
                 let store = self.p.kinds[list.at[0].0].columns[list.at[0].1].store;
                 // the loop goes through the list as it is now, and needs a copy only if that can change
-                let changed = self.rewritten(body);
+                let changed = facts::of(self.p, self.f, body).changes;
                 let copy = list.at.iter().any(|l| changed.contains(l));
                 let (mut list, item) = (self.place(list, 0, line), self.local(*item));
                 self.states += 1;

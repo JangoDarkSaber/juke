@@ -2,6 +2,7 @@
 //! and a backend reads it. No names have to be looked up any more, no units are left, and every call that can change
 //! something is a statement of its own, so the order of things is spelled out.
 use crate::syntax::Name;
+use std::collections::BTreeSet;
 
 #[derive(Debug, Default)]
 pub struct Program {
@@ -10,6 +11,12 @@ pub struct Program {
     pub texts: Vec<Name>,
     /// How every part is laid out that is kept in a list.
     pub rows: Vec<Rows>,
+    /// Every place, velocity and the like, by its first column. The three of them are one field.
+    pub vectors: Columns,
+    /// Functions that say something like `goal = foe.health`. That names a part of somebody else, and only the link to `foe`
+    /// is left of it in here. It has always counted as something that can fail, and as the facts are in the number of a
+    /// program, it still does.
+    pub names_parts: BTreeSet<usize>,
     /// The number from before anybody took a shortcut. It still is the same program.
     pub was: Option<u64>,
 }
@@ -18,7 +25,8 @@ impl Program {
     /// name of the file changes. Lines count, because messages name them.
     pub fn id(&self) -> u64 {
         let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x100000001b3);
-        let Program { kinds, funs, texts, rows, was } = self;
+        // the last two say nothing that is not in the others
+        let Program { kinds, funs, texts, rows, was, vectors: _, names_parts: _ } = self;
         if let Some(id) = was {
             return *id;
         }
@@ -157,15 +165,23 @@ pub struct Fun {
     pub facts: Facts,
 }
 pub const ANY: usize = usize::MAX;
-/// What the compiler has worked out about a function and everything that it calls.
-#[derive(Clone, Debug, Default)]
+/// By kind and column.
+pub type Columns = BTreeSet<(usize, usize)>;
+/// What the compiler is certain about: what a function does, itself and through everything that it calls. facts.rs finds
+/// all of it.
+///
+/// **Each of these may say too much, and never too little.** A function that is said to change what it leaves alone costs
+/// some speed. One that changes what it is not said to change would go wrong without a word. Two of them also decide what
+/// counts towards the limit of a step, so they must not change by themselves: `calls_itself`, and `changes` for a list that
+/// a loop goes through.
+#[derive(Clone, PartialEq)]
 pub struct Facts {
     /// Every column that it may read or change, as (kind, column). `ANY` stands for the kind as a whole.
-    pub uses: std::collections::BTreeSet<(usize, usize)>,
-    pub changes: std::collections::BTreeSet<(usize, usize)>,
+    pub uses: Columns,
+    pub changes: Columns,
     /// The same as `uses`, with everything that is used by tasks that it starts. A live edit has to leave these alone,
     /// because an older task starts older tasks.
-    pub reaches: std::collections::BTreeSet<(usize, usize)>,
+    pub reaches: Columns,
     /// It can end in an error, so what it changes has to be written down first.
     pub can_fail: bool,
     /// Some step that can fail gets here.
@@ -175,6 +191,27 @@ pub struct Facts {
     pub ends: bool,
     /// It touches nothing but the object whose turn it is.
     pub alone: bool,
+    /// The kinds of objects that it can make. That can move the fields of everyone of that kind in memory.
+    pub makes: BTreeSet<usize>,
+    /// The lists that it can make longer or shorter, whoever has them.
+    pub reshapes: Columns,
+}
+/// The number of a program is made from this text, so it has to stay as it is. Facts that came later are not in here. They
+/// follow from the code, and that is.
+impl std::fmt::Debug for Facts {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        let Facts { uses, changes, reaches, can_fail, undo, calls_itself, ends, alone, makes: _, reshapes: _ } = self;
+        f.debug_struct("Facts")
+            .field("uses", uses)
+            .field("changes", changes)
+            .field("reaches", reaches)
+            .field("can_fail", can_fail)
+            .field("undo", undo)
+            .field("calls_itself", calls_itself)
+            .field("ends", ends)
+            .field("alone", alone)
+            .finish()
+    }
 }
 #[derive(Debug)]
 pub struct Stmt {
@@ -261,8 +298,8 @@ pub enum St {
         given: Vec<(usize, bool, Expr)>,
     },
 }
-/// What the compiler finds out about a program rests on these three. So each of them names every statement that there is,
-/// and a new one does not compile until somebody has said what it does.
+/// What the compiler finds out about a program rests on these three, and on the tables in facts.rs. So each of them names
+/// every statement that there is, and a new one does not compile until somebody has said what it does.
 impl St {
     /// The statements inside of this one.
     pub fn inner(&self) -> Vec<&[Stmt]> {
