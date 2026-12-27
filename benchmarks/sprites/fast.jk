@@ -1,12 +1,14 @@
 // The same work as in painter.jk, laid out for the job: what is looked at together lies together. Whoever hands the
 // sprites over works out how far each one reaches and which group it is in, so that nobody has to do it for every picture.
+// It gives a sprite whose image is not there a group behind the last one. Its place in `starts` does not exist either, so
+// the step ends in an error, and everything that it has changed is undone.
 
 /// Everything that decides whether somebody is seen, and where it belongs.
 part Spot {
     x = 0m
     y = 0m
     reach = 0m
-    group = 0       // the layer * 256 + the image
+    group = 0       // the layer * 256 + the image, or 1024 if there is no such image
 }
 /// What the graphics card reads for each sprite.
 part Instance {
@@ -44,6 +46,7 @@ object Painter {
     sprites: list of Instance       // the same ones, in the same places
     instances: list of Instance
     draws: list of Draw
+    done = false                    // whoever asks for a picture takes this back before, and looks at it afterward
     seen: list of number            // which of the sprites
     starts: list of number          // where in the instances each group begins
 
@@ -77,5 +80,6 @@ object Painter {
             instances[starts[group]] = sprites[i]
             starts[group] += 1
         }
+        done = true
     }
 }

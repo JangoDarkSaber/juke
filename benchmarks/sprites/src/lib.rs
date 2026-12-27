@@ -63,6 +63,11 @@ impl Sprite {
     pub fn reach(&self) -> f32 {
         self.half_width + self.half_height
     }
+    /// Each by itself: image 256 of one layer is not image 0 of the next.
+    pub fn has_image(&self) -> bool {
+        self.layer < LAYERS && self.image < IMAGES
+    }
+    /// Only for a sprite with an image that is there.
     pub fn group(&self) -> usize {
         (self.layer * IMAGES + self.image) as usize
     }
@@ -89,7 +94,8 @@ impl Instance {
 pub trait Painter {
     /// Hands them over. Whoever reads them where they are has nothing to do.
     fn load(&mut self, _sprites: &[Sprite]) {}
-    /// Prepares a picture. Gives back whether that worked.
+    /// Prepares a picture. Gives back whether that worked. It does not if somebody who is seen has an image that is not
+    /// there, and then the picture before is still there.
     fn draw(&mut self, sprites: &[Sprite], view: &View) -> bool;
     /// Copies the instances to where the graphics card reads them, one after the other, and says how many there are.
     fn pack(&self, to: &mut [Instance]) -> usize;
@@ -154,9 +160,9 @@ pub fn check(sprites: &[Sprite], view: &View, rows: &[Instance], draws: &[Draw])
     Ok(())
 }
 /// The right answer, worked out in the most obvious way, so that many pictures can be compared quickly. The tests hold
-/// it against `check`.
+/// it against `check`. Every image has to be there.
 pub fn answer(sprites: &[Sprite], view: &View) -> (Vec<Instance>, Vec<Draw>) {
-    in_rust::plain(sprites, view)
+    in_rust::plain(sprites, view).expect("an image that is there")
 }
 
 /// Always the same numbers for the same start.

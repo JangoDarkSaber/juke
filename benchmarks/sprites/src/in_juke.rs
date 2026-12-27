@@ -1,5 +1,5 @@
 //! The painter in Juke, reached through the C interface alone, like an engine would.
-use crate::{Draw, Instance, Painter, Sprite, View, in_rust::*};
+use crate::{Draw, GROUPS, Instance, Painter, Sprite, View, in_rust::*};
 use juke_c as _; // links the library
 use std::ffi::{c_char, c_void};
 
@@ -48,6 +48,7 @@ unsafe extern "C" {
         out: *mut Handle,
     ) -> i32;
     fn juke_tick(w: *mut c_void, inputs: *const c_void, n: usize) -> i32;
+    fn juke_get(w: *const c_void, h: Handle, field: *const c_char, n: usize, out: *mut f32) -> i32;
     fn juke_set(w: *mut c_void, h: Handle, field: *const c_char, n: usize, v: f32) -> i32;
     fn juke_list(
         w: *const c_void,
@@ -115,6 +116,13 @@ impl InJuke {
         // SAFETY: the world exists, and so does the text.
         assert_eq!(unsafe { juke_set(self.world, self.painter, field.as_ptr().cast(), field.len(), v) }, 0, "{field}")
     }
+    fn get(&self, field: &str) -> f32 {
+        let mut v = 0.0;
+        // SAFETY: as above, and so does the number.
+        let ok = unsafe { juke_get(self.world, self.painter, field.as_ptr().cast(), field.len(), &mut v) };
+        assert_eq!(ok, 0, "{field}");
+        v
+    }
     /// The numbers of a list, or of one of its fields, as they are in Juke's own memory.
     pub fn list(&self, field: &str) -> &[f32] {
         let (mut at, mut n) = (std::ptr::null(), 0);
@@ -173,7 +181,7 @@ impl Painter for InJuke {
             b.extend(all.iter().map(two))
         }
         match self.has_spots {
-            true => put(&mut more, all, |s| s.reach(), |s| s.group() as f32),
+            true => put(&mut more, all, |s| s.reach(), |s| if s.has_image() { s.group() } else { GROUPS } as f32),
             false => put(&mut more, all, |s| s.layer as f32, |s| s.image as f32),
         }
         for (name, all) in IN.iter().zip(&fields) {
@@ -190,11 +198,12 @@ impl Painter for InJuke {
         }
         (self.split, self.more) = (fields, more)
     }
-    /// An error that comes again and again is told only once in a while, so this only sees the first one.
+    /// The painter says itself when it is done. If its step ends in an error, that is undone with everything else.
     fn draw(&mut self, _: &[Sprite], view: &View) -> bool {
         self.view(view);
+        self.set("done", 0.0);
         self.tick();
-        self.error().is_none()
+        self.get("done") == 1.0
     }
     fn pack(&self, to: &mut [Instance]) -> usize {
         interleave(OUT.map(|name| self.list(name)), to)

@@ -23,6 +23,9 @@ struct Sprite {
     float cell_x, cell_y, tint;
 
     float reach() const { return half_width + half_height; }
+    /// Each by itself: image 256 of one layer is not image 0 of the next.
+    bool has_image() const { return layer < LAYERS && image < IMAGES; }
+    /// Only for a sprite with an image that is there.
     uint32_t group() const { return layer * IMAGES + image; }
     Instance instance() const { return {x, y, half_width, half_height, turn, cell_x, cell_y, tint}; }
 };
@@ -48,8 +51,8 @@ struct Painter {
 
     virtual ~Painter() = default;
     virtual void load(std::span<const Sprite>) {}
-    /// Says whether it worked. Everything that can go wrong is looked for first, so if it did not, the picture before is
-    /// still there, as in Juke.
+    /// Says whether it worked. It does not if somebody who is seen has an image that is not there. That is looked for
+    /// first, so the picture before is still there then, as in Juke.
     virtual bool draw(std::span<const Sprite>, const View &) = 0;
 };
 
@@ -63,7 +66,10 @@ static void add(Picture &to, const Sprite &s) {
 struct Plain : Painter {
     bool draw(std::span<const Sprite> sprites, const View &view) override {
         std::vector<const Sprite *> seen;
-        for (const Sprite &s : sprites | std::views::filter([&](const Sprite &s) { return view.sees(s); })) seen.push_back(&s);
+        for (const Sprite &s : sprites | std::views::filter([&](const Sprite &s) { return view.sees(s); })) {
+            if (!s.has_image()) return false;
+            seen.push_back(&s);
+        }
         std::ranges::stable_sort(seen, {}, [](const Sprite *s) { return s->group(); });
         Picture next;
         for (const Sprite *s : seen) add(next, *s);
@@ -75,8 +81,11 @@ struct Plain : Painter {
 struct Keys : Painter {
     bool draw(std::span<const Sprite> sprites, const View &view) override {
         std::vector<uint64_t> keys;
-        for (size_t i = 0; i < sprites.size(); i++)
-            if (view.sees(sprites[i])) keys.push_back(uint64_t(sprites[i].group()) << 32 | i);
+        for (size_t i = 0; i < sprites.size(); i++) {
+            if (!view.sees(sprites[i])) continue;
+            if (!sprites[i].has_image()) return false;
+            keys.push_back(uint64_t(sprites[i].group()) << 32 | i);
+        }
         std::ranges::sort(keys);
         Picture next;
         for (uint64_t key : keys) add(next, sprites[uint32_t(key)]);
@@ -104,7 +113,7 @@ struct Tuned : Painter {
         starts.assign(GROUPS + 1, 0);
         for (size_t i = 0; i < sprites.size(); i++) {
             if (!view.sees(sprites[i])) continue;
-            if (sprites[i].group() >= GROUPS) return false; // no such image
+            if (!sprites[i].has_image()) return false;
             seen.push_back(uint32_t(i));
             starts[sprites[i].group() + 1]++;
         }
@@ -136,9 +145,9 @@ struct Blocks : Painter {
                 many += in[i];
             }
             for (size_t j = before; j < many; j++) {
-                const uint32_t g = sprites[seen[j]].group();
-                if (g >= GROUPS) return false;
-                starts[g + 1]++;
+                const Sprite &s = sprites[seen[j]];
+                if (!s.has_image()) return false;
+                starts[s.group() + 1]++;
             }
         }
         orders(starts, picture.draws);
@@ -154,7 +163,7 @@ struct Blocks : Painter {
 /// the graphics card reads is ready as whole rows. For that, the sprites have to be handed over.
 struct Fast : Painter {
     std::vector<float> x, y, reach;
-    std::vector<uint16_t> group;
+    std::vector<uint16_t> group; // GROUPS stands for an image that is not there
     std::vector<Instance> rows;
     std::vector<uint8_t> in;
     std::vector<uint32_t> seen, starts;
@@ -165,7 +174,7 @@ struct Fast : Painter {
         for (size_t i = 0; i < n; i++) {
             const Sprite &s = sprites[i];
             x[i] = s.x, y[i] = s.y, reach[i] = s.reach();
-            group[i] = uint16_t(std::min(s.group(), GROUPS));
+            group[i] = uint16_t(s.has_image() ? s.group() : GROUPS);
             rows[i] = s.instance();
         }
     }

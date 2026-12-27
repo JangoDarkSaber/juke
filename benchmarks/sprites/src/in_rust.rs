@@ -1,6 +1,6 @@
 //! The painter in Rust, from the way that most people would write it to one that is built around the work. painter.cpp
 //! has the same in C++.
-use crate::{Draw, GROUPS, IMAGES, Instance, Painter, Sprite, View};
+use crate::{Draw, GROUPS, IMAGES, Instance, LAYERS, Painter, Sprite, View};
 
 #[derive(Default)]
 pub struct Picture {
@@ -10,8 +10,8 @@ pub struct Picture {
 /// One way to fill a picture.
 pub trait Way {
     fn load(&mut self, _sprites: &[Sprite]) {}
-    /// Nothing comes back if a sprite has an image that is not there. Everybody looks for that first, so the picture
-    /// before is still there then, as in Juke.
+    /// Nothing comes back if somebody who is seen has an image that is not there. Everybody looks for that first, so the
+    /// picture before is still there then, as in Juke.
     fn paint(&mut self, sprites: &[Sprite], view: &View, to: &mut Picture) -> Option<()>;
 }
 #[derive(Default)]
@@ -36,8 +36,11 @@ impl<W: Way> Painter for InRust<W> {
 }
 
 /// The way most people would write it: pick, sort, and write down.
-pub fn plain(sprites: &[Sprite], view: &View) -> (Vec<Instance>, Vec<Draw>) {
+pub fn plain(sprites: &[Sprite], view: &View) -> Option<(Vec<Instance>, Vec<Draw>)> {
     let mut seen: Vec<&Sprite> = sprites.iter().filter(|s| view.sees(s)).collect();
+    if !seen.iter().all(|s| s.has_image()) {
+        return None;
+    }
     seen.sort_by_key(|s| (s.layer, s.image));
     let mut draws: Vec<Draw> = vec![];
     for (i, s) in seen.iter().enumerate() {
@@ -46,13 +49,13 @@ pub fn plain(sprites: &[Sprite], view: &View) -> (Vec<Instance>, Vec<Draw>) {
             _ => draws.push(Draw { layer: s.layer, image: s.image, first: i as u32, count: 1 }),
         }
     }
-    (seen.iter().map(|s| s.instance()).collect(), draws)
+    Some((seen.iter().map(|s| s.instance()).collect(), draws))
 }
 #[derive(Default)]
 pub struct Plain;
 impl Way for Plain {
     fn paint(&mut self, sprites: &[Sprite], view: &View, to: &mut Picture) -> Option<()> {
-        (to.instances, to.draws) = plain(sprites, view);
+        (to.instances, to.draws) = plain(sprites, view)?;
         Some(())
     }
 }
@@ -82,8 +85,11 @@ impl Way for Tuned {
         self.starts.resize(GROUPS + 1, 0);
         for (i, s) in sprites.iter().enumerate() {
             if view.sees(s) {
+                if !s.has_image() {
+                    return None;
+                }
                 self.seen.push(i as u32);
-                *self.starts.get_mut(s.group() + 1)? += 1
+                self.starts[s.group() + 1] += 1
             }
         }
         orders(&mut self.starts, &mut to.draws);
@@ -135,7 +141,11 @@ impl Way for Blocks {
                 many += *seen as usize
             }
             for &i in &self.seen[before..many] {
-                *self.starts.get_mut(sprites[i as usize].group() + 1)? += 1
+                let s = &sprites[i as usize];
+                if !s.has_image() {
+                    return None;
+                }
+                self.starts[s.group() + 1] += 1
             }
         }
         orders(&mut self.starts, &mut to.draws);
@@ -157,6 +167,7 @@ pub struct Fast {
     x: Vec<f32>,
     y: Vec<f32>,
     reach: Vec<f32>,
+    /// `GROUPS` stands for an image that is not there.
     group: Vec<u16>,
     rows: Vec<Instance>,
     in_view: Vec<bool>,
@@ -175,7 +186,7 @@ impl Way for Fast {
         let (group, rows) = (&mut self.group[..n], &mut self.rows[..n]);
         for (i, s) in sprites.iter().enumerate() {
             (x[i], y[i], reach[i]) = (s.x, s.y, s.reach());
-            group[i] = s.group().min(GROUPS) as u16;
+            group[i] = if s.has_image() { s.group() } else { GROUPS } as u16;
             rows[i] = s.instance()
         }
     }
@@ -270,8 +281,11 @@ impl Columns {
                 && y[i] + reach > view.bottom
                 && y[i] - reach < view.top
             {
+                if layer[i] >= LAYERS || image[i] >= IMAGES {
+                    return None;
+                }
                 self.seen.push(i as u32);
-                *self.starts.get_mut((layer[i] * IMAGES + image[i]) as usize + 1)? += 1
+                self.starts[(layer[i] * IMAGES + image[i]) as usize + 1] += 1
             }
         }
         Some(())

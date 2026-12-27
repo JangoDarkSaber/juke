@@ -110,42 +110,76 @@ fn a_wrong_answer_is_noticed() {
     assert!(!changed(&|_, d| d.push(draws[0])));
 }
 
-/// A sprite with an image that is not there leaves the picture before as it was, and the one after is right again. Only
-/// the everyday versions do not mind: they draw it.
+/// Layers and images that are not there. Most of them would be another image if somebody only looked at both together.
+const NOT_THERE: [(u32, u32); 12] = [
+    (0, IMAGES),                  // like layer 1, image 0
+    (1, 300),                     // like layer 2, image 44
+    (LAYERS - 2, 2 * IMAGES - 1), // like the last one
+    (LAYERS - 1, IMAGES),
+    (LAYERS, 0),
+    (9, 0),
+    (0, LAYERS * IMAGES),
+    (0, u32::MAX),
+    (u32::MAX, 0),
+    (1 << 24, 0), // 32 bits are not enough for these, and what is left of them is layer 0, image 0
+    (u32::MAX, IMAGES),
+    (0x0100_0001, 3), // and here layer 1, image 3
+];
+/// A sprite with an image that is not there leaves the picture before as it was, in every version and every time, and the
+/// one after is right again. It is the first one that is seen, or the last one, so that most of the work is done by then.
 #[test]
-fn an_error_leaves_the_last_picture() {
+fn an_image_that_is_not_there_leaves_the_last_picture() {
     for (name, mut p) in all() {
-        let mut s = Scene::new(3000, 0.7, 16);
-        for round in 0..4 {
+        let mut s = Scene::new(3000, 0.7, 256);
+        for (i, (layer, image)) in NOT_THERE.into_iter().enumerate() {
             hold(&name, &mut *p, &s.sprites, &s.view);
             let (rows_before, draws) = (rows(&*p), p.draws());
-            // it is the last one that is seen, so that everybody has done most of the work by then
-            let mut wrong = s.sprites.clone();
-            let seen = wrong.iter().rposition(|x| s.view.sees(x)).unwrap();
-            wrong[seen].layer = 9;
-            p.load(&wrong);
-            let fine = p.draw(&wrong, &s.view);
-            if name.contains("everyday") {
-                assert!(fine && p.draws().last().unwrap().layer == 9, "{name}");
-                continue;
+            let sees = |x: &Sprite| s.view.sees(x);
+            let (first, last) = (s.sprites.iter().position(sees).unwrap(), s.sprites.iter().rposition(sees).unwrap());
+            for at in [first, last] {
+                let mut wrong = s.sprites.clone();
+                (wrong[at].layer, wrong[at].image) = (layer, image);
+                p.load(&wrong);
+                // twice, because the second time is not the same for somebody who remembers things
+                for _ in 0..2 {
+                    assert!(!p.draw(&wrong, &s.view), "{name} takes layer {layer}, image {image}");
+                    assert!(rows(&*p) == rows_before && p.draws() == draws, "{name}: half of picture {i} was left")
+                }
             }
-            // Juke tells about the same error once in a while, and not in every picture
-            assert!(!fine || name.starts_with("Juke") && round > 0, "{name}");
-            assert!(rows(&*p) == rows_before && p.draws() == draws, "{name}: half of a picture was left");
             s.next()
         }
         hold(&name, &mut *p, &s.sprites, &s.view)
     }
 }
+/// Everybody agrees on which pictures there are, whatever the numbers are. Whoever is not seen does not matter.
 #[test]
-fn juke_says_which_image_is_not_there() {
-    let mut p = in_juke::InJuke::new(in_juke::SOURCE, true);
-    let wrong = [Sprite { layer: 9, ..Default::default() }];
-    p.load(&wrong);
-    p.view(&View { left: -1.0, right: 1.0, bottom: -1.0, top: 1.0 });
-    p.tick();
-    let why = p.error().expect("an error");
-    assert!(why.contains("There is no item 2305") && why.contains("It has 1025"), "{why}")
+fn everybody_refuses_the_same_pictures() {
+    let mut r = Rng(5);
+    let mut all = all();
+    let (mut fine, mut wrong) = (0, 0);
+    for _ in 0..300 {
+        let mut s = Scene::new(40, 0.5, 256);
+        for _ in 0..1 + r.below(2) {
+            let near = |r: &mut Rng, n: u32| match r.below(4) {
+                0 => r.below(n),
+                1 => n - 1 + r.below(3),
+                2 => n * r.below(6),
+                _ => u32::MAX - r.below(n),
+            };
+            let at = r.below(40) as usize;
+            (s.sprites[at].layer, s.sprites[at].image) = (near(&mut r, LAYERS), near(&mut r, IMAGES))
+        }
+        let there = s.sprites.iter().filter(|x| s.view.sees(x)).all(|x| x.layer < LAYERS && x.image < IMAGES);
+        *if there { &mut fine } else { &mut wrong } += 1;
+        for (name, p) in &mut all {
+            p.load(&s.sprites);
+            assert_eq!(p.draw(&s.sprites, &s.view), there, "{name}: {:?}", s.sprites);
+            if there {
+                check(&s.sprites, &s.view, &rows(&**p), &p.draws()).unwrap_or_else(|e| panic!("{name}: {e}"))
+            }
+        }
+    }
+    assert!(fine > 100 && wrong > 100, "{fine} and {wrong}")
 }
 /// The painter can be changed between two pictures, together with what it writes for each sprite.
 #[test]
@@ -176,6 +210,6 @@ fn a_hundred_thousand_fit_into_one_step() {
     p.load(&many.sprites);
     p.view(&many.view);
     p.tick();
-    assert_eq!(p.error().unwrap(), "Painter.update stopped at line 95: This ran too long and was stopped");
+    assert_eq!(p.error().unwrap(), "Painter.update stopped at line 103: This ran too long and was stopped");
     assert_eq!(rows(&p).len(), 100_000)
 }
