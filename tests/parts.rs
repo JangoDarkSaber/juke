@@ -712,7 +712,8 @@ object Wolf {
     }
 }";
     for speed in [Speed::Edit, Speed::Play] {
-        let mut w = World::new(src, Options { speed, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.message));
+        let mut w =
+            World::new(src, Options { speed, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.message));
         let (sheep, wolf) = (w.spawn("Sheep", "", 0).unwrap(), w.spawn("Wolf", "", 0).unwrap());
         assert!(w.set(wolf, "prey", Value::Link(sheep)));
         run(&mut w, 1);
