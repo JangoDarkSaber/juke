@@ -2,7 +2,7 @@
 
 | | What it is | How to run it |
 | --- | --- | --- |
-| `gameplay/` | Everyday gameplay, next to C and Rust written by hand, and Luau | `cargo bench --bench gameplay` |
+| `gameplay/` | Everyday gameplay, next to C and Rust written by hand, and Luau | `cargo bench --bench gameplay`, and only the live edits with `-- edits` |
 | [sprites/](sprites/README.md) | Engine work: preparing 100,000 sprites for the graphics card, next to C++ and Rust | `cargo run --release -p engine_lab` |
 
 **What every comparison has to keep:** everyone does the same work, in the same order, from the same starting values. All C and C++ is compiled by the same compiler with the same settings, Rust at the same level, and nobody may reorder calculations. The results have to be the same in the last bit, or there is no figure. Everyone takes turns, so that a busy moment of the computer does not hit only one. The median counts.
@@ -44,13 +44,27 @@ The first table from 25 December had these two as well, in nanoseconds. They hav
 - Luau calculates with 64 bits, so its results are compared to three digits. It takes part if `LUAU` names a Luau program.
 - "Before Juke" is the runtime in `history/runtime`. It takes part with `cargo test -p volley_runtime --release speed -- --ignored --nocapture`.
 
-**A live edit,** from the text to the new code running: 0.07 seconds for the jump lab and 0.23 seconds for 1,839 lines, compiled for editing. For playing it is 0.12 and 1.6 seconds. In Bevy the game stands still while its code is compiled.
+**A live edit,** from the changed text to the end of the next tick, in milliseconds. Every change is made in the middle of the work, and the tick has to show it:
+
+| | A comment | A number | Logic | A new part, for everyone | Of that, Juke itself | Of that, into the world |
+| --- | --- | --- | --- | --- | --- | --- |
+| The jump lab: 40 lines, for editing | 72 | 72 | 72 | 75 | 0.3 | 0.01 |
+| The same, for playing | 128 | 127 | 128 | 135 | 0.3 | 0.01 |
+| The gem game: 363 lines, 16 objects, for editing | 146 | 145 | 146 | 145 | 2.6 | 0.3 |
+| The same, for playing | 758 | 753 | 768 | 768 | 2.7 | 0.3 |
+| 40 times the guards: 1,839 lines, 2,000 objects, for editing | 229 | 230 | 229 | 231 | 3.8 | 0.1 |
+| The same, for playing | 1,647 | 1,630 | 1,626 | 1,633 | 3.8 | 0.1 |
+
+- **It makes no difference what is changed.** The C compiler always compiles everything again, and that is 98% of the time or more. A comment changes nothing that runs, so the first column is what the tools cost by themselves. Before a review, that was the only kind that was measured here.
+- "Juke itself" is reading the text, checking it and writing the C. "Into the world" is what it takes to go back to the code before, which is still there.
+- Tuning one value of one object while the game runs needs no new code, and takes 0.00002 milliseconds.
+- In Bevy the game stands still while its code is compiled.
 
 **With GCC 14 instead of clang,** Juke takes 2.5 ns for the sparks, almost five times as long with 10,000 of them, because GCC does not do several objects at once there. The crowd takes 5.1 to 5.7 ns, and the rest is within 14%. C by hand has the same trouble with the sparks: 1.23 instead of 0.38 ns.
 
 ## Engine work
 
-[sprites/README.md](sprites/README.md) has the baseline. Juke takes 2.1 to 4.7 times as long as the fastest native version for preparing a picture, and 3 to 7 times for the whole way from the engine's sprites to the graphics card. The first threshold is 1.5 times.
+[sprites/README.md](sprites/README.md) has the baseline. Juke takes 2.4 to 5.3 times as long as the fastest native version for preparing a picture, and 3 to 7 times for the whole way from the engine's sprites to the graphics card. The first threshold is 1.5 times.
 
 ## What could make it faster
 

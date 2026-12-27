@@ -1,6 +1,6 @@
 # What could make Juke faster
 
-Experiments from 26 December 2026, to choose the first optimization. **None of this is in the compiler.** I tried smaller changes in a copy of the compiler or the runtime, and larger ones by hand, in the C that Juke really generates. Every result was compared with the original: the same values, the same state, and the same number of turns counted.
+Experiments from 26 December 2026, to choose the first optimization. **Decided since then:** leads 1 to 5, in this order, each as a change of its own. **None of this is in the compiler that these numbers are about.** The experiments with the painter used the one from before an independent review, when it did not look at layer and image separately. That makes up to 5% of its time. I tried smaller changes in a copy of the compiler or the runtime, and larger ones by hand, in the C that Juke really generates. Every result was compared with the original: the same values, the same state, and the same number of turns counted.
 
 An independent study came first. It used models of the generated C, written by hand, with GCC 14.2 on an AMD processor. This page says what of it holds for the real thing, on an Intel processor, with clang 18 and GCC 14.2. [The baseline](README.md) is what all of it is measured against.
 
