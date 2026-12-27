@@ -188,7 +188,7 @@ game.jk ─▶ compiler ─▶ C ─┐
 | `examples/` | `player.jk`, a character that runs, jumps and dashes, and `gems/`, a small complete game |
 | [benchmarks/](benchmarks/README.md) | `gameplay/` and `sprites/` |
 | `tests/` | What the language, the runtime, the command and the documents promise |
-| `docs/` | [The specification](docs/specification.md), [the reasons](docs/design.md) and [the roadmap](docs/roadmap.md) |
+| `docs/` | [The specification](docs/specification.md), [the reasons](docs/design.md), [the roadmap](docs/roadmap.md) and [a review of the architecture](docs/architecture-review.md) |
 | [history/](history/README.md) | What came before Juke, still built and tested. Nothing else needs it |
 
 ## Roadmap
