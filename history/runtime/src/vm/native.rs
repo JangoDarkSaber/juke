@@ -879,7 +879,7 @@ fn doing_many_objects_at_once_changes_nothing() {
         let mut r = Rng((seed + 77).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let (old, new) = write_game(&mut r, 3, true);
         let program = native::check::check(&new).unwrap_or_else(|e| panic!("{new}\nline {}: {}", e.at.line, e.message));
-        at_once += native::c::write(&program, "x").matches("V_MANY_AT_ONCE").count();
+        at_once += native::shortcuts::updates(&program).iter().filter(|u| u.at_once.is_ok()).count();
         let mut g = Both::new(&old, &new, 60, true, native::Speed::Play);
         for i in 0..75 {
             g.spawn(KIND[r.below(2)], "P", i);
