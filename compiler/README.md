@@ -49,6 +49,7 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 
 - `tests/model` is a second implementation that is as simple as it can be, and copies the whole world before every step. `tests/busy.rs` writes random games and holds the compiled code against it after every tick, bit for bit. `GAMES=1000` plays more.
 - `tests/facts.rs` says what the facts of small programs have to be, and plays random functions that call each other. The model holds everything that it does against the facts, here and in every other test that uses it.
-- `tests/shortcuts.rs` and `tests/many.rs` play games with the shortcuts and without, and try everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
+- `tests/shortcuts.rs`, `tests/many.rs` and `tests/near.rs` play games with the shortcuts and without, and try everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
+- `tests/planted.rs` makes mistakes in the compiler on purpose, one at a time, and says which of them no test has noticed. The mistakes are in `tests/planted`.
 - `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
 - `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.

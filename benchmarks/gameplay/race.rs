@@ -331,13 +331,13 @@ fn players(n: usize, ticks: usize, invite: Invite) {
 fn crowd(n: usize, ticks: usize) {
     // as it is, and with other numbers of enemies who are asked at once whether they are close
     let ways = [
-        ("Juke", Speed::Play, None),
-        ("Juke, asking one by one", Speed::Play, Some(0)),
-        ("Juke, asking 8 at once", Speed::Play, Some(8)),
-        ("Juke, asking 16 at once", Speed::Play, Some(16)),
-        ("Juke, asking 32 at once", Speed::Play, Some(32)),
-        ("Juke, asking 64 at once", Speed::Play, Some(64)),
-        ("Juke, compiled for editing", Speed::Edit, None),
+        ("Juke", Speed::Play, None, true),
+        ("Juke, asking 32 at once, with every root", Speed::Play, Some(32), false),
+        ("Juke, asking one by one", Speed::Play, Some(0), true),
+        ("Juke, asking 8 at once", Speed::Play, Some(8), true),
+        ("Juke, asking 16 at once", Speed::Play, Some(16), true),
+        ("Juke, asking 64 at once", Speed::Play, Some(64), true),
+        ("Juke, compiled for editing", Speed::Edit, None, true),
     ];
     use in_rust::crowd::{Columns, Foe, Tower, structs as in_structs};
     let mut some = some_numbers();
@@ -346,8 +346,8 @@ fn crowd(n: usize, ticks: usize) {
     let foes: Vec<Foe> = (0..n).map(|_| Foe { place: place(), goal: place() }).collect();
     let towers: Vec<Tower> = (0..n / 5).map(|_| Tower { place: place(), target: None, closest: 0.0 }).collect();
     let dt = (1.0 / HZ as f64) as f32;
-    let mut juke = ways.map(|(_, speed, many)| {
-        World::new(include_str!("crowd.jk"), Options { hz: HZ, speed, many, ..Default::default() }).unwrap()
+    let mut juke = ways.map(|(_, speed, many, guards)| {
+        World::new(include_str!("crowd.jk"), Options { hz: HZ, speed, many, guards, ..Default::default() }).unwrap()
     });
     let (_folder, c) = by_hand("crowd", include_str!("crowd.c"));
     let make = c_fn!(c, "make", extern "C" fn(i32, i32, f32) -> *mut c_void);
@@ -627,6 +627,7 @@ pub fn everything(invite: Invite) {
     guards(1_000, 300, invite);
     guards(10_000, 60, invite);
     players(1_000, 300, invite);
+    crowd(20, 3_000);
     crowd(100, 300);
     crowd(1_000, 20);
     whole_game();

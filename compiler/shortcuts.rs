@@ -49,6 +49,8 @@ pub struct Loop {
     pub by_row: Option<Result<usize, Why>>,
     /// Whether many are asked at once, and then whether they are asked again after every turn. Or why not.
     pub at_once: Result<bool, OneByOne>,
+    /// Whether these are only asked if they may be near enough, which takes no root.
+    pub without_root: bool,
 }
 impl std::fmt::Display for Loop {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -73,7 +75,8 @@ impl std::fmt::Display for Loop {
             Err(OneByOne::NotByRow) => "asks one by one, because everybody has to be looked up",
             Err(OneByOne::List) => "asks one by one, because the list may change its length",
             Err(OneByOne::Long) => "asks one by one, because its turns are too long to be there twice",
-        })
+        })?;
+        f.write_str(if self.without_root { ". Whoever is too far away for certain needs no root" } else { "" })
     }
 }
 /// How many are asked at once, if nobody says otherwise.
@@ -81,10 +84,15 @@ pub const MANY: u32 = 32;
 
 /// All of them, one after the other. Asks so many at once, or one by one if that is less than two.
 pub fn take(p: &mut Program, many: u32) -> Vec<Loop> {
+    take_some(p, many, true)
+}
+/// The same, to compare: without `guards`, every distance is worked out with its root, also of whoever is too far away for
+/// certain.
+pub fn take_some(p: &mut Program, many: u32, guards: bool) -> Vec<Loop> {
     p.was = Some(p.id());
     let mut all = rows(p);
     if many >= 2 {
-        sift(p, many as usize, &mut all)
+        sift(p, many as usize, guards, &mut all)
     }
     all
 }
@@ -135,6 +143,7 @@ fn rows_in(b: &mut [Stmt], function: &str, out: &mut Vec<Loop>) {
                 line: s.line,
                 by_row: Some(by_row),
                 at_once: Err(OneByOne::NoQuestion),
+                without_root: false,
             })
         }
         match &mut s.kind {
@@ -167,22 +176,20 @@ fn rows_in(b: &mut [Stmt], function: &str, out: &mut Vec<Loop>) {
 /// Whether it is worth it is up to the compiled code: how many there are, how many of them pass, and how often it has to
 /// ask again. For that, the loop is there twice, one by one and many at once, and so is what happens in a turn
 /// (`OneByOne::Long`).
-fn sift(p: &mut Program, many: usize, out: &mut Vec<Loop>) {
+fn sift(p: &mut Program, many: usize, guards: bool, out: &mut Vec<Loop>) {
     let mut all = std::mem::take(out).into_iter().peekable();
     for f in 0..p.funs.len() {
         // what is outside of the function's code is all that anybody needs to know about it
         let mut body = std::mem::take(&mut p.funs[f].body);
         let (_, reads) = facts::of_all(p, f, &body, &[]);
-        let mut it = Sifter { p, f, many, reads, found: vec![] };
+        let mut it = Sifter { p, f, many, guards, reads, found: vec![] };
         it.block(&mut body);
         let found = it.found;
         p.funs[f].body = body;
         // the loops over everyone are in here in the same order
-        for (line, at_once) in found {
-            let function = p.funs[f].name.clone();
-            let known = all.next_if(|l| l.line == line && l.function == function && at_once.1);
-            let by_row = known.and_then(|l| l.by_row);
-            out.push(Loop { function, line, by_row, at_once: at_once.0 })
+        for (found, over_all) in found {
+            let known = all.next_if(|l| l.line == found.line && l.function == found.function && over_all);
+            out.push(Loop { by_row: known.and_then(|l| l.by_row), ..found })
         }
     }
 }
@@ -205,10 +212,11 @@ struct Sifter<'a> {
     p: &'a Program,
     f: usize,
     many: usize,
+    guards: bool,
     /// How often each local is read in the whole function.
     reads: std::collections::BTreeMap<usize, usize>,
-    /// The line of each loop, what became of it, and whether it goes over everyone.
-    found: Vec<(u32, (Result<bool, OneByOne>, bool))>,
+    /// What became of each loop, and whether it goes over everyone.
+    found: Vec<(Loop, bool)>,
 }
 impl Sifter<'_> {
     fn block(&mut self, b: &mut [Stmt]) {
@@ -221,8 +229,9 @@ impl Sifter<'_> {
                 _ => None,
             };
             let at = self.found.len();
-            if let Some(how) = how {
-                self.found.push((s.line, (how, over_all)))
+            if let Some(at_once) = how {
+                let function = self.p.funs[self.f].name.clone();
+                self.found.push((Loop { function, line: s.line, by_row: None, at_once, without_root: false }, over_all))
             }
             match &mut s.kind {
                 St::If(_, a, b) | St::While(a, _, b) => {
@@ -235,13 +244,16 @@ impl Sifter<'_> {
                 s => debug_assert!(s.inner().is_empty()),
             }
             if let Some(Ok(again)) = how {
-                if s.kind.question().is_some_and(|q| how_long(q.2) > MOST) {
-                    self.found[at].1.0 = Err(OneByOne::Long);
+                let (before, question, turn) = s.kind.question().expect("a loop that can ask");
+                if how_long(turn) > MOST {
+                    self.found[at].0.at_once = Err(OneByOne::Long);
                     continue;
                 }
-                let line = s.line;
+                let near = if self.guards { without_root(self.p, self.f, before, question) } else { None };
+                self.found[at].0.without_root = near.is_some();
+                let (line, quick) = (s.line, near.or_else(|| first_half(self.p, before, question)));
                 let each = std::mem::replace(s, Stmt { line, kind: St::Break });
-                s.kind = St::Sift { many: self.many, again, each: Box::new(each) }
+                s.kind = St::Sift { many: self.many, again, quick, each: Box::new(each) }
             }
         }
     }
@@ -325,12 +337,14 @@ impl Sifter<'_> {
 }
 /// What a turn needs of what comes before the question, if it is known already that it passes.
 pub fn needed<'a>(p: &Program, function: usize, before: &'a [Stmt], turn: &[Stmt]) -> Vec<&'a Stmt> {
-    let read = |b: &[Stmt]| facts::of_all(p, function, b, &[]).1.into_keys();
-    let mut wanted: BTreeSet<usize> = read(turn).collect();
+    needed_for(p, function, before, facts::of_all(p, function, turn, &[]).1.into_keys().collect())
+}
+/// The statements in here that somebody needs who reads these locals.
+fn needed_for<'a>(p: &Program, function: usize, code: &'a [Stmt], mut wanted: BTreeSet<usize>) -> Vec<&'a Stmt> {
     let mut out = vec![];
-    for s in before.iter().rev() {
+    for s in code.iter().rev() {
         if !set_by(std::slice::from_ref(s)).is_disjoint(&wanted) {
-            wanted.extend(read(std::slice::from_ref(s)));
+            wanted.extend(facts::of_all(p, function, std::slice::from_ref(s), &[]).1.into_keys());
             out.push(s)
         }
     }
@@ -339,14 +353,14 @@ pub fn needed<'a>(p: &Program, function: usize, before: &'a [Stmt], turn: &[Stmt
 }
 /// The first half of a question, with what comes before it, if only the second half is much work, as in
 /// `on and far() < room`. Whoever does not pass the first half does not pass.
-pub fn first_half<'a>(p: &Program, before: &'a [Stmt], question: &'a Expr) -> Option<(&'a [Stmt], &'a Expr)> {
+fn first_half(p: &Program, before: &[Stmt], question: &Expr) -> Option<Quick> {
     let (before, half) = match question {
         Expr::And(x, _) if is_work(x) => return first_half(p, before, x),
         Expr::And(x, y) if is_work(y) => (before, &**x),
         // the second half takes steps of its own, and only if the first one holds
         Expr::Local(both) => match before.split_last()? {
             (Stmt { kind: St::If(Expr::Local(i), steps, no), .. }, before)
-                if i == both && no.is_empty() && works(p, steps) =>
+                if i == both && no.is_empty() && works(p, steps) > 0 =>
             {
                 (before, question)
             }
@@ -356,26 +370,95 @@ pub fn first_half<'a>(p: &Program, before: &'a [Stmt], question: &'a Expr) -> Op
     };
     // that it is somebody else is true of nearly everybody, so it saves nothing to ask for that first
     let is_other = matches!(half, Expr::Not(x) if matches!(**x, Expr::Same(Ty::Link, ..)));
-    (!is_other && !works(p, before)).then_some((before, half))
+    (!is_other && works(p, before) == 0).then(|| Quick {
+        before: before.to_vec(),
+        question: half.clone(),
+        nearly: false,
+    })
 }
-/// Whether this is much work compared to anything else that can be asked: a root, or a division.
-fn is_work(x: &Expr) -> bool {
-    use Expr::*;
+/// **Without the root.** Many questions are about a distance, as in `gap.length() < room`, and nearly everybody is too far
+/// away. That can be seen from the square of the distance already. The root is only needed for those who may be near.
+///
+/// So this is the same question with `Expr::Near` wherever a length has to be less than something, or not more, if nothing
+/// else in it is much work. Whoever passes the question passes this one, and `v_near` in the runtime sees to that. The other
+/// way around it is not certain: a length that is a little less can still be rounded up. So whoever passes this one is asked
+/// the question itself, in their turn, and only that counts.
+fn without_root(p: &Program, f: usize, before: &[Stmt], question: &Expr) -> Option<Quick> {
+    let (near, true) = nearly(p, f, before, question)? else { return None };
+    // the length can have been worked out before, and then nobody needs that any more, or it is needed all the same
+    let needs = |x: &Expr| -> Vec<Stmt> {
+        let wanted = facts::of_all(p, f, &[], &[x]).1.into_keys().collect();
+        needed_for(p, f, before, wanted).into_iter().cloned().collect()
+    };
+    let (all, before) = (needs(question), needs(&near));
+    let is_less = works(p, &before) + work(&near) < works(p, &all) + work(question);
+    is_less.then_some(Quick { before, question: near, nearly: true })
+}
+/// The question without these roots, and whether there was one. Nothing if there is other work in it.
+fn nearly(p: &Program, f: usize, before: &[Stmt], x: &Expr) -> Option<(Expr, bool)> {
     match x {
-        Far(_) | Normalized(_) | Bin(Op::Div, ..) | VecBin(Op::Div, ..) | Scale(Op::Div, ..) => true,
-        Vec(all) | Lerp(all) | LerpVec(all) => all.iter().any(is_work),
-        Axis(x, _) | Not(x) | Neg(x) | NegVec(x) | IsZero(x) => is_work(x),
-        Bin(_, x, y) | VecBin(_, x, y) | Scale(_, x, y) | Same(_, x, y) => is_work(x) || is_work(y),
-        And(x, y) | Or(x, y) | Min(x, y) | Max(x, y) => is_work(x) || is_work(y),
-        _ => false,
+        Expr::And(x, y) => {
+            let ((x, a), (y, b)) = (nearly(p, f, before, x)?, nearly(p, f, before, y)?);
+            Some((Expr::And(Box::new(x), Box::new(y)), a || b))
+        }
+        Expr::Bin(op @ (Op::Lt | Op::Le), far, than) | Expr::Bin(op @ (Op::Gt | Op::Ge), than, far)
+            if let Some(gap) = whose_length(p, f, before, far) =>
+        {
+            let op = if matches!(op, Op::Lt | Op::Gt) { Op::Lt } else { Op::Le };
+            Some((Expr::Near(op, Box::new(gap.clone()), than.clone()), true))
+        }
+        x => (!is_work(x)).then(|| (x.clone(), false)),
     }
 }
-fn works(p: &Program, b: &[Stmt]) -> bool {
-    any(b, &|s| match s {
-        St::Let(_, x) | St::Return(Some(x)) | St::If(x, ..) => is_work(x),
-        St::Call(_, call) => call.funs.iter().any(|f| works(p, &p.funs[f.1].body)),
-        _ => false,
-    })
+/// What this is the length of, if it is one. It can have got a name before, if whatever it was worked out from is still the
+/// same.
+fn whose_length<'a>(p: &Program, f: usize, before: &'a [Stmt], x: &'a Expr) -> Option<&'a Expr> {
+    match x {
+        Expr::Far(gap) => Some(gap),
+        Expr::Local(i) => {
+            let at = before.iter().rposition(|s| set_by(std::slice::from_ref(s)).contains(i))?;
+            let St::Let(_, Expr::Far(gap)) = &before[at].kind else { return None };
+            let since = set_by(&before[at + 1..]);
+            let parts = facts::of_all(p, f, &[], &[gap]).1;
+            parts.keys().all(|l| !since.contains(l)).then_some(&**gap)
+        }
+        _ => None,
+    }
+}
+/// How many roots and divisions this takes. Compared to them, nothing else that can be asked is much work.
+fn work(x: &Expr) -> usize {
+    use Expr::*;
+    let all = |all: &[Expr]| all.iter().map(work).sum();
+    match x {
+        Far(x) | Normalized(x) => 1 + work(x),
+        Bin(Op::Div, x, y) | VecBin(Op::Div, x, y) | Scale(Op::Div, x, y) => 1 + work(x) + work(y),
+        Vec(v) | Lerp(v) | LerpVec(v) => all(&v[..]),
+        Axis(x, _) | Not(x) | Neg(x) | NegVec(x) | IsZero(x) => work(x),
+        Bin(_, x, y) | VecBin(_, x, y) | Scale(_, x, y) | Same(_, x, y) => work(x) + work(y),
+        And(x, y) | Or(x, y) | Min(x, y) | Max(x, y) | Near(_, x, y) => work(x) + work(y),
+        _ => 0,
+    }
+}
+fn is_work(x: &Expr) -> bool {
+    work(x) > 0
+}
+/// The same for whole statements. A function counts once, however often it is called.
+fn works(p: &Program, b: &[Stmt]) -> usize {
+    fn go(p: &Program, b: &[Stmt], seen: &mut BTreeSet<usize>) -> usize {
+        let mut n = 0;
+        for s in b {
+            n += match &s.kind {
+                St::Let(_, x) | St::Return(Some(x)) | St::If(x, ..) => work(x),
+                St::Call(_, c) => {
+                    c.funs.iter().map(|f| if seen.insert(f.1) { go(p, &p.funs[f.1].body, seen) } else { 0 }).sum()
+                }
+                _ => 0,
+            };
+            n += s.kind.inner().into_iter().map(|b| go(p, b, seen)).sum::<usize>()
+        }
+        n
+    }
+    go(p, b, &mut BTreeSet::new())
 }
 /// What can be worked out for many at once, without anybody noticing.
 struct Can<'a> {
@@ -442,9 +525,14 @@ impl Can<'_> {
             Get(p) | GetVec(p) | Finished(p) => self.somebody(&p.who),
             Vec(all) | Lerp(all) | LerpVec(all) => all.iter().all(is),
             Axis(x, _) | Not(x) | Neg(x) | NegVec(x) | IsZero(x) | Normalized(x) | Far(x) => is(x),
-            Bin(_, x, y) | VecBin(_, x, y) | Scale(_, x, y) | And(x, y) | Or(x, y) | Min(x, y) | Max(x, y) => {
-                is(x) && is(y)
-            }
+            Bin(_, x, y)
+            | VecBin(_, x, y)
+            | Scale(_, x, y)
+            | And(x, y)
+            | Or(x, y)
+            | Min(x, y)
+            | Max(x, y)
+            | Near(_, x, y) => is(x) && is(y),
             // `other != self` is about rows
             Same(Ty::Link, x, y) => self.is_me(x, y),
             Same(Ty::Text, ..) => false,
@@ -513,7 +601,13 @@ impl Ask for Stmt {
                 c.args.ask(f)
             }
             St::Do(a) => a.ask(f),
-            St::Sift { each, .. } => each.ask(f),
+            St::Sift { quick, each, .. } => {
+                if let Some(q) = quick {
+                    q.before.ask(f);
+                    q.question.ask(f)
+                }
+                each.ask(f)
+            }
             St::Slide { distance, time, .. } => each([distance, time], f),
             St::Count { from, to, body, .. } => each([from, to, body], f),
             St::Each { list, body, .. } | St::Items { list, body, .. } => each([list, body], f),
@@ -556,7 +650,7 @@ impl Ask for Expr {
             Vec(all) | Lerp(all) | LerpVec(all) => all.ask(f),
             Axis(x, _) | Not(x) | Neg(x) | NegVec(x) | IsZero(x) | Normalized(x) | Far(x) | Exists(x, _) => x.ask(f),
             Bin(_, x, y) | VecBin(_, x, y) | Scale(_, x, y) | Same(_, x, y) => each([&mut **x, &mut **y], f),
-            And(x, y) | Or(x, y) | Min(x, y) | Max(x, y) => each([&mut **x, &mut **y], f),
+            And(x, y) | Or(x, y) | Min(x, y) | Max(x, y) | Near(_, x, y) => each([&mut **x, &mut **y], f),
         }
     }
 }

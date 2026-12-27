@@ -9,8 +9,9 @@
 //! It does not believe the compiler's facts either. Whatever a function does here is held against what the facts say about
 //! it, and about everybody who has called it: see `did`.
 pub mod pair;
+pub mod ways;
 use juke::facts;
-use juke::ir::{self, Act, Expr, Item, Op, Place, Program, Role, St, Stmt, Store, Who};
+use juke::ir::{self, Act, Expr, Item, Op, Place, Program, Quick, Role, St, Stmt, Store, Who};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::mem::{Discriminant, discriminant};
@@ -136,8 +137,8 @@ enum Do {
     More(usize, usize, Place, usize),
     /// A loop begins that asks many at once.
     Asks(usize),
-    /// A turn of it begins. If nobody has asked this one yet, so many are asked from here on.
-    Ask(usize, usize, &'static Stmt),
+    /// A turn of it begins. If nobody has asked this one yet, so many are asked from here on, and the quick question before.
+    Ask(usize, usize, &'static Option<Quick>, &'static Stmt),
     /// The turn asks by itself, and has to come to the same answer. If it can change what was asked, the others are asked
     /// again.
     Passes(usize, bool, Expr, usize),
@@ -249,8 +250,8 @@ fn flatten(
 ) {
     flatten_sifted(p, b, out, loops, around, leave, None)
 }
-/// For a loop that asks many at once: its number, how many, and whether it asks again.
-type Sift = (usize, usize, bool);
+/// For a loop that asks many at once: its number, how many, whether it asks again, and the quick question.
+type Sift = (usize, usize, bool, &'static Option<Quick>);
 /// The turns of a loop. Somebody watches those that ask many at once.
 #[allow(clippy::too_many_arguments)]
 fn turns(
@@ -263,10 +264,10 @@ fn turns(
     leave: &mut Vec<(usize, usize)>,
     sift: Option<Sift>,
 ) {
-    let (Some((id, many, again)), Some((before, question, turn))) = (sift, s.kind.question()) else {
+    let (Some((id, many, again, quick)), Some((before, question, turn))) = (sift, s.kind.question()) else {
         return flatten(p, body, out, loops, Some(top), leave);
     };
-    out.push(Do::Ask(id, many, s));
+    out.push(Do::Ask(id, many, quick, s));
     flatten(p, before, out, loops, Some(top), leave);
     let test = out.len();
     out.push(Do::Jump(0));
@@ -288,12 +289,12 @@ fn flatten_sifted(
             out.push(Do::One(s))
         }
         match &s.kind {
-            St::Sift { many, again, each } => {
+            St::Sift { many, again, quick, each } => {
                 *loops += 1;
                 let id = *loops - 1;
                 out.push(Do::Asks(id));
                 let each = std::slice::from_ref(&**each);
-                flatten_sifted(p, each, out, loops, around, leave, Some((id, *many, *again)))
+                flatten_sifted(p, each, out, loops, around, leave, Some((id, *many, *again, quick)))
             }
             St::If(c, yes, no) => {
                 let test = out.len();
@@ -819,6 +820,11 @@ impl Model {
                 let v = self.vec(f, a).map(|v| v as f64);
                 V::Num((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt() as f32)
             }
+            // as strict as it may be, so that everything counts that the compiler has got wrong about it
+            Expr::Near(op, a, than) => {
+                let (far, than) = (self.num(f, &Expr::Far(a.clone())), self.num(f, than));
+                V::Bool(if *op == Op::Lt { far < than } else { *op == Op::Le && far <= than })
+            }
             Expr::Exists(l, kinds) => {
                 let V::Link(id) = self.eval(f, l) else { panic!("a link") };
                 V::Bool(there(id, kinds))
@@ -956,7 +962,7 @@ impl Model {
                 }
                 Do::Turn(line) => self.turn().map_err(|why| (*line, why))?,
                 Do::Asks(id) => _ = f.asked.remove(id),
-                Do::Ask(id, many, each) => self.ask(f, *id, *many, each),
+                Do::Ask(id, many, quick, each) => self.ask(f, *id, *many, quick, each),
                 Do::Passes(id, again, question, to) => {
                     let (passes, asked) = (self.truth(f, question), &f.asked[id]);
                     let known = asked.passes[asked.now - asked.first];
@@ -1066,7 +1072,7 @@ impl Model {
     }
     /// Works out a question for this one and for those that come next, before any of them has a turn. Nothing may come of
     /// that but the answers.
-    fn ask(&mut self, f: &mut Frame, id: usize, many: usize, each: &'static Stmt) {
+    fn ask(&mut self, f: &mut Frame, id: usize, many: usize, quick: &Option<Quick>, each: &'static Stmt) {
         let (before, question, _) = each.kind.question().expect("a question");
         let count = |l: usize| if let V::Count(n) = f.locals[l] { n as usize } else { panic!("a count") };
         let (kind, now) = match &each.kind {
@@ -1109,8 +1115,17 @@ impl Model {
                 s => panic!("{s:?}"),
             };
             passes.push(is_there.then(|| {
+                let mut h = g.clone();
                 self.work_out(&mut g, before);
-                self.truth(&g, question)
+                let passes = self.truth(&g, question);
+                if let Some(quick) = quick {
+                    self.work_out(&mut h, &quick.before);
+                    let may = self.truth(&h, &quick.question);
+                    assert!(may || !passes, "wrong shortcut: a quick question leaves out somebody who passes");
+                    // `Near` is exact in here, so nothing is left that could make a difference
+                    assert!(may == passes || !quick.nearly, "wrong shortcut: this is not nearly the same question")
+                }
+                passes
             }))
         }
         self.asking = false;

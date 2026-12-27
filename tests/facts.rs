@@ -210,6 +210,11 @@ fn what_each_statement_does() {
             "for each s in all(Sheep) { if s.wool > n { s.wool = 0 } }",
             "reads every Sheep n, changes Sheep.wool, can fail, others",
         ),
+        // with a distance, the shortcuts ask something first that needs no root
+        (
+            "for each s in all(Sheep) { if (at - vec(s.wool, 0, 0) * 1m).length() < 1m { n = 1 } }",
+            "reads Sheep.wool every Sheep at.x at.y at.z, changes n, can fail, others",
+        ),
         ("destroy self", "can fail, others"),
         ("make Sheep", "reads every Sheep, makes Sheep, can fail, others"),
         (

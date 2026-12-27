@@ -1,0 +1,276 @@
+# Mistakes in loops that ask many at once (compiler/shortcuts.md). tests/planted.rs says how to read and to run them.
+#
+# Two more change nothing that a game can show, only how long it takes: to call a function in an `if` in any case, and to
+# ask many although the turns do not last for all of them.
+
+# When it is safe to ask in advance
+A turn changes no answers
+compiler/shortcuts.rs, many::a_turn_can_change_the_question
+-        let other_answers = !does.changes.is_disjoint(&first.reads);
++        let other_answers = false;
+
+A turn changes no locals that the question reads
+compiler/shortcuts.rs, many::a_turn_can_change_the_question
+-        let other_locals = !set_by(turn).is_disjoint(&outside);
++        let other_locals = false;
+
+A turn does not change how long the list is
+compiler/shortcuts.rs, many::the_parts_in_a_list
+-        let other_length = can.list.is_some_and(|l| does.reshapes.contains(&l.at[0]));
++        let other_length = false;
+
+Nothing is needed after the turn
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-        if set_by(before).iter().any(is_kept) {
++        if set_by(before).iter().any(|l| is_kept(l) && false) {
+
+What the last turn left is not needed
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-        let is_kept = |l: &usize| outside.contains(l) || self.reads.get(l) != inside.get(l);
++        let is_kept = |l: &usize| self.reads.get(l) != inside.get(l);
+
+What the last turn left is not needed after the loop
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-        let is_kept = |l: &usize| outside.contains(l) || self.reads.get(l) != inside.get(l);
++        let is_kept = |l: &usize| outside.contains(l);
+
+Loops in tasks do it too
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-        if p.funs[f].is_task {
+-            return Err(OneByOne::InTask);
+-        }
+
+A list that gets shorter is gone through as before
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-                if facts::of(p, f, body).reshapes.contains(&list.at[0]) || any(body, &|s| s.sets().contains(&i)) {
++                if any(body, &|s| s.sets().contains(&i)) {
+
+The number of the loop is not changed in a turn
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-                if facts::of(p, f, body).reshapes.contains(&list.at[0]) || any(body, &|s| s.sets().contains(&i)) {
++                if facts::of(p, f, body).reshapes.contains(&list.at[0]) {
+
+The name still means the one in this row
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-            St::All { .. } if any(body, &|s| s.sets().contains(item) || s.waits()) => return Err(OneByOne::NotByRow),
++            St::All { .. } if any(body, &|s| s.waits()) => return Err(OneByOne::NotByRow),
+
+A question may call what can fail
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-                        !does.can_fail && does.alone && does.changes.is_empty() && does.makes.is_empty() && !does.ends
++                        does.alone && does.changes.is_empty() && does.makes.is_empty() && !does.ends
+
+A question may call what has to do with others
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-                        !does.can_fail && does.alone && does.changes.is_empty() && does.makes.is_empty() && !does.ends
++                        !does.can_fail && does.changes.is_empty() && does.makes.is_empty() && !does.ends
+
+A question may call what changes something
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-                        !does.can_fail && does.alone && does.changes.is_empty() && does.makes.is_empty() && !does.ends
++                        !does.can_fail && does.alone && does.makes.is_empty() && !does.ends
+
+A list of somebody else is gone through as well
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-            St::Items { list, .. } if matches!(list.who, Who::Me) => {
+-                can.list = Some(list);
++            St::Items { list, .. } if matches!(list.who, _) => {
++                can.list = Some(list);
+
+What one side of an if sets is set
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-                self.from_outside(yes, None, &mut own.clone(), outside);
++                self.from_outside(yes, None, own, outside);
+
+A loop can begin at half an item
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-        let whole = *from >= 0.0 && *from < 1e6 && from.fract() == 0.0;
++        let whole = *from >= 0.0 && *from < 1e6;
+
+Any item is there
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-            St::Find { into, list, index: Expr::Local(i) } if is_list(list) && *i == self.item => {
++            St::Find { into, list, index: Expr::Local(i) } if is_list(list) => {
+
+A question may follow a link
+compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
+-            Who::Me | Who::Row(_) => true,
+-            Who::Link(_) => false,
++            Who::Me | Who::Row(_) => true,
++            Who::Link(_) => true,
+
+# What the facts say
+What somebody else reads is not passed on
+compiler/facts.rs, many::random_questions
+-    to.reads.extend(reads);
+
+Nobody reads anything
+compiler/facts.rs, many::a_turn_can_change_the_question
+-        self.found.reads.extend(all)
++        let _ = all;
+
+Whoever does anything reads nothing
+compiler/facts.rs, facts::knowing_nothing_covers_everything
+-                reads.insert((k, c));
++                let _ = &reads;
+
+The question itself is not looked at
+compiler/facts.rs, many::a_turn_can_change_the_question
+-    and.iter().for_each(|x| it.expr(x));
++    let _ = and;
+
+How often a local is read is not counted
+compiler/facts.rs, many::which_questions_can_be_asked_of_many
+-            Local(i) => *self.locals.entry(*i).or_default() += 1,
++            Local(i) => _ = self.locals.entry(*i).or_default(),
+
+# What is asked first, and what a turn needs
+Half of an "or" says no as well (1)
+compiler/shortcuts.rs, many::halves_and_long_turns
+-        Expr::And(x, _) if is_work(x) => return first_half(p, before, x),
++        Expr::And(x, _) | Expr::Or(x, _) if is_work(x) => return first_half(p, before, x),
+
+Half of an "or" says no as well (2)
+compiler/shortcuts.rs, many::halves_and_long_turns
+-        Expr::And(x, y) if is_work(y) => (before, &**x),
++        Expr::And(x, y) | Expr::Or(x, y) if is_work(y) => (before, &**x),
+
+Any steps are the second half
+compiler/shortcuts.rs, many::halves_and_long_turns
+-                if i == both && no.is_empty() && works(p, steps) > 0 =>
++                if no.is_empty() && works(p, steps) > 0 =>
+
+What is needed for what is needed is not needed
+compiler/shortcuts.rs, many::random_questions
+-            wanted.extend(facts::of_all(p, function, std::slice::from_ref(s), &[]).1.into_keys());
+-            out.push(s)
++            out.push(s)
+
+A turn needs nothing
+compiler/shortcuts.rs, many::everybody_who_passes_has_a_turn_and_nobody_else
+-            out.push(s)
+-        }
+-    }
+-    out.reverse();
++            let _ = s;
++        }
++    }
++    out.reverse();
+
+What is needed comes in the wrong order
+compiler/shortcuts.rs, many::random_questions
+-    out.reverse();
+
+A turn can be as long as it likes
+compiler/shortcuts.rs, many::halves_and_long_turns
+-                if how_long(turn) > MOST {
++                if false {
+
+# The C that is written
+Nobody is asked again
+compiler/c.rs, many::a_turn_can_change_the_question
+-        if again {
+-            self.put(&format!("v_ask_again(&a{n}_, (int){index}, {many});"))
++        if false && again {
++            self.put(&format!("v_ask_again(&a{n}_, (int){index}, {many});"))
+
+A function that is called looks at the first one only
+compiler/c.rs, many::everybody_who_passes_has_a_turn_and_nobody_else
+-                            row = format!("({row} + k_)")
++                            row = format!("({row})")
+
+Somebody of another kind in the same row is the object itself
+compiler/c.rs, many::everybody_who_passes_has_a_turn_and_nobody_else
+-                format!("(({kind} == {}) & ({row} + k_ == row_))", self.fun().kind.expect("kind"))
++                format!("(({kind} == {} || true) & ({row} + k_ == row_))", self.fun().kind.expect("kind"))
+
+And is or
+compiler/c.rs, many::every_number_of_rows
+-            Expr::And(a, b) if self.asks.is_some() || self.is_smooth => format!("({} & {})", e!(a), e!(b)),
++            Expr::And(a, b) if self.asks.is_some() || self.is_smooth => format!("({} | {})", e!(a), e!(b)),
+
+Or is and
+compiler/c.rs, many::random_questions
+-            Expr::Or(a, b) if self.asks.is_some() || self.is_smooth => format!("({} | {})", e!(a), e!(b)),
++            Expr::Or(a, b) if self.asks.is_some() || self.is_smooth => format!("({} & {})", e!(a), e!(b)),
+
+A list that got shorter is as long as before
+compiler/c.rs, many::the_parts_in_a_list
+-                let rows = format!("v_least(n{n}_, {list}.count)");
++                let rows = format!("n{n}_");
+
+Fields never move
+compiler/c.rs, many::the_fields_move_on_the_way
+-                self.rows.insert(id, Rows { n, kinds: kinds.clone(), kind, row, held: stays.then(BTreeMap::new) });
++                self.rows.insert(id, Rows { n, kinds: kinds.clone(), kind, row, held: sifts.is_some().then(BTreeMap::new) });
+
+Also who is not there and who had a turn counts
+compiler/c.rs, many::rows_behind_the_last_one
+-        format!("{name}(w, b, row_, from_{args}) & here_")
++        format!("{name}(w, b, row_, from_{args})")
+
+Everybody has the fields of the first one
+compiler/c.rs, many::everybody_who_passes_has_a_turn_and_nobody_else
+-                format!("{}[k_]", self.known(t, format!("&{it}"), true))
++                format!("{}[0]", self.known(t, format!("&{it}"), true))
+
+A loop from the second item on goes behind the list
+compiler/c.rs, many::the_parts_in_a_list
+-                        Some((sifts, self.states, format!("({}.count - {})", self.list(list, line).0, *begins as i64)))
++                        Some((sifts, self.states, format!("({}.count - {})", self.list(list, line).0, *begins as i64 * 0)))
+
+It looks as far as it likes
+compiler/c.rs, many::every_number_of_rows
+-                 const int from_ = v_least((int){index}, {room} - {many});\n\
++                 const int from_ = (int){index};\n\
+
+The second half of the question is forgotten
+compiler/c.rs, many::every_number_of_rows
+-            self.put(if half.is_some() { "" } else { "#ifdef V_CHECK" });
++            self.put("#ifdef V_CHECK");
+
+# The runtime
+Whoever is left out is no turn
+runtime/juke_rt.h, many::the_turns_run_out_at_the_same_one
+-    const int one = i < a->to && a->in, next = one ? a->first + __builtin_ctzll(a->in) : a->to, turns = next - i + one;
++    const int one = i < a->to && a->in, next = one ? a->first + __builtin_ctzll(a->in) : a->to, turns = one;
+
+Whoever passes is no turn
+runtime/juke_rt.h, many::the_turns_run_out_at_the_same_one
+-    const int one = i < a->to && a->in, next = one ? a->first + __builtin_ctzll(a->in) : a->to, turns = next - i + one;
++    const int one = i < a->to && a->in, next = one ? a->first + __builtin_ctzll(a->in) : a->to, turns = next - i;
+
+The turns never run out on the way
+runtime/juke_rt.h, many::the_turns_run_out_at_the_same_one
+-    if (w->budget < turns) { a->to = i; return i; } /* they run out before `then`, so from here on it goes one by one */
++    if (w->budget < turns) w->budget = turns; /* they run out before `then`, so from here on it goes one by one */
+
+The old answers still count after a change
+runtime/juke_rt.h, many::the_parts_in_a_list
+-    const int one = i < a->to && a->in, next = one ? a->first + __builtin_ctzll(a->in) : a->to, turns = next - i + one;
++    const int one = a->in != 0, next = one ? a->first + __builtin_ctzll(a->in) : a->to, turns = next - i + one;
+
+A change does not end what was asked
+runtime/juke_rt.h, many::a_turn_can_change_the_question
+-    a->to = i + 1, a->then = i + 1 + a->pause;
++    a->then = i + 1 + a->pause;
+
+Whoever passes the first half passes
+runtime/juke_rt.h, many::few_pass_the_first_half
+-static inline int v_few(VAsked *a, uint64_t in, int many) { return a->half = !in || __builtin_popcountll(in) * 8 <= many; }
++static inline int v_few(VAsked *a, uint64_t in, int many) { a->half = 0; return !in || __builtin_popcountll(in) * 8 <= many; }
+
+Somebody can have two turns
+runtime/juke_rt.h, many::the_parts_in_a_list
+-    return ~(uint64_t)0 << (i - from) & (rows - from < 64 ? ((uint64_t)1 << (rows - from)) - 1 : ~(uint64_t)0);
++    return (rows - from < 64 ? ((uint64_t)1 << (rows - from)) - 1 : ~(uint64_t)0);
+
+Whoever is behind the last one counts
+runtime/juke_rt.h, many::rows_behind_the_last_one
+-    return ~(uint64_t)0 << (i - from) & (rows - from < 64 ? ((uint64_t)1 << (rows - from)) - 1 : ~(uint64_t)0);
++    return ~(uint64_t)0 << (i - from) & (~(uint64_t)0);
+
+A short list is asked as well
+runtime/juke_rt.h, many::the_parts_in_a_list
+-    if (rows - i >= least && room >= many && w->budget >= v_least(rows - i, many)) return 1;
++    if (rows - i >= least && w->budget >= v_least(rows - i, many)) return 1;

@@ -1,0 +1,98 @@
+# Mistakes in distances without the root (compiler/shortcuts.md). tests/planted.rs says how to read and to run them.
+
+# The limit in the runtime
+No room for what rounding can do
+runtime/juke_rt.h, near::nobody_who_passes_is_left_out
+-static inline float v_near_square(float than) { return than * than * 0x1.00001p0f + 0x1p-120f; }
++static inline float v_near_square(float than) { return than * than; }
+
+A quarter of the room
+runtime/juke_rt.h, near::nobody_who_passes_is_left_out
+-static inline float v_near_square(float than) { return than * than * 0x1.00001p0f + 0x1p-120f; }
++static inline float v_near_square(float than) { return than * than * 0x1.000004p0f + 0x1p-120f; }
+
+No room for squares that are too small to be exact
+runtime/juke_rt.h, near::nobody_who_passes_is_left_out
+-static inline float v_near_square(float than) { return than * than * 0x1.00001p0f + 0x1p-120f; }
++static inline float v_near_square(float than) { return than * than * 0x1.00001p0f; }
+
+It never says no
+runtime/juke_rt.h, near::nobody_who_passes_is_left_out
+-static inline int v_near(VVec v, float than) { return !(v.x * v.x + v.y * v.y + v.z * v.z > v_near_square(than)); }
++static inline int v_near(VVec v, float than) { return 1 | !(v.x * v.x + v.y * v.y + v.z * v.z > v_near_square(than)); }
+
+One axis is forgotten
+runtime/juke_rt.h, near::nobody_who_passes_is_left_out
+-static inline int v_near(VVec v, float than) { return !(v.x * v.x + v.y * v.y + v.z * v.z > v_near_square(than)); }
++static inline int v_near(VVec v, float than) { return !(v.x * v.x + v.y * v.y > v_near_square(than)); }
+
+# What becomes a quick question
+Half of an "or" without its root says no as well
+compiler/shortcuts.rs, near::which_questions_need_no_root
+-        Expr::And(x, y) => {
+-            let ((x, a), (y, b)) = (nearly(p, f, before, x)?, nearly(p, f, before, y)?);
++        Expr::And(x, y) | Expr::Or(x, y) => {
++            let ((x, a), (y, b)) = (nearly(p, f, before, x)?, nearly(p, f, before, y)?);
+
+Whoever is far away is asked for as if he were near
+compiler/shortcuts.rs, near::which_questions_need_no_root
+-        Expr::Bin(op @ (Op::Lt | Op::Le), far, than) | Expr::Bin(op @ (Op::Gt | Op::Ge), than, far)
++        Expr::Bin(op @ (Op::Lt | Op::Le | Op::Gt), far, than) | Expr::Bin(op @ (Op::Gt | Op::Ge), than, far)
+
+`<=` is taken for `<`
+compiler/shortcuts.rs, near::all_of_them_go_the_same_way
+-            let op = if matches!(op, Op::Lt | Op::Gt) { Op::Lt } else { Op::Le };
++            let op = Op::Lt;
+
+Other work in the question does not matter
+compiler/shortcuts.rs, near::which_questions_need_no_root
+-        x => (!is_work(x)).then(|| (x.clone(), false)),
++        x => Some((x.clone(), false)),
+
+A name still stands for the same after a change
+compiler/shortcuts.rs, near::all_of_them_go_the_same_way
+-            parts.keys().all(|l| !since.contains(l)).then_some(&**gap)
++            parts.keys().all(|l| !since.contains(l) || true).then_some(&**gap)
+
+The first value of a name counts, and not the last one
+compiler/shortcuts.rs, near::all_of_them_go_the_same_way
+-            let at = before.iter().rposition(|s| set_by(std::slice::from_ref(s)).contains(i))?;
++            let at = before.iter().position(|s| set_by(std::slice::from_ref(s)).contains(i))?;
+
+The root is left out although it is needed all the same
+compiler/shortcuts.rs, near::which_questions_need_no_root
+-    is_less.then_some(Quick { before, question: near, nearly: true })
++    (is_less || true).then_some(Quick { before, question: near, nearly: true })
+
+What the gap is worked out from is forgotten
+compiler/shortcuts.rs, near::which_questions_need_no_root
+-    let (all, before) = (needs(question), needs(&near));
++    let (all, before) = (needs(question), vec![]);
+
+The facts do not look into a quick question
+compiler/facts.rs, near::which_questions_need_no_root
+-            | Near(_, x, y) => {
+-                self.expr(x);
+-                self.expr(y)
+-            }
++            => {
++                self.expr(x);
++                self.expr(y)
++            }
++            Near(..) => {}
+
+# The C that is written
+Whoever may be near has a turn
+compiler/c.rs, near::sparse_and_dense
+-        self.line(line, &format!("if (!v_passes(&a{n}_, (int){index}, {question}, {line})) continue;"));
++        self.line(line, &format!("if (!v_passes(&a{n}_, (int){index}, 1 || {question}, {line})) continue;"));
+
+The limit is half as far
+compiler/c.rs, near::sparse_and_dense
+-            Expr::Near(_, v, than) => format!("v_near({}, {})", e!(v), e!(than)),
++            Expr::Near(_, v, than) => format!("v_near({}, {} / 2)", e!(v), e!(than)),
+
+Whoever is near counts without a question
+compiler/c.rs, near::sparse_and_dense
+-            Some(near) if nearly => format!("const uint64_t in_ = {near};\na{n}_.half = 1;"),
++            Some(near) if nearly => format!("const uint64_t in_ = {near};\na{n}_.half = 0;"),

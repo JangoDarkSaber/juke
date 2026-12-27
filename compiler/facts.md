@@ -29,7 +29,7 @@ All of them are about a function and everything that it calls.
 
 ## How something new gets in
 
-The form has 23 kinds of statements, 16 acts and 35 expressions, and it will get more. This is what happens to somebody who adds one:
+The form has 24 kinds of statements, 16 acts and 36 expressions, and it will get more. This is what happens to somebody who adds one:
 
 1. **It does not compile.** The tables in `facts.rs` name everything that there is, and every field of it. There is no "and the rest".
 2. **It has to answer three questions:** can it fail, has it to do with others, can it end the task that is running? No answer can be left out. And it has to say what it reads and changes.
