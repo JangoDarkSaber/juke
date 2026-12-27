@@ -1,7 +1,8 @@
 //! How fast everyday gameplay is in Juke, next to C that was written by hand. Run it with
-//! `cargo bench --bench gameplay`, on a quiet computer. It takes about a minute.
+//! `cargo bench --bench gameplay`, on a quiet computer. It takes about two minutes. `-- edits` measures only the live
+//! edits.
 mod race;
 
 fn main() {
-    race::everything(&|_| None)
+    if std::env::args().any(|a| a == "edits") { race::edits() } else { race::everything(&|_| None) }
 }

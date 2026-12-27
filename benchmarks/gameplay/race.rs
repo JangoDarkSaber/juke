@@ -4,7 +4,7 @@
 //! If LUAU names a Luau program, it runs the same work too, with and without its own native code. It calculates with
 //! 64 bits, so a bounce can come a tick earlier or later. Of 600 values, 580 have to match in the first three digits.
 use juke::{
-    Input, Options, Speed, Value, World,
+    Input, Link, Options, Speed, Value, World,
     toolchain::{self, Folder, Library},
 };
 use std::ffi::c_void;
@@ -409,7 +409,17 @@ fn crowd(n: usize, ticks: usize) {
     println!("  every value is the same in all of these")
 }
 
-/// The small complete game in examples/gems, which somebody plays badly: runs in circles and uses everything there is.
+/// Somebody who plays the game in examples/gems badly: runs in circles and uses everything there is. Gives back whether
+/// this tick begins a new game.
+fn play(game: Link, playing: bool, t: usize) -> (Input, bool) {
+    let (y, x) = (t as f32 / 40.0).sin_cos();
+    let press = |every: usize| t % every == 0;
+    let jump = if playing { press(90) } else { press(60) };
+    (Input::new(game, x, y, true, jump, press(50)), !playing && press(60))
+}
+fn how_many(w: &World) -> usize {
+    ["Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"].iter().map(|k| w.all(k).len()).sum()
+}
 fn whole_game() {
     println!("\nA whole game: examples/gems, microseconds for one tick with everything in it");
     for speed in [Speed::Play, Speed::Edit] {
@@ -417,15 +427,12 @@ fn whole_game() {
         let game = w.spawn("Game", "Game", 0).unwrap();
         let (mut us, mut most, mut games) = (vec![], 0, 0);
         for t in 0..20_000 {
-            let playing = w.get(game, "playing") == Some(Value::Bool(true));
-            let (y, x) = (t as f32 / 40.0).sin_cos();
-            let press = |every: usize| t % every == 0;
-            games += (!playing && press(60)) as u32;
-            let input = Input::new(game, x, y, true, if playing { press(90) } else { press(60) }, press(50));
+            let (input, begins) = play(game, w.get(game, "playing") == Some(Value::Bool(true)), t);
+            games += begins as u32;
             let from = Instant::now();
             assert!(w.tick(&[input]));
             us.push(from.elapsed().as_nanos() as f64 / 1e3);
-            most = most.max(["Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"].iter().map(|k| w.all(k).len()).sum());
+            most = most.max(how_many(&w));
         }
         us.sort_by(f64::total_cmp);
         println!(
@@ -437,37 +444,164 @@ fn whole_game() {
     }
 }
 
-/// From a changed text to the new code running.
-fn edits() {
-    let small = include_str!("../../examples/player.jk").to_string();
+/// What is changed in a text: every pair is something that is in it, and what stands there afterward.
+type Change = Vec<(&'static str, String)>;
+/// A program in the middle of its work, and what somebody changes in it.
+struct Edited {
+    name: &'static str,
+    text: String,
+    /// Hands over the world, and how many objects are in it.
+    world: fn(&str, Speed) -> (World, usize),
+    /// The number is another one every time, so that no text comes twice.
+    number: fn(usize) -> Change,
+    logic: fn(usize) -> Change,
+    /// Everyone gets a new part with a field, and a call to it.
+    structure: fn(usize) -> Change,
+    /// Where that can be seen: the number, and the field of the new part.
+    looks: [(&'static str, &'static str); 2],
+}
+const TIRED: &str = "part Stamina {\n    left = 0\n    function tire() { left += 1 }\n}\n";
+/// The jump lab, the game in examples/gems, and 40 times the guards. Each with somebody in it.
+fn programs() -> [Edited; 3] {
     let guards = include_str!("guards.jk");
-    let many: Vec<_> = (0..40)
-        .map(|i| ["Health", "Mage", "Guard"].iter().fold(guards.to_string(), |s, n| s.replace(n, &format!("{n}{i}"))))
-        .collect();
-    let large = many.join("\n");
-    println!("\nA live edit, milliseconds from the text to the new code");
-    for (name, src) in [("the jump lab", &small), ("40 times the guards", &large)] {
+    let many =
+        |i: usize| ["Health", "Mage", "Guard"].iter().fold(guards.to_string(), |s, n| s.replace(n, &format!("{n}{i}")));
+    [
+        Edited {
+            name: "The jump lab",
+            text: include_str!("../../examples/player.jk").into(),
+            world: |text, speed| {
+                let mut w = world(text, true, speed);
+                w.spawn("Player", "Player", 0).unwrap();
+                (w, 1)
+            },
+            number: |i| vec![("run_speed = 6m/s", format!("run_speed = 6.{:03}m/s", i + 1))],
+            logic: |i| vec![("can_jump and wants_jump {", format!("can_jump and wants_jump and dt < {}s {{", i + 1))],
+            structure: |i| {
+                vec![
+                    ("object Player {", format!("{TIRED}// {i}\nobject Player {{\n    stamina: Stamina")),
+                    ("body.gravity = gravity", "body.gravity = gravity\n        stamina.tire()".into()),
+                ]
+            },
+            looks: [("Player", "run_speed"), ("Player", "stamina.left")],
+        },
+        Edited {
+            name: "The game in examples/gems",
+            text: include_str!("../../examples/gems/gems.jk").into(),
+            // in the middle of a game, with everything in it
+            world: |text, speed| {
+                let mut w = world(text, true, speed);
+                let game = w.spawn("Game", "Game", 0).unwrap();
+                let mut t = 0;
+                while how_many(&w) < 15 || w.all("Archer").is_empty() {
+                    let playing = w.get(game, "playing") == Some(Value::Bool(true));
+                    assert!(w.tick(&[play(game, playing, t).0]) && t < 100_000);
+                    t += 1
+                }
+                let n = how_many(&w) + 1;
+                (w, n)
+            },
+            number: |i| vec![("pause = 1.5s ", format!("pause = 1.{:03}s ", i + 1))],
+            logic: |i| vec![("if far < closest {", format!("if far < closest and foe.speed < {}m/s {{", i + 9))],
+            structure: |i| {
+                vec![
+                    ("part Foe {", format!("{TIRED}// {i}\npart Foe {{\n    stamina: Stamina")),
+                    ("    function is_free() {", "    function is_free() {\n        stamina.tire()".into()),
+                ]
+            },
+            looks: [("Game", "pause"), ("Wolf", "foe.stamina.left")],
+        },
+        Edited {
+            name: "40 times the guards",
+            text: (0..40).map(many).collect::<Vec<_>>().join("\n"),
+            // 25 of each of the 80 kinds
+            world: |text, speed| {
+                let mut w = world(text, true, speed);
+                for i in 0..1000 {
+                    let mage = w.spawn(&format!("Mage{}", i / 25), &format!("m{i}"), 0).unwrap();
+                    let guard = w.spawn(&format!("Guard{}", i / 25), &format!("g{i}"), 0).unwrap();
+                    assert!(w.set(guard, "target", Value::Link(mage)))
+                }
+                (w, 2000)
+            },
+            number: |i| vec![("damage = 10", format!("damage = {}", i + 11))],
+            logic: |i| vec![("cooldown.finished() {", format!("cooldown.finished() and hits < {} {{", i + 1000))],
+            structure: |i| {
+                vec![
+                    ("object Guard0 {", format!("{TIRED}// {i}\nobject Guard0 {{\n    stamina: Stamina")),
+                    ("        age += dt", "        age += dt\n        stamina.tire()".into()),
+                ]
+            },
+            looks: [("Guard0", "damage"), ("Guard0", "stamina.left")],
+        },
+    ]
+}
+fn changed(text: &str, how: Change) -> String {
+    how.into_iter().fold(text.to_string(), |s, (from, to)| {
+        assert!(s.contains(from), "{from:?} is not in the text");
+        s.replacen(from, &to, 1)
+    })
+}
+/// From a changed text to the end of the next tick with the new code, for four kinds of changes. Each is made to the same
+/// text, and then taken back. That compiles nothing, because the code from before is still loaded, so it shows what it
+/// costs to take code into the world. A comment changes nothing that runs: it shows what the tools cost by themselves.
+pub fn edits() {
+    const TIMES: usize = 7;
+    println!("\nA live edit, milliseconds from the changed text to the end of the next tick");
+    for p in programs() {
         for speed in [Speed::Edit, Speed::Play] {
-            let how = Options { speed, ..Default::default() };
-            let mut w = World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
-            let mut ms: Vec<f64> = (0..15)
-                .map(|i| {
-                    let src = &format!("{src}\n// {i}");
+            let (mut w, objects) = (p.world)(&p.text, speed);
+            println!("  {}, {} lines, {objects} objects, compiled for {speed:?}", p.name, p.text.lines().count());
+            let [(who, number), (tired, left)] = p.looks;
+            let looks = |w: &World| w.tuning(w.all(who)[0], number).unwrap().0;
+            for kind in ["a comment", "a number", "logic", "a new part"] {
+                let (mut there, mut front, mut back) = (vec![], vec![], vec![]);
+                for i in 0..TIMES {
+                    let text = match kind {
+                        "a comment" => format!("{}\n// {i}", p.text),
+                        "a number" => changed(&p.text, (p.number)(i)),
+                        "logic" => changed(&p.text, (p.logic)(i)),
+                        _ => changed(&p.text, (p.structure)(i)),
+                    };
+                    let ms = |from: Instant| from.elapsed().as_nanos() as f64 / 1e6;
+                    let before = looks(&w);
                     let from = Instant::now();
-                    w.reload(src).unwrap_or_else(|e| panic!("{}", e.message));
-                    from.elapsed().as_secs_f64() * 1e3
-                })
-                .collect();
-            ms.sort_by(f64::total_cmp);
-            println!(
-                "  {name}, {} lines, to {speed:?}: {:.0} ({:.0} to {:.0})",
-                src.lines().count(),
-                ms[7],
-                ms[0],
-                ms[14]
-            );
+                    w.reload(&text).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+                    assert!(w.tick(&[]));
+                    there.push(ms(from));
+                    // the new code is what runs
+                    assert_eq!(looks(&w) != before, kind == "a number", "{kind}");
+                    let left = w.get(w.all(tired)[0], left);
+                    assert_eq!(left, (kind == "a new part").then_some(Value::Num(1.0)), "{kind}");
+                    // Juke's own work: reading the text, checking it, and writing the C
+                    let from = Instant::now();
+                    std::hint::black_box(juke::c::write(&juke::check::check(&text).unwrap(), "game.jk"));
+                    front.push(ms(from));
+                    let from = Instant::now();
+                    w.reload(&p.text).unwrap_or_else(|e| panic!("{}", e.message));
+                    back.push(ms(from));
+                    assert_eq!(looks(&w), before)
+                }
+                let [there, front, back] = [there, front, back].map(|mut all| {
+                    all.sort_by(f64::total_cmp);
+                    all
+                });
+                println!(
+                    "    {kind}: {:.0} ({:.0} to {:.0}). Of that, Juke itself {:.1}, and into the world {:.2}",
+                    there[TIMES / 2],
+                    there[0],
+                    there[TIMES - 1],
+                    front[TIMES / 2],
+                    back[TIMES / 2]
+                )
+            }
         }
     }
+    let mut w = (programs()[0].world)(include_str!("../../examples/player.jk"), Speed::Edit).0;
+    let me = w.all("Player")[0];
+    let from = Instant::now();
+    (0..10_000).for_each(|i| assert!(w.tune(me, "run_speed", Some(i as f32))));
+    println!("  One tuned value of one object, while it runs: {:.5}", from.elapsed().as_nanos() as f64 / 1e10)
 }
 
 pub fn everything(invite: Invite) {

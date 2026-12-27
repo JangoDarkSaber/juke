@@ -2,7 +2,7 @@
 //! picture of every painter is compared with the right answer before it counts. The program starts itself seven times,
 //! because where the memory lies makes a difference, and says how far these runs are apart. `-- 10000` takes another
 //! number of sprites, `alone` in front of it lets each painter do all its pictures in a row instead of taking turns, and
-//! `-- 100000 painter.jk other.jk` measures other versions in Juke.
+//! `-- 100000 painter.jk other.jk` measures other versions in Juke. `-- edits` measures only the live edits.
 use engine_lab::{Instance, Painter, Scene, answer, count, everyone, in_cpp::*, in_juke::*, in_rust::Columns};
 use std::process::Command;
 use std::time::Instant;
@@ -166,8 +166,31 @@ fn interface(source: &str) {
     each("Setting the four edges of the view", &mut || p.view(&scene.view));
     each("Asking where one list is", &mut || _ = p.list("instances.x"))
 }
-/// From a change in the code to the next right picture, in milliseconds.
+/// What somebody changes in painter.jk. The number is another one every time, so that no text comes twice.
+fn changed(source: &str, kind: &str, i: usize) -> String {
+    let change = |all: &[(&str, String)]| {
+        all.iter().fold(source.to_string(), |s, (from, to)| {
+            assert!(s.contains(from), "{from:?} is not in the painter");
+            s.replacen(from, to, 1)
+        })
+    };
+    match kind {
+        "a comment" => format!("{source}\n// {i}"),
+        "a number" => change(&[("resize(4 * 256 + 1)", format!("resize(4 * 256 + {})", i + 2))]),
+        "logic" => change(&[("return x + reach > left", format!("return reach > -{}m and x + reach > left", i + 1))]),
+        // a new field for every sprite, and for every instance
+        _ => change(&[
+            ("part Sprite {", format!("part Sprite {{\n    glow = {}", i + 1)),
+            ("part Instance {", "part Instance {\n    glow = 0".into()),
+            ("tint: sprite.tint", "tint: sprite.tint\n                glow: sprite.glow".into()),
+        ]),
+    }
+}
+/// From a change in the code to the next right picture, in milliseconds. Every change is made to the same text, and then
+/// taken back. That compiles nothing, because the code from before is still loaded, so it shows what it costs to take
+/// code into the world. A comment changes nothing that runs, so it shows what the tools cost by themselves.
 fn edits(count: usize, source: &str) {
+    const TIMES: usize = 7;
     let scene = Scene::new(count, 0.5, 16);
     let (rows, _) = answer(&scene.sprites, &scene.view);
     let mut card = vec![Instance::default(); count];
@@ -176,19 +199,30 @@ fn edits(count: usize, source: &str) {
         let n = p.pack(&mut card);
         assert!(same(&card[..n], &rows))
     };
-    let edit = "From a change to the next picture";
+    let edit = "From a change to the next picture, in milliseconds";
     for (what, fast) in [("Juke, for editing", false), ("Juke, for playing", true)] {
         let mut p = InJuke::new(source, fast);
         p.load(&scene.sprites);
         hold(&mut p);
-        let one = |i: usize| {
-            let text = format!("{source}\n// {i}");
-            timed(|| {
-                p.reload(&text);
+        for kind in ["a comment", "a number", "logic", "a new field"] {
+            let (mut there, mut back) = (vec![], vec![]);
+            for i in 0..TIMES {
+                let text = changed(source, kind, i);
+                there.push(timed(|| {
+                    p.reload(&text);
+                    hold(&mut p)
+                }));
+                if kind == "a new field" {
+                    let glow = p.list("instances.glow");
+                    assert!(glow.len() == rows.len() && glow.iter().all(|g| *g == (i + 1) as f32))
+                }
+                back.push(timed(|| p.reload(source)));
                 hold(&mut p)
-            })
-        };
-        found(edit, what, "Milliseconds", middle((0..9).map(one).collect()).0)
+            }
+            let who = format!("{what}: {kind}");
+            found(edit, &who, "All of it", middle(there).0);
+            found(edit, &who, "Of that, into the world", middle(back).0)
+        }
     }
     for (what, fast) in [("C++, level 0, begins anew", false), ("C++, level 2, begins anew", true)] {
         let mut one = || {
@@ -200,18 +234,21 @@ fn edits(count: usize, source: &str) {
                 }
             })
         };
-        found(edit, what, "Milliseconds", middle((0..3).map(|_| one()).collect()).0)
+        found(edit, what, "All of it", middle((0..3).map(|_| one()).collect()).0)
     }
 }
 
 fn run(args: Vec<String>) {
     let mut args = args.into_iter().peekable();
-    let alone = args.next_if_eq("alone").is_some();
+    let (alone, edited) = (args.next_if_eq("alone").is_some(), args.next_if_eq("edits").is_some());
     let sprites: usize = args.next().map_or(100_000, |n| n.parse().expect("how many sprites"));
     let mut sources: Vec<(String, String)> =
         args.map(|file| (file.clone(), std::fs::read_to_string(&file).expect("a file"))).collect();
     if sources.is_empty() {
         sources = vec![("Juke".into(), SOURCE.into()), ("Juke, data-oriented".into(), FAST.into())]
+    }
+    if edited {
+        return edits(sprites, &sources[0].1);
     }
     for scene in SCENES {
         speed(scene, sprites, alone, &sources)
@@ -253,6 +290,9 @@ fn of_all(rows: &Found, who: &str, what: &str) -> [String; 3] {
     })
 }
 fn table(title: &str, columns: &[&str], names: &[&str], cell: impl Fn(&str, usize) -> String) {
+    if names.is_empty() {
+        return;
+    }
     println!("\n**{title}**\n\n| |{}", columns.iter().map(|c| format!(" {c} |")).collect::<String>());
     println!("| --- |{}", " --- |".repeat(columns.len()));
     for who in names {
@@ -271,7 +311,8 @@ fn once<'a>(all: impl Iterator<Item = &'a String>) -> Vec<&'a str> {
 }
 fn show(all: &[(String, Found)]) {
     let (scenes, rest): (Vec<_>, Vec<_>) = all.iter().partition(|t| SCENES.iter().any(|s| s.0 == t.0));
-    let (columns, names) = (SCENES.map(|s| s.0), once(scenes[0].1.iter().map(|r| &r.0)));
+    let columns = SCENES.map(|s| s.0);
+    let names = scenes.first().map_or(vec![], |s| once(s.1.iter().map(|r| &r.0)));
     for (part, what) in
         [("Prepare", "Preparing the picture"), ("Everything", "From the engine's sprites to the graphics card")]
     {
