@@ -143,6 +143,8 @@ JUKE_CC=gcc-14 JUKE_CXX=g++-14 cargo run --release -p engine_lab
 CXX_MORE=-D_GLIBCXX_ASSERTIONS cargo run --release -p engine_lab
 ```
 
+On Windows, C++ is compiled by the Clang that Visual Studio brings, if it is installed. Microsoft's C++ headers refuse a Clang that is older than they expect, and one from elsewhere can be. Whoever measures there should give `JUKE_CC` the same Clang, so that Juke and C++ are compiled by the same compiler.
+
 ## Where the rest of the time goes
 
 | | What shows it | How much |

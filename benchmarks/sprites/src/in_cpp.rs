@@ -3,6 +3,7 @@
 use crate::{Draw, Instance, Painter, Sprite, View};
 use juke::toolchain::{Folder, Library};
 use std::ffi::c_void;
+use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 
@@ -22,7 +23,19 @@ pub struct Cpp {
 }
 pub fn compiler() -> Option<String> {
     let works = |c: &String| Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success());
-    std::env::var("JUKE_CXX").ok().into_iter().chain(["clang++", "c++", "g++"].map(String::from)).find(works)
+    let usual = ["clang++", "c++", "g++"].map(String::from);
+    std::env::var("JUKE_CXX").ok().into_iter().chain(from_visual_studio()).chain(usual).find(works)
+}
+/// On Windows: the Clang that Visual Studio brings. Microsoft's C++ headers refuse a Clang that is older than they expect,
+/// and the one on the path can be. This one belongs to them.
+fn from_visual_studio() -> Option<String> {
+    let programs = std::env::var_os("ProgramFiles(x86)").filter(|_| cfg!(windows))?;
+    let mut ask = Command::new(Path::new(&programs).join(r"Microsoft Visual Studio\Installer\vswhere.exe"));
+    ask.args(["-utf8", "-latest", "-products", "*", "-property", "installationPath"]);
+    ask.args(["-requires", "Microsoft.VisualStudio.Component.VC.Llvm.Clang"]);
+    let place = String::from_utf8(ask.output().ok()?.stdout).ok()?;
+    let computer = if cfg!(target_arch = "aarch64") { "ARM64" } else { "x64" };
+    Some(format!(r"{}\VC\Tools\Llvm\{computer}\bin\clang++.exe", place.trim()))
 }
 impl Cpp {
     /// Nothing, if there is no C++ compiler. `fast` is level 2, as for playing.
