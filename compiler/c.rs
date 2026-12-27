@@ -34,7 +34,7 @@ struct C<'a> {
     fields: Option<BTreeSet<usize>>,
     /// The loops over everyone around here, by the local for the link.
     rows: BTreeMap<usize, Rows>,
-    /// How the loop that comes next asks its question: so many at once, and whether it asks again after every turn.
+    /// How the loop that comes next asks its question.
     sifts: Option<Sifts>,
     /// While a question is worked out for many at once.
     asks: Option<Asks>,
@@ -49,7 +49,8 @@ struct C<'a> {
     /// zero they can be at most.
     whole: BTreeMap<usize, (String, i64)>,
 }
-type Sifts = (usize, bool);
+/// So many at once, whether they are asked again after every turn, and what they are asked before.
+type Sifts = (usize, bool, Option<Quick>);
 /// A loop over everyone, as C knows it.
 #[derive(Clone)]
 struct Rows {
@@ -532,16 +533,19 @@ impl C<'_> {
     }
     /// A loop that asks many at once who has a turn. It is there twice: one by one, as every loop is, and with only those
     /// who pass. The compiled code goes from one to the other, and back.
-    fn sift(&mut self, (many, again): Sifts, each: &Stmt, body: &[Stmt], l: &Sifted) {
+    fn sift(&mut self, (many, again, quick): Sifts, each: &Stmt, body: &[Stmt], l: &Sifted) {
         let (before, question, turn) = each.kind.question().expect("shortcuts.rs only takes loops that ask something");
         let (Sifted { n, item, rows, room, index, there, is, .. }, line) = (l, each.line);
         let there = there.iter().map(|t| format!("if (!{t}) continue;\n")).collect::<String>();
+        // whether the quick question is all that has to be asked in advance
+        let nearly = quick.as_ref().is_some_and(|q| q.nearly);
+        let can_ask = if nearly { "v_can_ask_quickly" } else { "v_can_ask" };
         self.out_of.push(Some(*n));
         self.line(
             line,
             &format!(
                 "VAsked a{n}_ = {{ 0 }};\nfor (;;) {{\n\
-                 if (v_can_ask(w, &a{n}_, (int){index}, {rows}, {room}, {many})) {{\n\
+                 if ({can_ask}(w, &a{n}_, (int){index}, {rows}, {room}, {many})) {{\n\
                  const int from_ = v_least((int){index}, {room} - {many});\n\
                  const uint64_t here_ = v_here((int){index}, from_, {rows}, {room}, {many});"
             ),
@@ -549,15 +553,15 @@ impl C<'_> {
         self.asks = Some(Asks { item: *item, known: BTreeMap::new(), before: String::new() });
         // there is no link to anybody yet, only rows
         let row = self.rows.get_mut(item).map(|r| std::mem::replace(&mut r.row, "from_".into()));
-        let half = shortcuts::first_half(self.p, before, question);
-        let first = half.map(|(before, question)| self.answers(before, question, many, line, l));
-        let all = self.answers(before, question, many, line, l);
+        let half = quick.map(|q| self.answers(&q.before, &q.question, many, line, l));
+        let all = if nearly { String::new() } else { self.answers(before, question, many, line, l) };
         if let Some(row) = row {
             self.rows.get_mut(item).expect("a loop over everyone").row = row
         }
         let asks = self.asks.take().expect("a question");
         self.put(&asks.before);
-        self.put(&match first {
+        self.put(&match &half {
+            Some(near) if nearly => format!("const uint64_t in_ = {near};\na{n}_.half = 1;"),
             Some(half) => format!("uint64_t in_ = {half};\nif (!v_few(&a{n}_, in_, {many})) in_ = {all};"),
             None => format!("const uint64_t in_ = {all};"),
         });
@@ -567,17 +571,22 @@ impl C<'_> {
             again as u8
         ));
         // whoever is known to pass is not asked, and needs only some of what is worked out for the question
-        self.put(if half.is_some() { "" } else { "#ifdef V_CHECK" });
-        self.put(&format!("if (!v_known(&a{n}_)) {{"));
+        if !nearly {
+            self.put(if half.is_some() { "" } else { "#ifdef V_CHECK" });
+            self.put(&format!("if (!v_known(&a{n}_)) {{"))
+        }
         self.block(before);
         let question = self.expr(question, line);
-        self.line(line, &format!("if (!v_passes(&a{n}_, (int){index}, {question}, {line})) continue;\n}} else"));
-        self.put(if half.is_some() { "" } else { "#endif" });
-        self.put("{");
-        for s in shortcuts::needed(self.p, self.f, before, turn) {
-            self.stmt(s)
+        self.line(line, &format!("if (!v_passes(&a{n}_, (int){index}, {question}, {line})) continue;"));
+        if !nearly {
+            self.put("} else");
+            self.put(if half.is_some() { "" } else { "#endif" });
+            self.put("{");
+            for s in shortcuts::needed(self.p, self.f, before, turn) {
+                self.stmt(s)
+            }
+            self.put("}")
         }
-        self.put("}");
         if again {
             self.put(&format!("v_ask_again(&a{n}_, (int){index}, {many});"))
         }
@@ -874,8 +883,8 @@ impl C<'_> {
                 self.inside(body);
                 self.put("}")
             }
-            St::Sift { many, again, each } => {
-                self.sifts = Some((*many, *again));
+            St::Sift { many, again, quick, each } => {
+                self.sifts = Some((*many, *again, quick.clone()));
                 self.stmt(each)
             }
             St::Count { from, to, state, body } => {
@@ -969,7 +978,7 @@ impl C<'_> {
                          for (int j{n}_ = 0; k{n}_[j{n}_] >= 0; j{n}_++)"
                     ),
                 );
-                if let Some(sifts) = sifts {
+                if let Some(sifts) = sifts.clone() {
                     // no kind moves during a step
                     self.put(&format!(
                         "{{\nconst int kind{n}_ = k{n}_[j{n}_];\n\
@@ -1501,6 +1510,7 @@ impl C<'_> {
             Expr::IsZero(v) => format!("v_is_zero({})", e!(v)),
             Expr::Normalized(v) => format!("v_normalized({})", e!(v)),
             Expr::Far(v) => format!("v_length({})", e!(v)),
+            Expr::Near(_, v, than) => format!("v_near({}, {})", e!(v), e!(than)),
             Expr::Exists(l, kinds) => {
                 let l = e!(l);
                 self.is_one(kinds, &l)

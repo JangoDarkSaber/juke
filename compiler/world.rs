@@ -190,7 +190,7 @@ fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
     if how.shortcuts {
         // without optimizing, asking many at once brings nothing, and there is more to compile
         let usual = if how.speed == Speed::Edit { 0 } else { shortcuts::MANY };
-        shortcuts::take(&mut p, how.many.unwrap_or(usual));
+        shortcuts::take_some(&mut p, how.many.unwrap_or(usual), how.guards);
     }
     let make = || {
         let folder = Folder::new()?;
@@ -249,6 +249,9 @@ pub struct Options {
     /// How many a loop asks at once who has a turn, as one of the shortcuts. One by one if this is 0, and at most 64. If
     /// nobody says anything, it is up to the compiler: 32 for playing, and one by one for editing.
     pub many: Option<u32>,
+    /// Whether loops that ask many at once how far away they are begin with those who cannot be near enough, for certain. That
+    /// needs no root. A game goes the same way without, as with the other shortcuts.
+    pub guards: bool,
     /// Whether the compiler goes by what it has found out about each function (facts.rs). Without, everything that a function
     /// could do counts as something that it does. That is for finding mistakes as well. A game goes the same way, only
     /// slower, and an edit has to wait for a task more often. A loop over a list also counts its copy more often, so a step
@@ -259,7 +262,8 @@ impl Default for Options {
     fn default() -> Options {
         let (hz, max_tasks, max_objects, file) = (60, 1024, 65536, "game.jk".into());
         let speed = Speed::Edit;
-        Options { hz, max_tasks, max_objects, speed, file, undo: true, shortcuts: true, many: None, facts: true }
+        let (undo, shortcuts, guards, facts) = (true, true, true, true);
+        Options { hz, max_tasks, max_objects, speed, file, undo, shortcuts, many: None, guards, facts }
     }
 }
 pub struct World {

@@ -216,12 +216,12 @@ impl std::fmt::Debug for Facts {
             .finish()
     }
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Stmt {
     pub line: u32,
     pub kind: St,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum St {
     Let(usize, Expr),
     Set(Place, Expr),
@@ -297,6 +297,8 @@ pub enum St {
     Sift {
         many: usize,
         again: bool,
+        /// What they are asked before the question itself.
+        quick: Option<Quick>,
         /// The loop as it was.
         each: Box<Stmt>,
     },
@@ -309,6 +311,16 @@ pub enum St {
         /// The column, whether it is the first of three, and the value.
         given: Vec<(usize, bool, Expr)>,
     },
+}
+/// A question that everybody passes who passes the one of the loop, for much less work. Whoever does not pass this one has
+/// nothing more to do with it.
+#[derive(Clone, Debug)]
+pub struct Quick {
+    /// What it works out before it asks. The loop works all of that out as well.
+    pub before: Vec<Stmt>,
+    pub question: Expr,
+    /// Whether this is all of the loop's question, but for what rounding can do. Then nearly nobody passes this one alone.
+    pub nearly: bool,
 }
 /// What the compiler finds out about a program rests on these three, and on the tables in facts.rs. So each of them names
 /// every statement that there is, and a new one does not compile until somebody has said what it does.
@@ -373,14 +385,14 @@ pub fn set_by(b: &[Stmt]) -> BTreeSet<usize> {
 pub fn any(b: &[Stmt], is: &dyn Fn(&St) -> bool) -> bool {
     b.iter().any(|s| is(&s.kind) || s.kind.inner().into_iter().any(|b| any(b, is)))
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub struct Call {
     pub who: Who,
     /// The same function for each kind of object that it can meet.
     pub funs: Vec<(Option<usize>, usize)>,
     pub args: Vec<Expr>,
 }
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 pub enum Act {
     Restart(Place),
     Clear(Place),
@@ -472,6 +484,9 @@ pub enum Expr {
     Normalized(Box<Expr>),
     /// How long a direction is, or how far a place is from the middle.
     Far(Box<Expr>),
+    /// Whether that can be less than this number at all (`Lt`), or not more (`Le`), which takes no root to find out. A no is
+    /// certain, and after a yes somebody has to look. Only shortcuts.rs writes this.
+    Near(Op, Box<Expr>, Box<Expr>),
     /// Whether this leads to one of these kinds of object.
     Exists(Box<Expr>, Vec<usize>),
     Within(Place, Box<Expr>),

@@ -291,13 +291,20 @@ static inline int v_least(int a, int b) { return a < b ? a : b; }
 #define V_ROOM 64
 /* So this is how far one can look if there are so many. Behind the last one, the answers mean nothing. */
 static inline int v_room(int rows) { return (rows + V_ROOM - 1) / V_ROOM * V_ROOM; }
-/* Not in a pause. And not if fewer than 28 of 32 are left, because then it can cost more than it brings, or if there are not
+/* Not in a pause. And not if fewer than so many are left, because then it can cost more than it brings, or if there are not
  * enough turns for them. */
-static inline int v_can_ask(const VWorld *w, VAsked *a, int i, int rows, int room, int many) {
+static inline int v_are_enough(const VWorld *w, VAsked *a, int i, int rows, int room, int many, int least) {
     if (i < a->then) return 0;
-    if ((rows - i) * 8 >= many * 7 && room >= many && w->budget >= v_least(rows - i, many)) return 1;
+    if (rows - i >= least && room >= many && w->budget >= v_least(rows - i, many)) return 1;
     a->then = INT32_MAX;
     return 0;
+}
+/* 28 of 32, or 16 if they are only asked a quick question. */
+static inline int v_can_ask(const VWorld *w, VAsked *a, int i, int rows, int room, int many) {
+    return v_are_enough(w, a, i, rows, room, many, (many * 7 + 7) / 8);
+}
+static inline int v_can_ask_quickly(const VWorld *w, VAsked *a, int i, int rows, int room, int many) {
+    return v_are_enough(w, a, i, rows, room, many, (many + 1) / 2);
 }
 /* Of those who are asked from `from` on, who counts: nobody who has had a turn, and nobody behind the last one. */
 static inline uint64_t v_here(int i, int from, int rows, int room, int many) {
@@ -450,5 +457,11 @@ static inline VVec v_normalized(VVec v) {
     return v_vec((float)(x / n), (float)(y / n), (float)(z / n));
 }
 static inline float v_length(VVec v) { double x = v.x, y = v.y, z = v.z; return (float)sqrt(x * x + y * y + z * z); }
+/* Whether `v_length(v) <= than` is possible. A 0 is certain, and after a 1 somebody has to ask, because rounding can turn a
+ * length that is a little less into `than`, and one that is a little more as well. The square of `than` gets some room for
+ * that: 16 units of the last place, where 6 can be needed, and a little that only counts for squares that are too small to
+ * be exact. shortcuts.md says why this is enough for every number that there is. */
+static inline float v_near_square(float than) { return than * than * 0x1.00001p0f + 0x1p-120f; }
+static inline int v_near(VVec v, float than) { return !(v.x * v.x + v.y * v.y + v.z * v.z > v_near_square(than)); }
 static inline float v_eased(float t) { return t * (2.0f - t); }
 #endif

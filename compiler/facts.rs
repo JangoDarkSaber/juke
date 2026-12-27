@@ -79,7 +79,7 @@ impl Expr {
             Num(_) | Bool(_) | Text(_) | Nobody | Me | Dt | Local(_) => Does { fail: false, others: false, end: false },
             Get(_) | GetVec(_) | Within(..) | Finished(_) => Does { fail: false, others: false, end: false },
             Vec(_) | Axis(..) | Bin(..) | VecBin(..) | Scale(..) | Same(..) | And(..) | Or(..) | Not(_) | Neg(_)
-            | NegVec(_) | Min(..) | Max(..) | Lerp(_) | LerpVec(_) | IsZero(_) | Normalized(_) | Far(_) => {
+            | NegVec(_) | Min(..) | Max(..) | Lerp(_) | LerpVec(_) | IsZero(_) | Normalized(_) | Far(_) | Near(..) => {
                 Does { fail: false, others: false, end: false }
             }
             // these ask the world, and not only an object
@@ -276,7 +276,8 @@ impl Finder<'_> {
                 self.everyone(kinds);
                 self.block(body)
             }
-            St::Sift { many: _, again: _, each } => self.stmt(&each.kind),
+            // the quick question asks for nothing that the loop does not ask for
+            St::Sift { many: _, again: _, quick: _, each } => self.stmt(&each.kind),
             St::Break | St::Continue => {}
             St::Make { into: _, kind, given } => {
                 self.everyone(&[*kind]);
@@ -344,7 +345,8 @@ impl Finder<'_> {
             | And(x, y)
             | Or(x, y)
             | Min(x, y)
-            | Max(x, y) => {
+            | Max(x, y)
+            | Near(_, x, y) => {
                 self.expr(x);
                 self.expr(y)
             }

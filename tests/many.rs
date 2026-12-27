@@ -7,95 +7,13 @@ mod model;
 use juke::shortcuts::{self, OneByOne};
 use juke::{Options, Speed, Value, World, check::check};
 use model::pair::Pair;
+use model::ways::{Game, program};
 use model::{Cell, Model};
 
-fn program(src: &str) -> juke::ir::Program {
-    check(src).unwrap_or_else(|e| {
-        let line = src.lines().nth(e.at.line as usize - 1).unwrap_or_default();
-        panic!("line {}: {}\n{line}", e.at.line, e.message)
-    })
-}
 /// What became of the loops, by line: whether they ask again after every turn, or why they ask one by one.
 fn loops(src: &str) -> Vec<(u32, Result<bool, OneByOne>)> {
     shortcuts::take(&mut program(src), 4).into_iter().map(|l| (l.line, l.at_once)).collect()
 }
-/// One game in many ways. After every tick all of them have to be the same.
-struct Game {
-    worlds: Vec<(String, World)>,
-    /// The model, next to one more world.
-    pair: Pair,
-}
-impl Game {
-    fn new(src: &str) -> Game {
-        let mut worlds = vec![];
-        for speed in [Speed::Play, Speed::Edit, Speed::Check] {
-            // two of them are enough for compiling without optimizing
-            for many in if speed == Speed::Edit { vec![0, 3] } else { vec![0, 2, 3, 8, 32, 64] } {
-                let how = Options { speed, many: Some(many), ..Default::default() };
-                let w = World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
-                worlds.push((format!("{speed:?}, {many} at once"), w))
-            }
-        }
-        let mut p = program(src);
-        shortcuts::take(&mut p, 5);
-        let world = World::new(src, Options { speed: Speed::Check, many: Some(5), ..Default::default() });
-        Game {
-            worlds,
-            pair: Pair { model: Model::new(p, 60), world: world.unwrap_or_else(|e| panic!("{}", e.message)) },
-        }
-    }
-    fn spawn(&mut self, kind: &str) {
-        self.pair.model.spawn(kind, "S");
-        self.pair.world.spawn(kind, "S", 0).unwrap();
-        self.worlds.iter_mut().for_each(|w| _ = w.1.spawn(kind, "S", 0).unwrap())
-    }
-    fn set(&mut self, kind: &str, n: usize, field: &str, v: f32) {
-        let m = &mut self.pair.model;
-        let (k, c) = (m.kind(kind), m.column(m.kind(kind), field));
-        let id = m.objects().iter().filter(|o| o.kind == k).nth(n).unwrap().id;
-        m.obj_mut(id).cells[c] = match m.obj_mut(id).cells[c] {
-            Cell::Bool(_) => Cell::Bool(v != 0.0),
-            _ => Cell::Num(v),
-        };
-        let is_bool = matches!(m.obj_mut(id).cells[c], Cell::Bool(_));
-        let v = if is_bool { Value::Bool(v != 0.0) } else { Value::Num(v) };
-        for w in self.worlds.iter_mut().map(|w| &mut w.1).chain([&mut self.pair.world]) {
-            assert!(w.set(w.all(kind)[n], field, v), "{field}")
-        }
-    }
-    fn fill(&mut self, kind: &str, field: &str, all: &[f32]) {
-        let m = &mut self.pair.model;
-        let (k, c) = (m.kind(kind), m.column(m.kind(kind), field));
-        let id = m.objects().iter().find(|o| o.kind == k).unwrap().id;
-        m.obj_mut(id).cells[c] = Cell::Nums(all.to_vec());
-        for w in self.worlds.iter_mut().map(|w| &mut w.1).chain([&mut self.pair.world]) {
-            assert!(w.set_numbers_in(w.all(kind)[0], field, all))
-        }
-    }
-    /// One tick. Gives back what was said.
-    fn tick(&mut self) -> Vec<String> {
-        self.pair.model.tick();
-        assert!(self.pair.world.tick(&[]));
-        let mut first = None;
-        for (name, w) in &mut self.worlds {
-            assert!(w.tick(&[]));
-            let all: Vec<_> = std::iter::from_fn(|| w.next_message()).map(|m| m.text).collect();
-            let ends: Vec<_> = std::iter::from_fn(|| w.next_ending()).map(|m| m.text).collect();
-            let events = format!("{:?}", w.events());
-            let now = (w.hash(), all, ends, events);
-            let first = first.get_or_insert_with(|| now.clone());
-            assert_eq!(now, *first, "{name}")
-        }
-        let (hash, said, ..) = first.unwrap();
-        assert_eq!(self.pair.world.hash(), hash, "compiled for checking, 5 at once");
-        self.pair.compare().unwrap_or_else(|e| panic!("the model: {e}"));
-        said
-    }
-    fn all(&self, kind: &str, field: &str) -> Vec<f32> {
-        self.pair.world.numbers(kind, field).unwrap().to_vec()
-    }
-}
-
 /// Every loop in the examples and in what the benchmarks run.
 #[test]
 fn everyday_loops() {
@@ -294,6 +212,25 @@ fn every_number_of_rows() {
         // the odd ones among them, and exactly one is the last
         assert_eq!(g.all("Cat", "seen"), [(below + (all - below) * 1000) as f32], "{all} rows, limit {limit}");
         assert_eq!(g.all("Cat", "n"), [(1000 + below / 2) as f32], "{all} rows, limit {limit}");
+    }
+}
+
+/// Few pass the first half of a question, so only that is asked in advance. Whether they pass the second half shows in their
+/// turn, and some do not.
+#[test]
+fn few_pass_the_first_half() {
+    let mut g =
+        Game::new(&yard("for each m in all(Mouse) { if m.on and m.n / limit > 2 { seen += 1\nn = n * 2 + m.n } }"));
+    g.spawn("Cat");
+    for i in 0..70 {
+        g.spawn("Mouse");
+        g.set("Mouse", i, "on", (i % 12 == 5) as u8 as f32);
+        g.set("Mouse", i, "n", if i % 24 == 5 { 3.0 } else { 8.0 })
+    }
+    for t in 1..5 {
+        assert!(g.tick().is_empty());
+        // number 17, 41 and 65, but not 5, 29 and 53
+        assert_eq!(g.all("Cat", "seen"), [3.0 * t as f32])
     }
 }
 
@@ -651,18 +588,16 @@ fn an_edit_in_between() {
     assert!(hashes.len() > 10)
 }
 
-/// If only the second half of a question is much work, the first half is asked before. And a turn is there twice, so that
-/// ends somewhere: with very long turns, and with loops that are deep inside of others.
+/// If only the second half of a question is much work, the first half is asked before. (Without guards, because with them
+/// a distance is not much work, and that is what tests/near.rs is about.) And a turn is there twice, so that ends somewhere:
+/// with very long turns, and with loops that are deep inside of others.
 #[test]
 fn halves_and_long_turns() {
     use juke::ir::{St, Stmt};
-    fn half_of(p: &juke::ir::Program, b: &[Stmt]) -> Option<bool> {
+    fn half_of(b: &[Stmt]) -> Option<bool> {
         b.iter().find_map(|s| match &s.kind {
-            St::Sift { each, .. } => {
-                let (before, question, _) = each.kind.question().unwrap();
-                Some(shortcuts::first_half(p, before, question).is_some())
-            }
-            s => s.inner().into_iter().find_map(|b| half_of(p, b)),
+            St::Sift { quick, .. } => Some(quick.as_ref().is_some_and(|q| !q.nearly)),
+            s => s.inner().into_iter().find_map(half_of),
         })
     }
     for (question, has_half) in [
@@ -686,9 +621,9 @@ fn halves_and_long_turns() {
     ] {
         let who = if question.contains("s.") { "s in spots" } else { "m in all(Mouse)" };
         let mut p = program(&yard(&format!("for each {who} {{ if {question} {{ n += 1 }} }}")));
-        shortcuts::take(&mut p, 4);
+        shortcuts::take_some(&mut p, 4, false);
         let f = p.funs.iter().find(|f| f.name == "Cat.update").unwrap();
-        assert_eq!(half_of(&p, &f.body), Some(has_half), "{question}");
+        assert_eq!(half_of(&f.body), Some(has_half), "{question}");
         let first = juke::c::write(&p, "").contains("if (!v_few(");
         assert_eq!(first, has_half, "{question}")
     }
@@ -698,7 +633,7 @@ fn halves_and_long_turns() {
         if close { n += 1 } }",
     );
     let mut p = program(&steps);
-    assert_eq!(shortcuts::take(&mut p, 4)[0].at_once, Ok(false));
+    assert_eq!(shortcuts::take_some(&mut p, 4, false)[0].at_once, Ok(false));
     assert!(!juke::c::write(&p, "").contains("if (!v_few("));
     // somebody else is nearly everybody, so asking for that first saves nothing
     let other = |more: &str| {
@@ -706,7 +641,7 @@ fn halves_and_long_turns() {
             "for each c in all(Cat) {{ if c != self and {more}(c.at - at).length() < 1m {{ n += 1 }} }}"
         ));
         let mut p = program(&src);
-        shortcuts::take(&mut p, 4);
+        shortcuts::take_some(&mut p, 4, false);
         juke::c::write(&p, "").contains("if (!v_few(")
     };
     assert!(!other("") && other("c.on and "));
