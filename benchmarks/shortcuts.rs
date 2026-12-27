@@ -1,14 +1,26 @@
-//! What the compiler's shortcuts bring, and what they cost: the same programs without them, with reading by row alone, and
-//! with so many asked at once, all of them in turns. After every round all have to be in the same state, or there is no
-//! figure. Run it with `cargo bench --bench shortcuts`, on a quiet computer. It takes about six minutes. `-- list` measures
-//! only what has this word in its title, and any other word does the same. compiler/shortcuts.md says what the shortcuts are.
+//! What the compiler's shortcuts bring, and what they cost: the same programs without them, with reading by row alone, with
+//! so many asked at once, and with distances without the root as well, all of them in turns. After every round all have to
+//! be in the same state, or there is no figure. Run it with `cargo bench --bench shortcuts`, on a quiet computer. It takes
+//! about ten minutes. `-- list` measures only what has this word in its title, and any other word does the same.
+//! compiler/shortcuts.md says what the shortcuts are.
 use juke::toolchain::{Folder, compile, compiler};
 use juke::{Input, Options, Speed, Value, World, c, check::check, shortcuts};
 use std::process::Command;
 use std::time::Instant;
 
-/// The long way, reading by row alone, and so many asked at once.
-const WAYS: [(bool, u32); 6] = [(false, 0), (true, 0), (true, 8), (true, 16), (true, 32), (true, 64)];
+/// Whether there are any shortcuts, how many are asked at once, and whether distances are compared without the root.
+type Way = (bool, u32, bool);
+const WAYS: [Way; 8] = [
+    (false, 0, false),
+    (true, 0, false),
+    (true, 8, false),
+    (true, 16, false),
+    (true, 32, false),
+    (true, 64, false),
+    (true, 32, true),
+    (true, 64, true),
+];
+const HEADS: &str = "The long way | By row | 8 at once | 16 | 32 | 64 | 32, without the root | 64, without the root";
 /// Every way has a turn in each round, and the first one is another one every time.
 const ROUNDS: usize = 12;
 
@@ -45,9 +57,10 @@ object Tower {
 }";
 const GEMS: &str = include_str!("../examples/gems/gems.jk");
 
-fn world(src: &str, speed: Speed, (shortcuts, many): (bool, u32)) -> World {
+fn world(src: &str, speed: Speed, (shortcuts, many, guards): Way) -> World {
     let many = Some(many);
-    let how = Options { max_tasks: 1 << 16, max_objects: 1 << 17, speed, shortcuts, many, ..Default::default() };
+    let how =
+        Options { max_tasks: 1 << 16, max_objects: 1 << 17, speed, shortcuts, many, guards, ..Default::default() };
     World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
 }
 /// So much of all is not more than this.
@@ -61,11 +74,10 @@ fn wanted(title: &str) -> bool {
     words.peek().is_none() || words.any(|w| title.contains(&w))
 }
 fn heads() {
-    println!("\n| Nanoseconds, the middle one and 95 of 100 | The long way | By row | 8 at once | 16 | 32 | 64 |");
-    println!("| --- | --- | --- | --- | --- | --- | --- |")
+    println!("\n| Nanoseconds, the middle one and 95 of 100 | {HEADS} |\n|{}", " --- |".repeat(WAYS.len() + 1))
 }
 /// All ways in turns. Nanoseconds for each of so many pieces of work in a tick, tick by tick.
-fn race(title: &str, pieces: usize, ticks: usize, make: impl Fn((bool, u32)) -> World) {
+fn race(title: &str, pieces: usize, ticks: usize, make: impl Fn(Way) -> World) {
     if !wanted(title) {
         return;
     }
@@ -255,10 +267,10 @@ fn cost(title: &str, src: &str) {
         return;
     }
     for speed in [Speed::Edit, Speed::Play] {
-        let text = WAYS.map(|(shortcuts, many)| {
+        let text = WAYS.map(|(shortcuts, many, guards)| {
             let mut p = check(src).unwrap();
             if shortcuts {
-                shortcuts::take(&mut p, many);
+                shortcuts::take_some(&mut p, many, guards);
             }
             c::write(&p, "game.jk")
         });
@@ -331,7 +343,11 @@ fn main() {
     for n in [3, 7, 8, 9, 12, 16, 20, 24, 28, 31, 32, 33, 40, 48, 63, 64] {
         crowd(&format!("A crowd of {n}, each look"), n, 3000 / n, play, "0.8m")
     }
+    // from here on, more and more are close enough
+    crowd("A crowd of 100 where one in 5 passes, each look", 100, 200, play, "3.2m");
     crowd("A crowd of 1,000 where one in 80 passes, each look", 1_000, 5, play, "2m");
+    crowd("A crowd of 1,000 where one in 10 passes, each look", 1_000, 5, play, "6.2m");
+    crowd("A crowd of 1,000 where one in 5 passes, each look", 1_000, 5, play, "9.3m");
     crowd("A crowd of 1,000 where about half pass, each look", 1_000, 5, play, "13m");
     crowd("A crowd of 1,000 where all pass, each look", 1_000, 5, play, "100m");
     row("The closest comes first, 1,000, each look", 1_000, 25, false);
@@ -347,8 +363,7 @@ fn main() {
     crowd("Compiled for editing: a crowd of 100, each look", 100, 10, Speed::Edit, "0.8m");
     crowd("Compiled for editing: a crowd of 7, each look", 7, 100, Speed::Edit, "0.8m");
     gems(100, 10, Speed::Edit);
-    println!("\n| Milliseconds to compile, and bytes of code | The long way | By row | 8 at once | 16 | 32 | 64 |");
-    println!("| --- | --- | --- | --- | --- | --- | --- |");
+    println!("\n| Milliseconds to compile, and bytes of code | {HEADS} |\n|{}", " --- |".repeat(WAYS.len() + 1));
     cost("Compiling the crowd", CROWD);
     cost("Compiling the gem game", GEMS);
     cost("Compiling the painter", include_str!("sprites/painter.jk"));
