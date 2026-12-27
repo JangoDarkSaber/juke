@@ -225,17 +225,27 @@ fn edits(count: usize, source: &str) {
         }
     }
     for (what, fast) in [("C++, level 0, begins anew", false), ("C++, level 2, begins anew", true)] {
-        let mut one = || {
-            timed(|| {
-                if let Some(cpp) = Cpp::new(fast) {
-                    let mut p = cpp.painter(Which::Fast);
-                    p.load(&scene.sprites);
-                    hold(&mut p)
-                }
-            })
+        let make = || Some(Box::new(Cpp::new(fast)?.painter(Which::Fast)) as Box<dyn Painter>);
+        let mut first = |p: &mut dyn Painter| {
+            p.load(&scene.sprites);
+            hold(p)
         };
-        found(edit, what, "All of it", middle((0..3).map(|_| one()).collect()).0)
+        if let Some(ms) = anew(&make, &mut first) {
+            found(edit, what, "All of it", ms)
+        }
     }
+}
+/// From nothing to the first right picture, in milliseconds. A version that cannot be made here has no figure: finding
+/// that out takes time as well, and that would look like a very quick version.
+fn anew(make: &dyn Fn() -> Option<Box<dyn Painter>>, first: &mut dyn FnMut(&mut dyn Painter)) -> Option<f64> {
+    let mut all = vec![];
+    for _ in 0..3 {
+        let from = Instant::now();
+        let mut p = make()?;
+        first(&mut *p);
+        all.push(from.elapsed().as_nanos() as f64 / 1e6)
+    }
+    Some(middle(all).0)
 }
 
 fn run(args: Vec<String>) {
@@ -359,4 +369,31 @@ fn main() {
         collect(&String::from_utf8_lossy(&out.stdout), &mut all)
     }
     show(&all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use engine_lab::in_rust::{InRust, Plain};
+    use std::cell::Cell;
+
+    /// An independent review found that C++ got a figure on a computer without a C++ compiler.
+    #[test]
+    fn a_version_that_is_not_there_has_no_figure() {
+        let scene = Scene::new(50, 0.5, 16);
+        let mut pictures = 0;
+        let mut first = |p: &mut dyn Painter| {
+            p.load(&scene.sprites);
+            assert!(p.draw(&scene.sprites, &scene.view));
+            pictures += 1
+        };
+        let there = || Some(Box::new(InRust::<Plain>::default()) as Box<dyn Painter>);
+        assert_eq!(anew(&|| None, &mut first), None);
+        // and neither has one that is gone after the first time
+        let left = Cell::new(1);
+        let once = || if left.replace(0) > 0 { there() } else { None };
+        assert_eq!(anew(&once, &mut first), None);
+        assert!(anew(&there, &mut first).is_some_and(|ms| ms > 0.0));
+        assert_eq!(pictures, 1 + 3)
+    }
 }

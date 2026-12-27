@@ -158,7 +158,7 @@ fn cost(title: &str, src: &str) {
         shortcuts::take(&mut short);
         let text = [check(src).unwrap(), short].map(|p| c::write(&p, "game.jk"));
         let mut ms = [vec![], vec![]];
-        let mut code = [0; 2];
+        let mut code = [None; 2];
         for round in 0..ROUNDS {
             for i in [round % 2, 1 - round % 2] {
                 let folder = Folder::new().unwrap();
@@ -167,13 +167,17 @@ fn cost(title: &str, src: &str) {
                 ms[i].push(from.elapsed().as_nanos() as f64 / 1e6);
                 // `size` says how many bytes are code, in the first column of its second line
                 let out = Command::new("size").arg(file).output().map(|o| String::from_utf8(o.stdout).unwrap());
-                let first = |s: String| s.lines().nth(1)?.split_whitespace().next()?.parse().ok();
-                code[i] = out.ok().and_then(first).unwrap_or(0)
+                let first = |s: String| s.lines().nth(1)?.split_whitespace().next()?.parse::<u64>().ok();
+                code[i] = out.ok().and_then(first)
             }
         }
         let [a, b] = ms.each_mut().map(|t| middle(t));
         let [c, d] = text.map(|t| t.len());
-        println!("| {title}, for {speed:?} | {c} → {d} | {a:.0} → {b:.0} | {} → {} |", code[0], code[1])
+        let code = match code {
+            [Some(long), Some(short)] => format!("{long} → {short}"),
+            _ => "not measured, because there is no `size` here".into(),
+        };
+        println!("| {title}, for {speed:?} | {c} → {d} | {a:.0} → {b:.0} | {code} |")
     }
 }
 
