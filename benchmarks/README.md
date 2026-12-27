@@ -27,6 +27,7 @@ Nanoseconds for one object in one tick: the median, and what 95% of the ticks st
 **Juke takes 1.4 to 7.4 times as long as the fastest native version:** 1.4 to 2.0 times for the sparks, 2.4 to 2.9 times for guards and mages, compared with the same guarantee, 2.8 times for the players, and 3.6 to 7.4 times for the crowd.
 
 - **"With links and undoing"** is the same guarantee as in Juke: a link can lead to somebody who is gone, and a step that fails can be undone. By hand, that costs 9 to 10%. So the guarantee is not what makes Juke slower here.
+- **Since then,** three shortcuts of the compiler have made the crowd 3.6 and 6.2 times as fast: 1.19 ns for each look with 100 enemies, and 0.61 with 1,000. That is 1.0 and 1.2 times as long as the fastest version. [shortcuts.md](../compiler/shortcuts.md) has these figures. The table above stays as it is, to compare with.
 - **The crowd** is new: enemies walk around each other, and towers aim at the nearest enemy. Everybody looks at everybody, so these loops grow fastest when a game gets fuller. With 1,000 enemies, Juke needs 4.5 ms for one tick.
 - **Compiled for editing,** Juke takes about twice as long for guards and mages, but 67 to 69 ns for each look in the crowd. That is 16 to 18 times as long as for playing. With 1,000 enemies, a tick takes 80 ms, so a game like that stutters while it is edited.
 - **Before #19,** which changed how turns are counted, guards and mages took 10.3 and 19.3 ns. Everything else took the same time as now, the sprites too.

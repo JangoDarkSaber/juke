@@ -76,7 +76,7 @@ For that, one thing has to be certain: **the answer in advance is the answer tha
 
 The loop is there twice: one by one, as it has always been, and many at once. The compiled code goes from one to the other and back, because asking many is not always worth it:
 
-- **Fewer than 28 are left.** Then one by one is as quick.
+- **Fewer than 28 are left,** or fewer than 16 if no root is needed. Then one by one is as quick.
 - **More than two of three pass.** Then it goes one by one for 32, and if that goes on, for up to 2,000, before it tries again.
 - **Turns often change the question.** Then there is a pause as well, which gets longer each time.
 - **The first half of the question is easy, and few pass it,** as in `if foe.asleep and (foe.place - place).length() < 1m`. Then only that half is asked at once, and the rest in the turn.
@@ -120,7 +120,7 @@ With GCC for both C++ and Juke, half of them take 2.1 instead of 3.1 times as lo
 
 So the first scene is under the threshold of 1.5. And compared with the crowds as most people would write them in Rust and C, with structs, Juke is faster now: 1.93 ns for each look next to 2.03 and 3.17 with 100 enemies, and 1.38 next to 1.70 and 2.99 with 1,000.
 
-**What is still missing in the crowd is mostly the root** in `gap.length() < room`. The fastest versions compare squares, and look twice only at whoever may be close. That is a shortcut of its own, and not in here. I tried it by rewriting the generated C on the way to the C compiler: on top of asking 32 at once, it makes the crowds 1.7 and 2.3 times as fast, and the gem game with 100 and 300 wolves 1.5 and 1.8 times. The crowds would then take 1.0 and 1.2 times as long as the fastest native version.
+**What is still missing in the crowd is mostly the root** in `gap.length() < room`. That is what the third shortcut is about. The figures here are without it.
 
 **How many at once?** 32 is as good as anything else in every row, or close to it:
 
@@ -143,12 +143,105 @@ So the first scene is under the threshold of 1.5. And compared with the crowds a
 
 Each loop that asks many at once costs 20 to 45 ms with clang and up to 60 with GCC, because it is there twice. **For editing, nothing changes.** Memory hardly does: every kind of object has room for 64 at first instead of 16, so a process that plays the gem game takes 4.9 instead of 4.8 MB. The painter needs 168 bytes for each sprite, as before.
 
+## The third one: distances without the root
+
+Many questions are about a distance, as in `gap.length() < room`, and nearly everybody is too far away. To see that, nobody needs a root: the square of the gap is at hand before it. So a loop that asks many at once first leaves out whoever is **too far away for certain**. Everybody else is asked the question itself, in their turn, as it is written, and only that answer counts.
+
+### Why comparing the squares is not enough
+
+A gap of 0.79999995 to one side and 0.00025 to the other has a square that is less than the one of 0.8. But its length, rounded to the 32 bits that a number in Juke has, is exactly 0.8. So it is not less than 0.8, and whoever compared the squares would give somebody a turn who has none. An independent experiment for the review of this shortcut found 122,048 such gaps among a million right at the limit. `tests/near.c` counts them again.
+
+So a square only says who is too far away. And that has to be certain, because whoever is left out is never asked again.
+
+### Why nobody is left out who passes
+
+What follows is in units of the last place of a number with 32 bits, one part in 16,777,216. It is the same for `<` and for `<=`.
+
+1. **Whoever passes has a square that is at most 2 units more than the limit's.** The length is worked out in 64 bits and then rounded to 32. If it comes out as the limit or less, it was at most half a step above the limit, and that is 1 unit at most. In the square, it counts twice.
+2. **Working the square out in 32 bits instead of 64 makes it at most 3 units larger.** There are three roundings one after the other, and each can add 1. That is enough for all numbers whose squares keep all of their digits. For smaller ones, no more than 2⁻¹⁴⁷ comes on top.
+3. **The limit's square gets 16 units of room, and 2⁻¹²⁰.** Three roundings can take 3 of these units away again, so 13 are left at least. Together, 1 and 2 need no more than 6.
+
+If the limit's square is too large for 32 bits, it is infinite, and nobody is left out. If something is no number at all, the comparison does not hold, so nobody is left out either, and the question decides.
+
+**What has been checked:** the first and the third step depend on nothing but the limit, so they were tried for every limit that there is, all 2,139,095,040 of them (`cargo test --test near -- --ignored`). For the second one, three billion gaps right at the limit were tried with GCC, and one billion with clang. They needed 5.6 units at most, and the hardest of them are in `tests/near.c`.
+
+### What it is taken for
+
+- `gap.length() < room`, and with `<=`, from either side, whatever the limit is.
+- Together with other questions, as in `foe.awake and gap.length() < room and foe != self`, if nothing else in it is much work.
+- With a name for the length, as in `let far = gap.length()`, if nothing of it has changed until it is asked for.
+
+Not for `>` and `>=`, where nearly everybody passes, and not within `or` and `not`. Then the loop asks as before. `juke steps FILE` says for every loop which way it goes.
+
+| What could go wrong | Why it does not | Where that is made sure |
+| --- | --- | --- |
+| Somebody is left out who passes | See above | `v_near` |
+| Somebody has a turn who does not pass | Whoever is not left out is asked the question itself, always | `C::sift`, `v_passes` |
+| The gap has changed since its length was worked out | Then the length is used as it is | `whose_length` |
+| The root is needed all the same, as in `far < 2m and far > 1m` | The quick question has to be less work than the real one, or it is not asked | `without_root` |
+| A recorded game, or the number of a program, changes | Neither the number nor what the game does depends on it. It is not there for editing | `Program::was` |
+
+### What it brings
+
+From 27 December 2026, as above. The first number is the median, and 95% of the ticks stay under the second one. "Before" asks 32 at once as well, with every root:
+
+| | Before | Without the root | Times as fast with clang 18 | With GCC 14 |
+| --- | --- | --- | --- | --- |
+| Everybody looks at everybody, 100 enemies, nanoseconds for each look | 1.89, 2.19 | 1.14, 1.36 | **1.7** | **1.7** |
+| The same with 1,000 enemies | 1.38, 1.42 | 0.60, 0.64 | **2.3** | **2.4** |
+| 1,000, and one in ten is close enough | 2.10, 2.14 | 1.25, 1.30 | **1.7** | **1.8** |
+| 1,000, and about half of them are | 2.72, 2.82 | 1.97, 2.08 | **1.4** | **1.3** |
+| 1,000, and all of them are | 3.19, 3.25 | 3.00, 3.03 | 1.1 | 1.0 |
+| 1,000, and each one is closer than all before | 2.99, 3.09 | 2.51, 2.57 | 1.2 | 1.2 |
+| A part that 16 kinds have, for each look | 2.16, 2.56 | 1.42, 1.76 | **1.5** | **1.6** |
+| The gem game as it is, with 3 wolves, microseconds for a whole tick | 0.36, 0.56 | 0.36, 0.56 | No difference | No difference |
+| With 30 wolves | 2.16, 2.69 | 1.76, 2.19 | 1.2 | 1.2 |
+| With 100 wolves | 17.5, 19.7 | 11.5, 12.7 | **1.5** | **1.5** |
+| With 300 wolves | 137, 154 | 76, 92 | **1.8** | **1.8** |
+
+**Small groups.** The quick question is so little work that it is worth asking from 16 on instead of 28. Nanoseconds for each look with clang:
+
+| Enemies | 9 | 12 | 16 | 20 | 24 | 28 | 40 | 64 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Before | 4.60 | 3.86 | 3.63 | 3.49 | 3.19 | 3.13 | 2.53 | 2.30 |
+| Without the root | 4.60 | 3.85 | 3.61 | 3.02 | 2.51 | 2.17 | 1.88 | 1.47 |
+
+**One case got slower:** a tower that looks for the closest of 20, and finds each of them closer than all before. Then everybody after it is asked again after every single look, and that is worth it for 1,000 but not for 20. It takes 3.46 instead of 3.28 ns with clang, and 95% of the ticks stay under 4.07 instead of 3.68. With GCC it is 3% slower. Everything else got quicker, or stayed the same but for 1 or 2% in both directions. Groups of less than 16 go one by one, as before.
+
+**Next to C and Rust,** in the same runs, everyone taking turns. How many times as long as the fastest native version Juke takes:
+
+| | One by one | 32 at once | Without the root | The same with GCC |
+| --- | --- | --- | --- | --- |
+| 20 enemies | 1.3 | 1.3 | **1.2** | **1.1** |
+| 100 enemies | 2.4 | 1.6 | **1.0** | **0.9** |
+| 1,000 enemies | 4.7 | 2.7 | **1.2** | **1.1** |
+
+The fastest ones are written by hand, with every value in an array of its own and 64 at a time, and they leave out whoever is too far away in the same way. With 20 enemies it is the simplest version, with structs. The fastest C does not get quick with GCC, which does not do several at once there, so with GCC it is Rust that Juke is compared with.
+
+### What it costs
+
+| | Milliseconds to compile for playing, clang | GCC | Bytes of machine code, clang | GCC |
+| --- | --- | --- | --- | --- |
+| The gem game | 933 → 942 (+1%) | 1,252 → 1,257 (+0.4%) | 51,456 → 51,408 | 60,097 → 60,273 (+0.3%) |
+| The enemies | 196 → 196 | 201 → 202 | 7,834 → 7,811 | 8,157 → 8,165 |
+| A small program with one such loop, the worst case | 135 → 139 (+3%) | 120 → 125 (+4%) | 5,530 → 5,635 (+2%) | 5,893 → 6,057 (+3%) |
+
+Each such loop asks one question in advance, as before, only another one. Memory stays the same, and so does everything about editing, because these loops are not there then.
+
+### Two decisions that rest on measurements
+
+- **32 bits and room, instead of 64 bits without.** The experiment that found the wrong answers compared the squares in 64 bits. Then no room is needed, and the argument is shorter. But only half as many fit into one instruction, and converting them costs something, too. It made the crowds 1.1 and 1.2 times as fast, and the gem game with 300 wolves 1.1 times, instead of 1.7, 2.3 and 1.8 times.
+- **Whoever may be near is always asked in the turn.** For the first half of a question it is worth asking all 32 the whole question if many pass. Here it is not, not even if half of them pass, because hardly anybody is asked in vain. So there is no second function for that, and less code.
+
+With 64 at once, groups of 1,000 would be 5 to 20% quicker, but groups of 20 to 31 would take 15 to 55% longer. It stays at 32.
+
 ## Who checks it
 
 1. **The model.** [tests/model](../tests/model/mod.rs) runs the form in between, and nothing else, as simply as it can be done. It runs a program before and after the shortcuts. At every shortcut it asks whether the link really leads to the row that the loop is at. And whoever was asked in advance is asked again in their turn, and has to get the same answer.
 2. **The compiled code itself.** With `Speed::Check`, somebody looks after all at every shortcut. If it leads to another place, or if an answer is another one, the program ends at once.
-3. **Random games** (`tests/busy.rs`, and `tests/many.rs` with loops that ask) are played in both of these ways, with and without shortcuts, and are the same after every tick in the last bit.
-4. **Wrong shortcuts.** `tests/shortcuts.rs` and `tests/many.rs` plant some and make sure that the model notices.
+3. **Random games** (`tests/busy.rs`, and `tests/many.rs` with loops that ask) are played in both of these ways, with and without shortcuts, and are the same after every tick in the last bit. `tests/near.rs` does so with distances right at the limit, few of them and many.
+4. **Wrong shortcuts.** `tests/shortcuts.rs`, `tests/many.rs` and `tests/near.rs` plant some and make sure that the model notices.
+5. **Mistakes in the compiler.** [tests/planted](../tests/planted) has a list of them, and names the test that has to notice each one. `cargo test --test planted -- --ignored --nocapture` plants them one after the other.
 
 **This is testing, and no proof.** It covers the programs that were run. A mistake in a rare case that nobody has played can still be there.
 
