@@ -50,7 +50,7 @@ And what it costs:
 | **A part that 8 kinds have, for playing** | 152 → 130 | **154 → 265 (+72%)** | 10,434 → 9,440 | **11,795 → 17,591 (+49%)** |
 | A part that 16 kinds have, for playing | 161 → 154 | 197 → 180 | 19,693 → 19,019 | 22,755 → 22,139 |
 
-**One case gets worse.** With GCC, for playing, a loop over a part that about eight kinds of objects have is copied for each kind. The loop is 1.8 times as fast, but it takes 0.1 seconds longer to compile, and there is more machine code. I tried two other ways to write it, and GCC made the same of them.
+**One case gets worse.** With GCC, for playing, a loop over a part that about eight kinds of objects have is copied for each kind, because GCC notices that the kind stays the same during a whole turn (`-fthread-jumps`). The loop is 1.8 times as fast, but it takes 0.1 seconds longer to compile, and there is more machine code. Two other ways to write the choice in C came out the same.
 
 Programs without a loop over everyone, such as the jump lab, the guards and the painter, become exactly the same C as before.
 
