@@ -667,3 +667,59 @@ object Home {
         "coin stands for something in a list. Change its fields, or write to its place, as in sprites[3] ="
     );
 }
+
+/// Code of a part in a list is told where in the list it is. Whoever it calls is told that only if it is in the list too.
+#[test]
+fn a_part_in_a_list_calls_a_part_of_somebody_else() {
+    let src = "part Life {
+    hp = 9
+    hits = 0
+    function hurt(by: number) { hp -= by }
+    function count() { hits += 1 }
+    function left(of: number) { return of * hp }
+}
+part Bite {
+    deep = 1
+    who: Sheep?
+    function sting() {
+        let sheep = who
+        if sheep {
+            sheep.life.hurt(deep)
+            sheep.life.count()
+            sheep.rest(1)
+            deep = sheep.life.left(2)
+            self.grow(100)
+            grow(1000)
+        }
+    }
+    function grow(by: number) { deep += by }
+}
+object Sheep {
+    tired = 0
+    life: Life
+    function rest(by: number) { tired += by }
+}
+object Wolf {
+    prey: Sheep?
+    bites: list of Bite
+    on update {
+        if bites.count == 0 {
+            bites.add(Bite(deep: 2))
+            bites.add(Bite(deep: 3, who: prey))
+        }
+        for each b in bites { b.sting() }
+        bites[0].sting()
+    }
+}";
+    for speed in [Speed::Edit, Speed::Play] {
+        let mut w =
+            World::new(src, Options { speed, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.message));
+        let (sheep, wolf) = (w.spawn("Sheep", "", 0).unwrap(), w.spawn("Wolf", "", 0).unwrap());
+        assert!(w.set(wolf, "prey", Value::Link(sheep)));
+        run(&mut w, 1);
+        // only the second bite has somebody: 9 - 3 are left, and twice that, and 1100
+        assert_eq!(["life.hp", "life.hits", "tired"].map(|f| num(&w, sheep, f)), [6.0, 1.0, 1.0], "{speed:?}");
+        assert_eq!(w.numbers_in(wolf, "bites.deep").unwrap(), [2.0, 1112.0]);
+        assert_eq!(said(&mut w), [""; 0])
+    }
+}
