@@ -12,9 +12,10 @@ struct C<'a> {
     file: String,
     /// The first task of each kind, in the list of all of them.
     tasks: Vec<usize>,
-    /// Functions that look a value up through a link, by the columns that it can be in, and whether that is a vector.
-    /// Those that only ask whether a link leads to one of several kinds have no column.
-    reach: BTreeMap<(Vec<(usize, usize)>, bool), usize>,
+    /// Functions that find a value, by the columns that it can be in, whether that is a vector, and whether the row is
+    /// known or has to be looked up through a link. Those that only ask whether a link leads to one of several kinds have
+    /// no column.
+    reach: BTreeMap<(Vec<(usize, usize)>, bool, bool), usize>,
     helpers: String,
     out: String,
     f: usize,
@@ -36,6 +37,9 @@ struct C<'a> {
     lent: Vec<Option<BTreeSet<usize>>>,
     /// While the places of the object's fields are known: those that have been asked for.
     fields: Option<BTreeSet<usize>>,
+    /// The loops over everyone around here, by the local for the link: which kinds they go through, and how C knows the kind
+    /// and the row that they are at.
+    rows: BTreeMap<usize, (Vec<usize>, String, String)>,
     /// Locals that are certain to be whole numbers here: how C can work them out without fractions, and how far from
     /// zero they can be at most.
     whole: BTreeMap<usize, (String, i64)>,
@@ -71,6 +75,7 @@ pub fn write(p: &Program, file: &str) -> String {
         in_loop: vec![false; p.funs.len()],
         lent: vec![Some(BTreeSet::new()); p.funs.len()],
         fields: None,
+        rows: BTreeMap::new(),
         whole: BTreeMap::new(),
     };
     loop {
@@ -199,16 +204,8 @@ fn code(s: Store) -> u8 {
 const MOST_WHOLE: i64 = 1 << 24;
 /// In how many places this local gets a value.
 fn set_in(b: &[Stmt], i: usize) -> usize {
-    let one = |s: &Stmt| match &s.kind {
-        St::Let(to, _) | St::Look(to, _) | St::Call(Some(to), _) => (*to == i) as usize,
-        St::Each { item: to, .. } | St::Count { state: [to, ..], .. } => (*to == i) as usize,
-        _ => 0,
-    };
+    let one = |s: &Stmt| s.kind.sets().contains(&i) as usize;
     b.iter().map(|s| one(s) + s.kind.inner().into_iter().map(|b| set_in(b, i)).sum::<usize>()).sum()
-}
-fn waits(b: &[Stmt]) -> bool {
-    let one = |s: &Stmt| matches!(s.kind, St::Wait(_) | St::Slide { .. });
-    b.iter().any(|s| one(s) || s.kind.inner().into_iter().any(waits))
 }
 fn local(f: &Fun, i: usize) -> String {
     format!("{}_{i}", f.locals[i].0)
@@ -493,7 +490,7 @@ impl C<'_> {
             }
             // a loop. One that waits begins again somewhere else, and knows nothing from before
             let all = std::slice::from_ref(s);
-            if waits(all) {
+            if any(all, &St::waits) {
                 self.stmt(s);
                 continue;
             }
@@ -662,30 +659,19 @@ impl C<'_> {
                     all.into_iter().map(one).collect()
                 };
                 let into = into.map(|i| format!("{} = ", self.local(i))).unwrap_or_default();
-                match &c.who {
-                    Who::Me => {
-                        let f = c.funs[0].1;
-                        let list = list(self, f, "row_") + &fields(self, f, "row_");
-                        self.line(line, &format!("{into}{}(w, b, row_{list}{args});", self.name(f)))
+                let one = |c: &mut Self, f: usize, row: &str| {
+                    let more = list(c, f, row) + &fields(c, f, row);
+                    format!("{into}{}(w, b, {row}{more}{args});", c.name(f))
+                };
+                let call = match &c.who {
+                    Who::Me => one(self, c.funs[0].1, "row_"),
+                    who => {
+                        let (_, kind, row) = self.find(who, line);
+                        let funs = c.funs.iter().map(|(k, f)| (k.expect("kind"), *f)).collect();
+                        self.by_kind(who, funs, &kind, line, |c, _, f| one(c, f, &row))
                     }
-                    Who::Link(l) => {
-                        let l = self.expr(l, line);
-                        let all: String = c
-                            .funs
-                            .iter()
-                            .map(|(k, f)| {
-                                let row = format!("v_row(w, {l})");
-                                let list = list(self, *f, &row) + &fields(self, *f, &row);
-                                format!(
-                                    "case {}: {into}{}(w, b, v_row(w, {l}){list}{args}); break; ",
-                                    k.expect("kind"),
-                                    self.name(*f)
-                                )
-                            })
-                            .collect();
-                        self.line(line, &format!("switch (v_kind(w, b, {l})) {{ {all}default: {} }}", gone(line)))
-                    }
-                }
+                };
+                self.line(line, &call);
                 if c.funs.iter().any(|f| self.p.funs[f.1].facts.ends) {
                     self.over()
                 }
@@ -794,8 +780,11 @@ impl C<'_> {
             }
             St::All { item, kinds, body } => {
                 self.states += 1;
-                let (n, item) = (self.states, self.local(*item));
+                let (n, id, item) = (self.states, *item, self.local(*item));
                 let all: String = kinds.iter().map(|k| format!("{k}, ")).collect();
+                let kind = if let [k] = kinds[..] { format!("{k}") } else { format!("k{n}_[j{n}_]") };
+                let row = format!("V_ROW({item}, {kind}, i{n}_)");
+                self.rows.insert(id, (kinds.clone(), kind, row));
                 self.line(
                     line,
                     &format!(
@@ -812,6 +801,7 @@ impl C<'_> {
                     self.out_of.push(None)
                 }
                 self.block(body);
+                self.rows.remove(&id);
                 self.out_of.pop();
                 self.put("}");
                 if kinds.len() > 1 {
@@ -1036,15 +1026,48 @@ impl C<'_> {
         line: u32,
         one: impl Fn(&Self, usize, usize, &str) -> String,
     ) -> String {
+        if let Who::Me = who {
+            return one(self, to[0].0, to[0].1, &format!("v_me(w, b, {}, row_)", to[0].0));
+        }
+        let (link, kind, _) = self.find(who, line);
+        self.by_kind(who, to.to_vec(), &kind, line, |c, k, i| one(c, k, i, &link))
+    }
+    /// Somebody else, in C: the link, the kind and the row. If nobody knows better, the last two have to be looked up.
+    fn find(&mut self, who: &Who, line: u32) -> (String, String, String) {
         match who {
-            Who::Me => one(self, to[0].0, to[0].1, &format!("v_me(w, b, {}, row_)", to[0].0)),
+            Who::Me => unreachable!("this one is always at hand"),
             Who::Link(l) => {
                 let l = self.expr(l, line);
-                let all: String =
-                    to.iter().map(|(k, i)| format!("case {k}: {} break; ", one(self, *k, *i, &l))).collect();
-                format!("switch (v_kind(w, b, {l})) {{ {all}default: {} }}", gone(line))
+                (l.clone(), format!("v_kind(w, b, {l})"), format!("v_row(w, {l})"))
+            }
+            Who::Row(i) => {
+                let (_, kind, row) = self.rows[i].clone();
+                (self.local(*i), kind, row)
             }
         }
+    }
+    /// Where a value is, for each kind that this loop goes through.
+    fn among(&self, i: usize, p: &Place, axis: usize) -> Vec<(usize, usize)> {
+        p.at.iter().filter(|a| self.rows[&i].0.contains(&a.0)).map(|a| (a.0, a.1 + axis)).collect()
+    }
+    /// Does one thing for each kind that somebody can be. Without a choice, there is nothing to ask.
+    fn by_kind(
+        &mut self,
+        who: &Who,
+        mut all: Vec<(usize, usize)>,
+        kind: &str,
+        line: u32,
+        mut one: impl FnMut(&mut Self, usize, usize) -> String,
+    ) -> String {
+        if let Who::Row(i) = who {
+            all.retain(|a| self.rows[i].0.contains(&a.0));
+            if let [(k, what)] = all[..] {
+                return one(self, k, what);
+            }
+        }
+        let all: String =
+            all.into_iter().map(|(k, what)| format!("case {k}: {} break; ", one(self, k, what))).collect();
+        format!("switch ({kind}) {{ {all}default: {} }}", gone(line))
     }
     /// What a list holds, in C and for the runtime.
     fn item(&self, p: &Place) -> (&'static str, &'static str) {
@@ -1104,7 +1127,14 @@ impl C<'_> {
             Who::Link(l) => {
                 let l = self.expr(l, line);
                 let at = p.at.iter().map(|a| (a.0, a.1 + axis)).collect();
-                format!("(*{}(w, b, {l}, {line}))", self.reach(at, false))
+                format!("(*{}(w, b, {l}, {line}))", self.reach(at, false, false))
+            }
+            Who::Row(i) => {
+                let (at, (_, kind, row)) = (self.among(*i, p, axis), self.find(&p.who, line));
+                match at[..] {
+                    [(k, c)] => format!("V_AT({}, {k}, {c})[{row}]", stored(self.p.kinds[k].columns[c].store)),
+                    _ => format!("(*{}(b, {kind}, {row}))", self.reach(at, false, true)),
+                }
             }
         }
     }
@@ -1114,7 +1144,7 @@ impl C<'_> {
             return format!("(v_kind(w, b, {l}) == {k})");
         }
         let n = self.reach.len();
-        let id = *self.reach.entry((kinds.iter().map(|k| (*k, usize::MAX)).collect(), false)).or_insert(n);
+        let id = *self.reach.entry((kinds.iter().map(|k| (*k, usize::MAX)).collect(), false, false)).or_insert(n);
         if id == n {
             let all: String = kinds.iter().map(|k| format!("case {k}: ")).collect();
             let _ = writeln!(
@@ -1124,30 +1154,33 @@ impl C<'_> {
         }
         format!("is{id}(w, b, {l})")
     }
-    fn reach(&mut self, at: Vec<(usize, usize)>, vec: bool) -> String {
+    /// A function that finds a value of somebody who can be of these kinds, through a link or in a row that is known.
+    fn reach(&mut self, at: Vec<(usize, usize)>, vec: bool, by_row: bool) -> String {
         let n = self.reach.len();
-        let id = *self.reach.entry((at.clone(), vec)).or_insert(n);
+        let id = *self.reach.entry((at.clone(), vec, by_row)).or_insert(n);
         if id == n {
             let store = stored(self.p.kinds[at[0].0].columns[at[0].1].store);
-            let get = |k: usize, c: usize| format!("V_AT({store}, {k}, {c})[v_row(w, l)]");
-            let all: String = at
-                .iter()
-                .map(|(k, c)| match vec {
-                    false => format!("    case {k}: return &{};\n", get(*k, *c)),
-                    true => format!(
-                        "    case {k}: return v_vec({}, {}, {});\n",
-                        get(*k, *c),
-                        get(*k, c + 1),
-                        get(*k, c + 2)
-                    ),
-                })
-                .collect();
+            let row = if by_row { "row" } else { "v_row(w, l)" };
+            let get = |k: usize, c: usize| format!("V_AT({store}, {k}, {c})[{row}]");
+            let give = |k: usize, c: usize| match vec {
+                false => format!("return &{};", get(k, c)),
+                true => format!("return v_vec({}, {}, {});", get(k, c), get(k, c + 1), get(k, c + 2)),
+            };
             let gives = if vec { "VVec ".to_string() } else { format!("{store} *") };
-            let _ = writeln!(
-                self.helpers,
-                "static inline {gives}at{id}(VWorld *w, const VBound *b, VLink l, int line) {{\n    switch (v_kind(w, b, l)) {{\n{all}    \
-                 default: w->rt->fault(w, line, V_GONE);\n    }}\n}}"
-            );
+            let whole = if by_row {
+                // it is certain to be one of them, so nobody has to ask whether it is the last one
+                let (last, others) = at.split_last().expect("a kind");
+                let others: String =
+                    others.iter().map(|(k, c)| format!("    if (kind == {k}) {}\n", give(*k, *c))).collect();
+                format!("(const VBound *b, int kind, int row) {{\n{others}    {}\n}}", give(last.0, last.1))
+            } else {
+                let all: String = at.iter().map(|(k, c)| format!("    case {k}: {}\n", give(*k, *c))).collect();
+                format!(
+                    "(VWorld *w, const VBound *b, VLink l, int line) {{\n    switch (v_kind(w, b, l)) {{\n{all}    default: \
+                     w->rt->fault(w, line, V_GONE);\n    }}\n}}"
+                )
+            };
+            let _ = writeln!(self.helpers, "static inline {gives}at{id}{whole}");
         }
         format!("at{id}")
     }
@@ -1168,12 +1201,16 @@ impl C<'_> {
             Expr::Local(i) => self.local(*i),
             Expr::Get(p) => self.place(p, 0, line),
             Expr::GetVec(p) => match &p.who {
-                Who::Me => {
-                    format!("v_vec({}, {}, {})", self.place(p, 0, line), self.place(p, 1, line), self.place(p, 2, line))
-                }
                 Who::Link(l) => {
                     let l = e!(l);
-                    format!("{}(w, b, {l}, {line})", self.reach(p.at.clone(), true))
+                    format!("{}(w, b, {l}, {line})", self.reach(p.at.clone(), true, false))
+                }
+                Who::Row(i) if self.among(*i, p, 0).len() > 1 => {
+                    let (at, (_, kind, row)) = (self.among(*i, p, 0), self.find(&p.who, line));
+                    format!("{}(b, {kind}, {row})", self.reach(at, true, true))
+                }
+                _ => {
+                    format!("v_vec({}, {}, {})", self.place(p, 0, line), self.place(p, 1, line), self.place(p, 2, line))
                 }
             },
             Expr::Vec(v) => format!("v_vec({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),

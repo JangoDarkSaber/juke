@@ -1,6 +1,6 @@
 //! A running game: the native world, and the versions of the code that it has been given.
 use crate::toolchain::{Folder, Library, Speed, compile};
-use crate::{c, check, ir};
+use crate::{c, check, ir, shortcuts};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex};
 
@@ -176,17 +176,20 @@ pub struct Kept {
     pub kinds: usize,
     pub texts: usize,
 }
-fn build(src: &str, file: &str, speed: Speed) -> Result<Code, Refusal> {
-    let p = check::check(src).map_err(|e| Refusal {
+fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
+    let mut p = check::check(src).map_err(|e| Refusal {
         code: true,
         line: e.at.line,
         col: e.at.col,
         message: e.message,
         ..Default::default()
     })?;
+    if how.shortcuts {
+        shortcuts::take(&mut p);
+    }
     let make = || {
         let folder = Folder::new()?;
-        let library = Library::open(&compile(&folder.0, "game", &c::write(&p, file), speed)?)?;
+        let library = Library::open(&compile(&folder.0, "game", &c::write(&p, &how.file), how.speed)?)?;
         // SAFETY: every game has this function, and it hands over a table that lives as long as the library.
         let game =
             unsafe { std::mem::transmute::<*mut c_void, extern "C" fn() -> *const c_void>(library.find("juke_game")) }(
@@ -235,10 +238,14 @@ pub struct Options {
     /// Whether a step that fails puts back what it changed. The reference runtime does not, so that comparisons with
     /// it have to turn this off. Games have no reason to.
     pub undo: bool,
+    /// Whether the compiler takes the shortcuts in shortcuts.rs. A game goes the same way without them, only slower. This
+    /// is for finding out whether a mistake is in one of them, and for measuring what they bring.
+    pub shortcuts: bool,
 }
 impl Default for Options {
     fn default() -> Options {
-        Options { hz: 60, max_tasks: 1024, max_objects: 65536, speed: Speed::Edit, file: "game.jk".into(), undo: true }
+        let (hz, max_tasks, max_objects, file) = (60, 1024, 65536, "game.jk".into());
+        Options { hz, max_tasks, max_objects, speed: Speed::Edit, file, undo: true, shortcuts: true }
     }
 }
 pub struct World {
@@ -263,7 +270,7 @@ impl World {
         if !(1..=1 << 24).contains(&how.max_objects) {
             return Err(wrong("a game has room for 1 to 16777216 objects"));
         }
-        let code = build(src, &how.file, how.speed)?;
+        let code = build(src, &how)?;
         let rt = runtime().map_err(|e| wrong(&e))?;
         // SAFETY: see above.
         let raw = unsafe {
@@ -299,7 +306,7 @@ impl World {
         } else {
             let code = match self.spare.take_if(|s| s.src == src) {
                 Some(spare) => spare,
-                None => build(src, &self.how.file, self.how.speed)?,
+                None => build(src, &self.how)?,
             };
             if let Err(why) = self.adopt(code.game) {
                 self.spare = Some(code);

@@ -18,6 +18,11 @@ name = "gameplay"
 path = "benchmarks/gameplay/main.rs"
 harness = false
 
+[[bench]]
+name = "shortcuts"
+path = "benchmarks/shortcuts.rs"
+harness = false
+
 [workspace]
 resolver = "3"
 members = [

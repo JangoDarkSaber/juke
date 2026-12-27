@@ -2,10 +2,11 @@
 //! tasks, effects and errors. Compiled code and the simple model in model/mod.rs play them side by side, and after
 //! every tick everything has to be the same, bit for bit. In some ticks the turns are nearly used up when the games begin,
 //! so that they stop in the middle, and both have to stop at the same turn. `GAMES=1000 cargo test -p juke --test busy` plays
-//! more of them, and `FROM=500` begins at another one.
+//! more of them, and `FROM=500` begins at another one. Most games are played with the compiler's shortcuts, and then the
+//! model and half of the compiled ones look at each of them whether it leads to the right place.
 #[path = "model/mod.rs"]
 mod model;
-use juke::{Link, Options, Speed, Value, World, check::check, ir};
+use juke::{Link, Options, Speed, Value, World, check::check, ir, shortcuts};
 use model::{Cell, Event, Id, Model, TURNS};
 
 struct Rng(u64);
@@ -365,8 +366,13 @@ impl Author<'_> {
             }
             13..16 if deep > 0 && self.loops < 2 => {
                 let (e, k) = (self.new_name("e"), self.r.below(3));
+                // sometimes the name stands for somebody else after the first line
+                let other = match k == friend && self.r.one_in(2) {
+                    true => format!("\nn0 += {e}.n1\nif other {{ {e} = other }}\n{e}.n1 += 1"),
+                    false => String::new(),
+                };
                 self.repeat(
-                    format!("for each {e} in all({}) {{", KINDS[k]),
+                    format!("for each {e} in all({}) {{{other}", KINDS[k]),
                     Some((e.clone(), k)),
                     None,
                     false,
@@ -442,8 +448,13 @@ impl Author<'_> {
                 let i = self.r.below(self.here.len());
                 let (e, k) = self.here[i].clone();
                 if k == friend {
-                    let how =
-                        self.r.pick(&["friends.remove(E)", "other = E", "if not friends.has(E) { friends.add(E) }"]);
+                    let how = self.r.pick(&[
+                        "friends.remove(E)",
+                        "other = E",
+                        "if not friends.has(E) { friends.add(E) }",
+                        // from here on, this name stands for somebody else
+                        "if other { E = other }",
+                    ]);
                     self.line(how.replace('E', &e))
                 }
             }
@@ -775,11 +786,12 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
     let (from, games) = (number("FROM", 0), number("GAMES", 25));
     let (mut ticks, mut turns, mut made, mut gone, mut tasks, mut said, mut refused, mut long, mut all_long) =
         (0, 0, 0, 0, 0, 0, 0, 0, 0);
+    let (mut by_row, mut looked_up) = (0, 0);
     for seed in from..from + games {
         let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mut near = Rng((seed + 1).wrapping_mul(0xd1b5_4a32_d192_ed03));
         let src = write_game(&mut r);
-        let program = match check(&src) {
+        let mut program = match check(&src) {
             Ok(p) => p,
             Err(e) => {
                 refused += 1;
@@ -794,9 +806,19 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
                 continue;
             }
         };
-        let speed = if seed % 4 == 0 { Speed::Play } else { Speed::Edit };
-        let world =
-            World::new(&src, Options { speed, ..Default::default() }).unwrap_or_else(|e| panic!("{}", e.message));
+        let speed = [Speed::Play, Speed::Check, Speed::Edit, Speed::Check][seed as usize % 4];
+        // sometimes only one of the two takes the shortcuts, so that every way is held against every other
+        let (in_model, shortcuts) = (seed % 5 != 0, seed % 7 != 0);
+        if in_model {
+            for l in shortcuts::take(&mut program) {
+                match l.by_row {
+                    Ok(n) => by_row += n,
+                    Err(_) => looked_up += 1,
+                }
+            }
+        }
+        let world = World::new(&src, Options { speed, shortcuts, ..Default::default() })
+            .unwrap_or_else(|e| panic!("{}", e.message));
         let mut g = Pair { model: Model::new(program, 60), world };
         for i in 0..7 {
             let kind = KINDS[i % 3];
@@ -868,8 +890,9 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
         }
     }
     println!(
-        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {long} steps and {all_long} more ran too long, {refused} games refused"
+        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {long} steps and {all_long} more ran too long, {refused} games refused. {by_row} places read by row, and {looked_up} loops look everybody up"
     );
     assert!(refused * 5 <= games, "{refused} of {games} were not right");
     assert!(games < 25 || long > 100 && all_long > 100, "{long} and {all_long}");
+    assert!(games < 25 || by_row > 100 && looked_up > 0, "{by_row} and {looked_up}");
 }

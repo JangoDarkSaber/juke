@@ -92,6 +92,8 @@ struct Frame {
     at: usize,
     locals: Vec<V>,
     loops: Vec<(Vec<V>, usize)>,
+    /// For every loop over everyone, by the local for the link: the kind and the row that it is at in this step.
+    rows: BTreeMap<usize, (usize, usize)>,
 }
 /// One thing to do. Loops and branches have become jumps.
 enum Do {
@@ -426,6 +428,14 @@ impl Model {
                 assert!(self.exists(id), "the checker has promised that somebody is here");
                 id
             }
+            // somebody has taken a shortcut. It is only right if the link leads to the very row that the loop is at
+            Who::Row(i) => {
+                let V::Link(id) = f.locals[*i] else { panic!("a link") };
+                let (kind, row) = *f.rows.get(i).expect("the loop is at somebody in this step");
+                let there = self.s.seats.iter().filter(|s| s.1 == kind).nth(row);
+                assert!(there == Some(&(id, kind)) && self.exists(id), "the link leads to another row");
+                id
+            }
         }
     }
     fn seat(&self, f: &Frame, p: &Place) -> (Id, usize) {
@@ -633,13 +643,15 @@ impl Model {
         };
         let mut locals: Vec<V> = self.p.funs[fun].locals.iter().map(|l| zero(&l.1)).collect();
         locals[..args.len()].copy_from_slice(&args);
-        Frame { me, code: self.code[fun].clone(), at: 0, locals, loops: vec![] }
+        Frame { me, code: self.code[fun].clone(), at: 0, locals, loops: vec![], rows: BTreeMap::new() }
     }
     fn over(&self) -> bool {
         self.running.is_some_and(|id| !self.s.tasks.iter().any(|t| t.id == id && !t.done))
     }
     fn exec(&mut self, f: &mut Frame, clock: &mut Option<(i64, i64)>) -> Res<Out> {
         let code = f.code.clone();
+        // this is another step, so nobody has to be where he was in the one before
+        f.rows.clear();
         while f.at < code.len() {
             f.at += 1;
             match &code[f.at - 1] {
@@ -688,6 +700,7 @@ impl Model {
                         continue;
                     };
                     self.turn().map_err(|why| (*line, why))?;
+                    f.rows.insert(*item, (*kind, f.loops[*id].1));
                     f.loops[*id].1 += 1;
                     if who <= last && self.exists(who) {
                         f.locals[*item] = V::Link(who);
