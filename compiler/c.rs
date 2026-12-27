@@ -12,10 +12,8 @@ struct C<'a> {
     file: String,
     /// The first task of each kind, in the list of all of them.
     tasks: Vec<usize>,
-    /// Functions that find a value, by the columns that it can be in, whether that is a vector, and whether the row is
-    /// known or has to be looked up through a link. Those that only ask whether a link leads to one of several kinds have
-    /// no column.
-    reach: BTreeMap<(Vec<(usize, usize)>, bool, bool), usize>,
+    /// Functions that find a value or look at a link, by what they have to do.
+    reach: BTreeMap<Reach, usize>,
     helpers: String,
     out: String,
     f: usize,
@@ -48,6 +46,9 @@ struct C<'a> {
 const FEW: usize = 8;
 /// By kind and column.
 type Lists = BTreeSet<(usize, usize)>;
+/// The columns that a value can be in, whether that is a vector, and whether the row is known or has to be looked up through
+/// a link. If it is only about where a link leads to, there are no columns.
+type Reach = (Vec<(usize, usize)>, bool, bool);
 
 /// Writes the whole game as one C file. `file` is what a debugger should call the Juke source.
 pub fn write(p: &Program, file: &str) -> String {
