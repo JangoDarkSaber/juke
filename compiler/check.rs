@@ -1897,7 +1897,9 @@ impl<'a> Checker<'a> {
                     }
                     Ty::Part(_) => {
                         let (who, seats) = self.whose(b, on, &g, f.at)?;
-                        Ok((who, seats, n.clone(), mine))
+                        // `self` is in the list, but not a part that somebody else has
+                        let at = mine.filter(|_| seats.iter().all(Seat::is_item));
+                        Ok((who, seats, n.clone(), at))
                     }
                     t => fail(format!("{} has nothing called {n}", t.show()), f.at),
                 }
