@@ -7,8 +7,9 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 | Step | File | Knows about C |
 | --- | --- | --- |
 | Text to tree | `syntax.rs` | No |
-| Names, types, units, who may have left, what each function changes | `check.rs` | No |
+| Names, types, units, who may have left | `check.rs` | No |
 | The form in between: every name found, every step in order | `ir.rs` | No |
+| What is certain about each function: what it reads and changes, whether it can fail. [facts.md](facts.md) says who goes by it, and how something new gets in | `facts.rs` | No |
 | Making that form faster, where it is certain that nobody can notice. [shortcuts.md](shortcuts.md) says how it becomes certain | `shortcuts.rs` | No |
 | That form to C | `c.rs` | Yes |
 | Finding and running the C compiler, and loading what comes out | `toolchain.rs` | Yes |
@@ -46,6 +47,7 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 `cargo test` in the root of the repository. The tests in `tests/` only use what the crate offers to everyone.
 
 - `tests/model` is a second implementation that is as simple as it can be, and copies the whole world before every step. `tests/busy.rs` writes random games and holds the compiled code against it after every tick, bit for bit. `GAMES=1000` plays more.
+- `tests/facts.rs` says what the facts of small programs have to be, and plays random functions that call each other. The model holds everything that it does against the facts, here and in every other test that uses it.
 - `tests/shortcuts.rs` plays games with the shortcuts and without, and tries everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
 - `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
 - `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.
