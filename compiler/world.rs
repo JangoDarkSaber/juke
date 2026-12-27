@@ -1,6 +1,6 @@
 //! A running game: the native world, and the versions of the code that it has been given.
 use crate::toolchain::{Folder, Library, Speed, compile};
-use crate::{c, check, ir, shortcuts};
+use crate::{c, check, facts, ir, shortcuts};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex};
 
@@ -184,6 +184,9 @@ fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
         message: e.message,
         ..Default::default()
     })?;
+    if !how.facts {
+        facts::forget(&mut p)
+    }
     if how.shortcuts {
         shortcuts::take(&mut p);
     }
@@ -241,11 +244,16 @@ pub struct Options {
     /// Whether the compiler takes the shortcuts in shortcuts.rs. A game goes the same way without them, only slower. This
     /// is for finding out whether a mistake is in one of them, and for measuring what they bring.
     pub shortcuts: bool,
+    /// Whether the compiler goes by what it has found out about each function (facts.rs). Without, everything that a function
+    /// could do counts as something that it does. That is for finding mistakes as well. A game goes the same way, only
+    /// slower, and an edit has to wait for a task more often. A loop over a list also counts its copy more often, so a step
+    /// that nearly runs too long can stop earlier.
+    pub facts: bool,
 }
 impl Default for Options {
     fn default() -> Options {
         let (hz, max_tasks, max_objects, file) = (60, 1024, 65536, "game.jk".into());
-        Options { hz, max_tasks, max_objects, speed: Speed::Edit, file, undo: true, shortcuts: true }
+        Options { hz, max_tasks, max_objects, speed: Speed::Edit, file, undo: true, shortcuts: true, facts: true }
     }
 }
 pub struct World {

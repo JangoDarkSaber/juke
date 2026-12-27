@@ -1,4 +1,5 @@
-//! The syntax tree to the intermediate form: names, types, units, what may be gone, and what each function changes.
+//! The syntax tree to the intermediate form: names, types, units, and who may be gone.
+use crate::facts;
 use crate::ir::{self, Act, First, Op, Place, Role, Store, Who};
 use crate::syntax::{At, Ex, Expr, Fun, FunKind, Name, Over, Res, St, Stmt, Thing, Type, fail, parse};
 use std::collections::{BTreeMap, BTreeSet};
@@ -243,7 +244,8 @@ struct Body<'a> {
     gives: Option<Option<Ty>>,
     returned: bool,
     loops: Vec<Loop>,
-    facts: ir::Facts,
+    /// It says `goal = foe.health`. See `ir::Program::names_parts`.
+    names_part: bool,
 }
 /// Who is certain to be there wherever a loop goes on with its next turn, and wherever it is left.
 #[derive(Clone, Default)]
@@ -372,7 +374,7 @@ pub fn check(src: &str) -> Res<ir::Program> {
         }
     }
     let mut out = c.out;
-    work_out(&mut out);
+    facts::find(&mut out);
     Ok(out)
 }
 /// Names that always mean the same. The functions are only taken as functions: a field can be called `max`.
@@ -380,69 +382,6 @@ const FIXED: [&str; 6] = ["self", "owner", "true", "false", "none", "dt"];
 const BUILT: [&str; 7] = ["min", "max", "lerp", "vec", "say", "cue", "all"];
 fn named(n: &str) -> Option<Ty> {
     NAMED.iter().find(|x| x.0 == n).map(|x| x.1.clone())
-}
-
-/// What each function changes, whether it can fail, and who gets to it. Goes round until nothing new turns up.
-fn work_out(p: &mut ir::Program) {
-    let calls: Vec<Vec<usize>> = p.funs.iter().map(|f| called(&f.body)).collect();
-    loop {
-        let mut again = false;
-        for (f, all) in calls.iter().enumerate() {
-            for g in all {
-                let from = p.funs[*g].facts.clone();
-                let to = &mut p.funs[f].facts;
-                let before = (to.uses.len(), to.changes.len(), to.can_fail, to.alone, to.ends);
-                to.uses.extend(from.uses);
-                to.changes.extend(from.changes);
-                to.can_fail |= from.can_fail;
-                to.alone &= from.alone;
-                to.ends |= from.ends;
-                again |= before != (to.uses.len(), to.changes.len(), to.can_fail, to.alone, to.ends)
-            }
-        }
-        if !again {
-            break;
-        }
-    }
-    let starts: Vec<Vec<usize>> =
-        (0..p.funs.len()).map(|f| [&calls[f][..], &started(p, &p.funs[f].body)].concat()).collect();
-    for f in 0..p.funs.len() {
-        let (mut todo, mut seen) = (vec![f], BTreeSet::from([f]));
-        while let Some(g) = todo.pop() {
-            let uses = p.funs[g].facts.uses.clone();
-            p.funs[f].facts.reaches.extend(uses);
-            todo.extend(starts[g].iter().filter(|g| seen.insert(**g)))
-        }
-    }
-    let steps: Vec<usize> = p
-        .kinds
-        .iter()
-        .flat_map(|k| k.update.into_iter().chain(k.touches.iter().map(|t| t.1)).chain(k.tasks.iter().map(|t| t.fun)))
-        .collect();
-    for s in steps.into_iter().filter(|s| p.funs[*s].facts.can_fail).collect::<Vec<_>>() {
-        let mut todo = vec![s];
-        while let Some(f) = todo.pop() {
-            if !std::mem::replace(&mut p.funs[f].facts.undo, true) {
-                todo.extend(&calls[f])
-            }
-        }
-    }
-}
-fn started(p: &ir::Program, b: &[ir::Stmt]) -> Vec<usize> {
-    b.iter()
-        .flat_map(|s| match &s.kind {
-            ir::St::Do(Act::Start(_, to, _)) => to.iter().map(|(k, i)| p.kinds[*k].tasks[*i].fun).collect(),
-            s => s.inner().into_iter().flat_map(|b| started(p, b)).collect::<Vec<_>>(),
-        })
-        .collect()
-}
-fn called(b: &[ir::Stmt]) -> Vec<usize> {
-    b.iter()
-        .flat_map(|s| match &s.kind {
-            ir::St::Call(_, c) => c.funs.iter().map(|f| f.1).collect(),
-            s => s.inner().into_iter().flat_map(called).collect::<Vec<_>>(),
-        })
-        .collect()
 }
 
 impl<'a> Checker<'a> {
@@ -682,6 +621,9 @@ impl<'a> Checker<'a> {
                 line: from.line,
             })
         }
+        if axes.len() > 1 {
+            self.out.vectors.insert((k, at));
+        }
         self.fields.insert((k, name), Known { ty, at, list: None, tuning });
         Ok(())
     }
@@ -755,7 +697,7 @@ impl<'a> Checker<'a> {
             gives: None,
             locals: vec![],
             body: vec![],
-            facts: ir::Facts::default(),
+            facts: facts::none(),
         });
         self.done.insert(key.clone(), (id, None));
         self.busy.push(key.clone());
@@ -770,7 +712,7 @@ impl<'a> Checker<'a> {
             gives: None,
             returned: false,
             loops: vec![],
-            facts: ir::Facts { alone: !seat.is_item(), ..Default::default() },
+            names_part: false,
         };
         if f.kind == FunKind::On {
             let takes = match &*f.name {
@@ -811,10 +753,9 @@ impl<'a> Checker<'a> {
         fun.gives = gives.as_ref().map(Ty::ir);
         fun.locals = b.locals;
         fun.body = body;
-        let itself = fun.facts.calls_itself;
-        fun.facts = b.facts;
-        fun.facts.calls_itself = itself;
-        fun.facts.can_fail |= itself;
+        if b.names_part {
+            self.out.names_parts.insert(id);
+        }
         self.done.insert(key, (id, gives.clone()));
         Ok((id, gives))
     }
@@ -978,8 +919,7 @@ impl<'a> Checker<'a> {
                     return Ok(());
                 }
                 let place = t.place.expect("place");
-                b.touch(&place, matches!(t.ty, Ty::Vec(..)), true);
-                self.moves(b, &place, out, line);
+                self.moves(&place, out, line);
                 put(out, if matches!(t.ty, Ty::Vec(..)) { ir::St::SetVec(place, v.x) } else { ir::St::Set(place, v.x) })
             }
             St::If(c, yes, no) => {
@@ -1051,19 +991,10 @@ impl<'a> Checker<'a> {
                     let [distance, time]: [ir::Expr; 2] = args.try_into().expect("two");
                     let state = [ir::Ty::Count, ir::Ty::Count, ir::Ty::Vec, ir::Ty::Num, ir::Ty::Num]
                         .map(|t| b.local("slide", t));
-                    b.facts.can_fail = true;
-                    let k = b.seat.kind;
-                    for (c, column) in self.out.kinds[k].columns.iter().enumerate() {
-                        if matches!(column.role, Role::Push | Role::Moves) {
-                            b.facts.uses.insert((k, c));
-                            b.facts.changes.insert((k, c));
-                        }
-                    }
                     put(out, ir::St::Slide { distance, time, body: first, state })
                 } else {
                     let v = self.value(b, x, out)?;
                     self.fits(&Ty::Num(0, 1), &v.ty, x.at, "wait")?;
-                    b.may_fail(&v.x);
                     put(out, ir::St::Wait(v.x))
                 }
                 b.lent.clear();
@@ -1086,7 +1017,6 @@ impl<'a> Checker<'a> {
                 if let ir::Expr::Local(_) = g.x {
                     b.needed.insert(path.clone());
                 }
-                b.facts.can_fail = true;
                 let kinds = self.kinds_of(&g.ty);
                 put(out, ir::St::Needs(g.x, kinds))
             }
@@ -1115,9 +1045,6 @@ impl<'a> Checker<'a> {
                     params = g.params.iter().map(|p| self.ty(&p.1)).collect::<Res<_>>()?
                 }
                 let args = if is_start { self.args(b, &name, args, &params, x.at, out)? } else { vec![] };
-                b.facts.can_fail = true;
-                b.facts.alone = false;
-                b.facts.ends = true;
                 put(out, ir::St::Do(if is_start { Act::Start(who, to, args) } else { Act::Stop(who, to) }))
             }
             St::Do(x) if matches!(x.kind, Ex::Make(..)) => {
@@ -1133,8 +1060,6 @@ impl<'a> Checker<'a> {
                     return fail(format!("destroy takes an object, but this is {}", g.ty.show()), x.at);
                 }
                 self.must_be_here(b, x, &g, x.at)?;
-                b.facts.can_fail = true;
-                b.facts.alone = false;
                 put(out, ir::St::Do(Act::Destroy(g.x)))
             }
             St::Break | St::Continue => {
@@ -1220,7 +1145,6 @@ impl<'a> Checker<'a> {
                                     Ok((item, body))
                                 })?
                                 .0;
-                            b.facts.alone = false;
                             put(out, ir::St::Items { item, list, body });
                             return Ok(());
                         }
@@ -1245,8 +1169,6 @@ impl<'a> Checker<'a> {
                     b.here.remove(&**n);
                     Ok((item, body))
                 })?;
-                b.facts.uses.extend(kinds.iter().map(|k| (*k, ir::ANY)));
-                b.facts.alone = false;
                 put(
                     out,
                     match list {
@@ -1262,7 +1184,6 @@ impl<'a> Checker<'a> {
     fn set_item(&mut self, b: &mut Body<'a>, (to, mut t): (&Expr, Got), op: &str, x: &Expr, out: &mut Pre) -> Res<()> {
         let (name, line) = (text(to), to.at.line);
         let item = t.item.clone().expect("item");
-        b.facts.can_fail = true;
         if let Ty::Item(n) = &t.ty {
             if !matches!(to.kind, Ex::At(..)) {
                 let how = format!(
@@ -1274,7 +1195,6 @@ impl<'a> Checker<'a> {
                 return fail(format!("{op} needs numbers, but {name} is {}", t.ty.show()), to.at);
             }
             let values = self.whole(b, n, x, out)?;
-            b.touch(&item.list, false, true);
             out.push(ir::Stmt { line, kind: ir::St::PutItem { list: item.list, at: Some(item.at), values } });
             return Ok(());
         }
@@ -1294,7 +1214,6 @@ impl<'a> Checker<'a> {
             v = self.arithmetic(op, t, v, to.at)?
         }
         self.fits(&ty, &v.ty, x.at, &name)?;
-        b.touch(&item.list, false, true);
         if ty.who().is_some() {
             b.forget(&name.rsplit('.').next().map(Name::from).into_iter().collect())
         }
@@ -1390,8 +1309,6 @@ impl<'a> Checker<'a> {
                 b.needed.retain(|h| needed.contains(h))
             }
             b.returned = false;
-            // a loop has a limit, and going past it is an error
-            b.facts.can_fail = true;
             return Ok((done, !l.left.is_empty()));
         }
     }
@@ -1431,24 +1348,17 @@ impl<'a> Checker<'a> {
             }
             given.push((at, g))
         }
-        b.facts.uses.insert((kind, ir::ANY));
-        b.facts.can_fail = true;
-        b.facts.alone = false;
-        let given: Vec<_> = given.into_iter().map(|(at, g)| (at, matches!(g.ty, Ty::Vec(..)), g.x)).collect();
-        for (at, vec, _) in &given {
-            b.facts.uses.extend((0..if *vec { 3 } else { 1 }).map(|i| (kind, at + i)))
-        }
+        let given = given.into_iter().map(|(at, g)| (at, matches!(g.ty, Ty::Vec(..)), g.x)).collect();
         let into = b.local("new", ir::Ty::Link);
         out.push(ir::Stmt { line: x.at.line, kind: ir::St::Make { into, kind, given } });
         Ok(Got::new(Ty::Link(name.clone()), ir::Expr::Local(into)))
     }
     /// A body that gameplay code moves has to be moved from then on.
-    fn moves(&self, b: &mut Body, p: &Place, out: &mut Pre, line: u32) {
+    fn moves(&self, p: &Place, out: &mut Pre, line: u32) {
         let role = |a: &(usize, usize)| self.out.kinds[a.0].columns[a.1].role;
         if p.at.iter().any(|a| matches!(role(a), Role::Velocity | Role::Gravity)) {
             let at = |k: usize| self.out.kinds[k].columns.iter().position(|c| c.role == Role::Moves).expect("body");
             let to = Place { who: p.who.clone(), at: p.at.iter().map(|a| (a.0, at(a.0))).collect() };
-            b.touch(&to, false, true);
             out.push(ir::Stmt { line, kind: ir::St::Set(to, ir::Expr::Bool(true)) })
         }
     }
@@ -1536,8 +1446,6 @@ impl<'a> Checker<'a> {
                 let (list, names) = b.lend(g, out, x.at.line);
                 let index = self.args(b, "[ ]", std::slice::from_ref(i), &[Ty::Num(0, 0)], x.at, out)?.remove(0);
                 let into = b.local("at", ir::Ty::Count);
-                b.facts.can_fail = true;
-                b.facts.alone = false;
                 out.push(ir::Stmt { line: x.at.line, kind: ir::St::Find { into, list: list.clone(), index } });
                 let mut got = Got::new(if let Ty::Part(n) = *of { Ty::Item(n) } else { *of }, I::Nobody);
                 got.item = Some(ir::Item { list, at: I::Local(into), field: None });
@@ -1554,8 +1462,6 @@ impl<'a> Checker<'a> {
                 if kinds.is_empty() {
                     return fail(format!("all takes an object or a part, but this is {}", ty.show()), on.at);
                 }
-                b.facts.uses.extend(kinds.iter().map(|k| (*k, ir::ANY)));
-                b.facts.alone = false;
                 Got::new(Ty::Num(0, 0), I::HowMany(kinds))
             }
             Ex::Dot(on, f) => {
@@ -1688,7 +1594,6 @@ impl<'a> Checker<'a> {
                 match g.ty {
                     Ty::Bool => Ok((g.x, (vec![], vec![]))),
                     Ty::Link(_) | Ty::Maybe(_) => {
-                        b.facts.alone = false;
                         let kinds = self.kinds_of(&g.ty);
                         Ok((I::Exists(Box::new(g.x), kinds), (g.path.into_iter().collect(), vec![])))
                     }
@@ -1745,12 +1650,12 @@ impl<'a> Checker<'a> {
                     );
                 }
                 let path = format!("self.{}{n}", b.seat.prefix);
-                self.field(b, Who::Me, &[key], path)
+                self.field(Who::Me, &[key], path)
             }
         })
     }
     /// A field of one object, or of each kind of object that it can be.
-    fn field(&self, b: &mut Body, who: Who, keys: &[(usize, String)], path: String) -> Got {
+    fn field(&self, who: Who, keys: &[(usize, String)], path: String) -> Got {
         use ir::Expr as I;
         let k = self.fields[&keys[0]].clone();
         if let Some(list) = k.list {
@@ -1762,9 +1667,6 @@ impl<'a> Checker<'a> {
         }
         let place = Place { who, at: keys.iter().map(|k| (k.0, self.fields[k].at)).collect() };
         let vec = matches!(k.ty, Ty::Vec(..));
-        if !matches!(k.ty, Ty::Part(_)) {
-            b.touch(&place, vec, false)
-        }
         let x = if vec { I::GetVec(place.clone()) } else { I::Get(place.clone()) };
         Got { place: Some(place), path: Some(path), names: keys.to_vec(), tuning: k.tuning, ..Got::new(k.ty, x) }
     }
@@ -1788,10 +1690,7 @@ impl<'a> Checker<'a> {
                 Ok(Got::new(ty, I::Axis(Box::new(g.x), i)))
             }
             Ty::Lib("Button") if &**f == "pressed" => Ok(Got::new(Ty::Bool, g.x)),
-            Ty::List(_) if &**f == "count" => {
-                b.facts.alone = false;
-                Ok(Got::new(Ty::Num(0, 0), I::Length(g.place.expect("place"))))
-            }
+            Ty::List(_) if &**f == "count" => Ok(Got::new(Ty::Num(0, 0), I::Length(g.place.expect("place")))),
             Ty::List(_) => fail(format!("a list has no {f}. {}", use_list(&g.ty)), at),
             Ty::Item(n) => {
                 let keys: Vec<_> = g.names.iter().map(|(k, p)| (*k, format!("{p}{f}"))).collect();
@@ -1808,7 +1707,7 @@ impl<'a> Checker<'a> {
                 if !keys.iter().all(|k| self.fields.contains_key(k)) || matches!(&**f, "push" | "moves") {
                     return fail(format!("{} has no {f}", g.ty.show()), at);
                 }
-                Ok(self.field(b, who, &keys, path))
+                Ok(self.field(who, &keys, path))
             }
             Ty::Link(n) | Ty::Maybe(n) => {
                 self.must_be_here(b, on, &g, at)?;
@@ -1819,10 +1718,9 @@ impl<'a> Checker<'a> {
                 if !keys.iter().all(|k| self.fields.contains_key(k)) {
                     return fail(format!("{} has no {f}", one(n)), at);
                 }
-                b.facts.can_fail = true;
-                b.facts.alone = false;
-                let who = Who::Link(Box::new(g.x.clone()));
-                Ok(self.field(b, who, &keys, path))
+                let got = self.field(Who::Link(Box::new(g.x.clone())), &keys, path);
+                b.names_part |= matches!(got.ty, Ty::Part(_));
+                Ok(got)
             }
             t => fail(format!("{} has no {f}", t.show()), at),
         }
@@ -1891,8 +1789,6 @@ impl<'a> Checker<'a> {
                             out.push(ir::Stmt { line: f.at.line, kind: ir::St::Let(i, g.x) });
                             g.x = ir::Expr::Local(i)
                         }
-                        b.facts.can_fail = true;
-                        b.facts.alone = false;
                         Ok((Who::Link(Box::new(g.x)), self.seats(&t), n.clone(), None))
                     }
                     Ty::Part(_) => {
@@ -1976,12 +1872,10 @@ impl<'a> Checker<'a> {
                     Got::new(Ty::Vec(m, s), I::Vec(Box::new(all.try_into().expect("three"))))
                 }
                 ("say", 1) if got[0].ty == Ty::Text => {
-                    b.facts.alone = false;
                     act(out, Act::Say(all[0].clone()));
                     return Ok(None);
                 }
                 ("cue", 1) if got[0].ty == Ty::Text => {
-                    b.facts.alone = false;
                     act(out, Act::Cue(all[0].clone()));
                     return Ok(None);
                 }
@@ -2028,9 +1922,6 @@ impl<'a> Checker<'a> {
                         }
                         let (list, _) = b.lend(g, out, line);
                         let values = self.whole(b, t, x, out)?;
-                        b.facts.alone = false;
-                        b.facts.can_fail = true;
-                        b.touch(&list, false, true);
                         out.push(ir::Stmt { line, kind: ir::St::PutItem { list, at: None, values } });
                         return Ok(None);
                     }
@@ -2044,16 +1935,12 @@ impl<'a> Checker<'a> {
                 };
                 let place = g.place.expect("place");
                 let mut args = self.args(b, n, args, want, at, out)?;
-                b.facts.alone = false;
                 if &**n == "has" {
                     return Ok(Some(Got::new(Ty::Bool, I::Has(place, Box::new(args.remove(0))))));
                 }
                 if wanted {
                     return fail(format!("{n} gives nothing back"), at);
                 }
-                b.touch(&place, false, true);
-                // a list can only be so long
-                b.facts.can_fail |= matches!(&**n, "add" | "resize");
                 act(
                     out,
                     match &**n {
@@ -2089,10 +1976,6 @@ impl<'a> Checker<'a> {
                 let mut a = args.into_iter();
                 let mut arg = || a.next().expect("argument");
                 let read = |x| Ok(Some(Got::new(if &**n == "amount" { PLAIN } else { Ty::Bool }, x)));
-                b.touch(&place, false, !matches!(&**n, "within" | "finished" | "is_on" | "amount"));
-                if matches!(l, "Boost" | "Flag") {
-                    b.facts.alone = false
-                }
                 let name = |x: I| match x {
                     I::Text(t) => Ok(t),
                     _ => fail("the name of an effect has to be written here", at),
@@ -2104,30 +1987,12 @@ impl<'a> Checker<'a> {
                     "amount" => return read(I::Amount(place)),
                     "restart" => Act::Restart(place),
                     "clear" => Act::Clear(place),
-                    "start" => {
-                        let d = arg();
-                        b.may_fail(&d);
-                        Act::Countdown(place, d)
-                    }
-                    "add" => {
-                        let (t, by, d) = (name(arg())?, arg(), arg());
-                        b.may_fail(&d);
-                        Act::AddBoost(place, t, by, d)
-                    }
+                    "start" => Act::Countdown(place, arg()),
+                    "add" => Act::AddBoost(place, name(arg())?, arg(), arg()),
                     "hold" if l == "Boost" => Act::HoldBoost(place, name(arg())?, arg()),
                     "hold" => Act::Hold(place),
                     _ => {
-                        for i in 0..3 {
-                            b.touch(
-                                &Place {
-                                    who: place.who.clone(),
-                                    at: place.at.iter().map(|p| (p.0, p.1 + i)).collect(),
-                                },
-                                false,
-                                true,
-                            )
-                        }
-                        self.moves(b, &place, out, line);
+                        self.moves(&place, out, line);
                         Act::Run(place, arg())
                     }
                 };
@@ -2163,13 +2028,6 @@ impl<'a> Checker<'a> {
                         ),
                         at,
                     );
-                }
-                for (s, m) in self.busy.clone().iter().rev() {
-                    let id = self.done[&(s.clone(), m.clone())].0;
-                    self.out.funs[id].facts.calls_itself = true;
-                    if s == seat && *m == n {
-                        break;
-                    }
                 }
             }
             let (id, ty) = self.function(seat, g, f.at)?;
@@ -2221,20 +2079,6 @@ impl<'a> Body<'a> {
         self.vars.push((n.clone(), ty, i));
         Ok(i)
     }
-    fn touch(&mut self, p: &Place, vec: bool, change: bool) {
-        for (k, c) in &p.at {
-            for i in 0..if vec { 3 } else { 1 } {
-                self.facts.uses.insert((*k, c + i));
-                if change {
-                    self.facts.changes.insert((*k, c + i));
-                }
-            }
-        }
-        if matches!(p.who, Who::Link(_)) {
-            self.facts.alone = false;
-            self.facts.can_fail = true
-        }
-    }
     /// Reads what is in a list, now that its value is wanted. A whole part stays where it is.
     fn settle(&mut self, g: &mut Got, out: &mut Pre, line: u32) {
         if matches!(g.ty, Ty::Item(_)) {
@@ -2242,8 +2086,6 @@ impl<'a> Body<'a> {
         }
         if let Some(item) = g.item.take() {
             let i = self.local("item", g.ty.ir());
-            self.facts.can_fail = true;
-            self.touch(&item.list, false, false);
             out.push(ir::Stmt { line, kind: ir::St::Look(i, item) });
             g.x = ir::Expr::Local(i)
         }
@@ -2263,12 +2105,6 @@ impl<'a> Body<'a> {
     /// Fields with these names may have changed, whoever has them.
     fn forget(&mut self, names: &Names) {
         self.here.retain(|h| !leads_through(h, names))
-    }
-    /// A duration can be too long, unless it is written right here.
-    fn may_fail(&mut self, d: &ir::Expr) {
-        if !matches!(d, ir::Expr::Num(v) if *v < 1e6) {
-            self.facts.can_fail = true
-        }
     }
     /// Something that was worked out first keeps the value that it had, even if what comes later changes it.
     fn keep_order(&mut self, g: &mut Got, out: &mut Pre, from: usize, line: u32) {
