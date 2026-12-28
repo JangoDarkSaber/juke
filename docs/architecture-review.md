@@ -1,130 +1,268 @@
-# Architecture review, 27 December 2026
+# Architecture review, 28 December 2026
 
-The compiler and its runtime have 7,563 lines, close to the 8,000 at which we wanted to stop and look. This is that look. **It recommends, and changes nothing.** Every recommendation would be a pull request of its own, and which of them happen is not decided here.
+The five optimizations are done, and modules are next. This is the look in between. **It recommends, and changes nothing.** Every recommendation would be a pull request of its own, and which of them happen is not decided here.
 
-All of `compiler/` and `runtime/` was read for it, at commit `619a702`. What was counted or timed says so. The rest is judgment.
+All of `compiler/` and `runtime/` was read for it: `main` at `75ed5a2`, with the pull requests #32 to #35 on top. What was counted or timed says so. The rest is judgment. The review before this one, from 27 December, is in the history of this file.
 
 ## In short
 
-**The way through the compiler is right, and should stay:** text, tree, a checked form in between, shortcuts, C. The files depend on each other in one direction only. Juke and its C interface need no crate from anybody else. A model as simple as it can be plays random games against the compiled code.
+**The way through the compiler is right and has held:** text, tree, a checked form in between, facts, shortcuts, C. Five optimizations went in, and none of them needed another form or a rewrite. Four of the eleven recommendations from last time are done, and a fifth is in #35.
 
-**No rewrite is needed. Five things will hurt soon if they stay as they are:**
+**Five things have to come before modules.** With several files and other people's code, each of them would make a game break for reasons that nobody can see:
 
-1. What the compiler knows about a function (the facts) is noted by hand in about 50 lines all over `check.rs`. Forgetting one is a silent mistake, and most of these mistakes would lead to wrong results or broken memory. *Being done next.*
-2. `c.rs` should only write C, but it still decides six things. One of them tells the C compiler that no two objects' turns touch the same value. If that were ever wrong, results would be wrong without a word.
-3. The number that identifies a program is made from how the compiler's own structures print. So a harmless change inside of the compiler can make every recorded game invalid.
-4. A part with functions that no object uses is refused. So a library of parts cannot be checked by itself.
-5. Generated C is full of positions: numbers of functions, lines and texts. One more line in one function changes a third of all C functions. That stands in the way of compiling only what has changed.
+1. An object that has nothing to do with it can break code that was fine, because the checker goes by the bare names of functions.
+2. The order in which functions are written down decides which of them count towards the limit of nested calls.
+3. A part is only checked where an object has it, so a library cannot be checked by itself.
+4. A position is a line and a column. No file is in there.
+5. Names have no owner.
+
+**Two more have to come before anybody compiles other people's code:** nested loops can keep the compiler busy for ever, and a long chain of functions makes it crash.
+
+Everything else can wait: compiling only what has changed, another backend, builds for shipping, threads, and finer control over memory.
 
 ## How it is organized
 
 | File | Lines | What it does | Verdict |
 | --- | --- | --- | --- |
-| `syntax.rs` | 552 | Text to tree | Good. Stops at the first error, which is fine for now |
-| `check.rs` | 2,383 | Six jobs, see below | 42% of the compiler. Right in what it does, too much in one place |
-| `ir.rs` | 423 | The form in between, and the facts | Good, and the most valuable file. What it lacks is a number for the program that does not depend on how it prints |
-| `shortcuts.rs` | 202 | Rewrites of that form | Good. This is how the other decisions should look |
-| `c.rs` | 1,375 | Writes C, and decides things | Deciding should go. See below |
-| `toolchain.rs` | 148 | Runs the C compiler | Good |
-| `world.rs` | 526 | Running it from Rust, live edits | Good. Repeats five structures of the runtime, and nothing checks that they are the same |
-| `juke_rt.c`, `juke_rt.h` | 1,939 | Objects, tasks, undoing, lists, movement, touching, live edits | Good, in clear parts. The library's own code sits in the middle of it |
+| `syntax.rs` | 559 | Text to tree | Good |
+| `identity.rs`, in #35 | 257 | What a program is called | Good. It stands by itself |
+| `check.rs` | 2,211 | Where values are kept, the library, names and types, who is certain to be there, and the form in between | Right in what it does, too much in one place |
+| `ir.rs` | 475 | The form in between | Good, and still the most valuable file |
+| `facts.rs` | 523 | What is certain about each function | Good. Whatever is new cannot be forgotten |
+| `shortcuts.rs` | 722 | Rewrites of that form | Good. Each says what has to be certain, and gives a reason where it is not |
+| `c.rs` | 1,722 | Writes C | Better: nothing about memory or order is decided here any more. What is left is in 6 |
+| `toolchain.rs` | 187 | Runs the C compiler | Good |
+| `world.rs` | 567 | Running it from Rust, live edits | Good. It always brings the whole compiler along |
+| `juke_rt.h`, `juke_rt.c` | 2,129 | Objects, tasks, undoing, lists, movement, touching, live edits | Good, in clear parts. The library sits in the middle of it |
 
-**`check.rs` does six jobs:** where every value is kept, the built-in library, names with types and units, who is certain to be there, writing the form in between, and noting the facts. They share one state, so whoever changes one has to know all of them. The two longest functions have 393 and 249 lines.
+That is 9,369 lines, where 8,000 were a sign to stop and look. It has grown by 1,806 since the last review: about 1,100 make games faster, 400 are the facts, and 260 the number of a program. Next to it stand 13,452 lines of tests. **I see no reason to make it smaller,** only to divide `check.rs`.
 
-**`c.rs` decides six things that belong into a step before it:** which updates can do several objects at once, which lists change their length, which kinds are made, which functions run in a loop, which lists and fields are asked for once, and which numbers are whole. To find out one of them, it writes the whole text again until nothing changes any more.
+**What is strong:**
 
-## What is there twice
+- Files depend on each other in one direction only, and Juke needs no crate from anybody else.
+- The model plays every random game a second time, as simply as it can, and holds all facts and shortcuts against what really happens.
+- 135 mistakes are planted on purpose, one at a time, and every one of them is noticed.
+- A new statement does not compile before the facts, the walks through the form and the number of a program know it.
 
-| What | Where | What can go wrong |
+## What is weak
+
+### 1. The checker goes by the bare names of functions
+
+After `if other`, the checker knows that `other` is there. A call can change that. Which fields a function sets is noted in `all_sets`, by the name of the function alone. So everybody who has a function with that name counts:
+
+```juke
+object Door {
+    other: Door?
+    knocks = 0
+    on update {
+        if other {
+            other.knock()
+            other.knocks += 1
+        }
+    }
+    function knock() { knocks += 1 }
+}
+```
+
+This is fine. Then somebody writes an object that has nothing to do with it, and the last line of the `if` is refused, with `other may be missing. Check it first with "if other"`:
+
+```
+object Bell {
+    other: Bell?
+    function knock() { other = none }
+}
+```
+
+It happens with a part that several objects share as well, and through a function that calls another one. If `Bell` calls it `ring`, everything is fine again. In a library, that would be a function that the author of the game has never seen.
+
+**What to do, in two steps:**
+
+- **By object and function.** A call asks everybody whom it can lead to: the parts or objects behind the link, and all of them if there are several. A part that many objects share counts once, because its code is the same for all of them. This is about 30 lines. I tried it: all tests pass, 478 programs come out the same, and what really can be lost is still refused. It does not help if a called function calls somebody through a link. There, everybody with that name still counts.
+- **By what a function really changes.** When the checker comes to a call, it has checked that function already, and knows its types. So it can go by the fields themselves. Only a function that is still being checked, because it calls itself, needs the first way. This belongs to checking a part by itself.
+
+### 2. The order of functions decides which calls count
+
+At most 64 calls can be inside of each other, and only functions that call themselves count, over others or not. `that_call_themselves` looks for them in the order of their numbers, and misses some. The same three functions stop after 95 calls if they are written down as `a`, `b`, `c`, and after 63 as `b`, `c`, `a`.
+
+Nobody notices that in a real game. But with several files, the order of the files would decide it. **Everybody in a circle should count.** That is about 25 lines, and gives the same answer for every order. It changes where a few programs stop, so the version of the numbers in #35 has to go up with it, or it goes in before anything is recorded with them.
+
+### 3. Nested loops are checked again and again
+
+What is certain at the beginning of a loop has to be certain in every turn. So if a turn takes something away, `again` checks the loop once more without it. If each loop is in an `if` that makes sure of a link, and takes that link away inside, then every loop doubles the work for all loops in it:
+
+| Loops inside of each other | How often a loop's code is checked | Time |
 | --- | --- | --- |
-| What a function changes | Facts in `check.rs`, by name on the tree (`all_sets`), and again in `c.rs` (`reshaped`, `rewritten`, `made`) | They can disagree. Four of the walks in `c.rs` and one in the model pass over a statement that they do not know, without a word |
-| Going through all statements | Seven times by hand in `c.rs`, next to `inner`, `sets`, `waits` and `any` in `ir.rs` and `Ask` in `shortcuts.rs` | Only those in `ir.rs` and `shortcuts.rs` make a new statement impossible to forget |
-| `+=`, `-=`, `*=`, `/=` | Two lists in `check.rs`, for fields and for items | Little |
-| Which list a part is in | Known in `check.rs`. `c.rs` gets it back by taking the function's name apart (`list_of`) | A change to how names look would break code |
-| Limits: a million seconds, 16,777,216, four needs | `check.rs`, `c.rs`, `juke_rt.h` and the model | A change in one place only. The model has them on purpose, because it must not trust the others |
-| `Input`, `Move`, events, messages and refusals | `juke_rt.c`, `world.rs`, the C interface and Bevy's side of it | The last two check their sizes. The first two do not check each other |
+| 5 | 62 | 0.2 ms |
+| 10 | 2,046 | 12 ms |
+| 14 | 32,766 | 0.2 s |
+| 17 | 262,142 | 2 s |
+| 21 | 4,194,302 | 37 s |
+| 49, the most that can be written | 10 to the 15th | for ever |
 
-## What it depends on
+**It is not urgent for what people write.** The gem game has 15 loops, and one of them is checked twice. In six other programs no loop is. But a text of 150 lines can keep the compiler busy for ever, and in a live edit it does that inside of the game.
 
-- **Inside:** one direction, no circles. `ir` needs only `syntax`. `check`, `shortcuts` and `c` need `ir`, and never each other. `toolchain` and `world` put them together. Every module but `world` is open to everyone who uses the crate, and what is in `world` is handed on. But only that and the C interface are meant as promises. Nothing says so.
-- **Outside:** nothing but a C compiler, on the machine of whoever plays, too. Only the Bevy integration brings crates, about 340 of them, and Juke never needs it.
-- **On clang and GCC** we depend more than it looks. They have to leave the order of calculations alone, which we ask for with settings. And they believe us when we say that a loop touches nothing twice (`V_MANY_AT_ONCE`).
+The way out is short: remember for each loop what it took away, and begin without that when it is checked again. That is safe, because a loop that begins with less can never keep more. I tried it with 14 lines: 21 loops take 1.9 ms, and 49 take 16. All tests pass, and 478 programs come out the same.
 
-## How it is tested
+### 4. A long chain of functions makes the compiler crash
 
-Measured on two shared cores: 118 tests of the language and the compiler in 190 seconds. About half of that is the C compiler.
+The checker goes into a function when it comes to a call of it, and into the next one from there. If 300 functions call each other in a row, a thread with 2 MB of memory for this is full. Then the program ends without a message, and the host with it. In the main thread, which has 8 MB, it takes 1,200. Blocks inside of each other have a limit of 100 and a message. Functions need the same.
 
-**What is strong:** the model, random games that are compared after every tick to the last bit, recorded games, and the reference from before Juke.
+### 5. A part is only checked where an object has it
 
-**What is weak:**
+A file with nothing but `part Health` is refused with `there is no object in this file`, and next to an object that has none, with `no object has a Health, so nothing can use it yet`. The other way round, a part is checked once for everybody who has it: the gem game has 32 functions, and 46 are checked.
 
-- **Compiler and model share the parser, the checker and the form in between.** That is 3,358 of 5,624 lines. If the checker misunderstands a rule, both are wrong in the same way. Only results worked out by hand and the old reference would show it, and the reference knows no loops, lists, making or touching.
-- **Nothing checks the facts.** The tests only notice a wrong fact if a random game happens to run into it. In one place the model even relies on one of them: whether a loop makes a copy of its list. That copy counts as work, so if the fact were missing, both would let a step go on that has to stop. An independent review has found this, and it is easy to reproduce.
-- **Mistakes planted on purpose** have shown several times what the tests do not notice. Each time that was a script for one day. Nothing in the repository repeats it.
-- Nothing has run on macOS and Windows since pull request #17, because of the bill.
+**Less stands in the way than it looks.** Nothing in a part depends on who has it, so once is enough. I gave each of the five parts of the gem game to an object that nobody sees: three of them are fine by themselves, and the other two only need another part or the object `Game`, which they name. So the first step is small: check a part as if somebody had it. The second is to make its form once, and copy it for each owner with other columns.
 
-## Is it ready for modules?
+### 6. `c.rs` still decides a few things
 
-Not yet. What stands in the way, in the order in which it would come up:
+| What | Where | Where it belongs |
+| --- | --- | --- |
+| Whether a loop goes through a copy of its list | `St::Each` | **In the form.** The copy counts as work, so this is about what a program does. The model has to work it out a second time today |
+| Which list the code of a part belongs to | `list_of`, which takes the name of the function apart | **A field of the function,** which the checker fills. Another way to name functions would break this |
+| Which numbers are whole | `whole` | It can stay. If there is a second backend some day, it wants this as well |
+| Which lists and fields are asked for once, and handed over to functions | `hold`, `takes_fields` | **It stays.** This is about C, and it rests on the facts |
+| Which functions are there a second time without jumps, and in groups for GCC | `is_smooth`, `in_groups` | **It stays,** for the same reason |
 
-1. `check` takes one text. Kinds, functions, fields and texts are numbers in one list for the whole game, and the order of the file decides who acts first.
-2. **A part is checked only where an object has it, once for every such object.** The gem game has 32 functions, and 46 are checked. In a library, mistakes would be found by whoever uses it, and not by whoever wrote it. A library that nobody uses yet does not compile at all. A file with nothing but parts is refused, because taking one while a game runs would empty the level. That has to stay for live edits. And next to an object, a part with functions needs somebody who has it: `no object has a Health, so nothing can use it yet`.
-3. Names have no owner. Two modules with a `Health` each would be one mistake.
-4. What a module promises to others is written down nowhere. The facts are the right start for that.
+### 7. What a question needs is read from the C that was just written
 
-**One decision helps now:** copies of a part for every kind that has it make fields quick to reach, and should stay. But checking a part and copying it are two things. The first can be done once, with what the part itself says about its owner.
+A loop that asks many at once gets its question as a C function of its own. `answers` finds out what has to be handed over by dividing its own C into words. A word counts if it is the name of a local value, or if it is in `names`. There are two kinds of names, and **whatever replaces this has to know both:**
 
-## Is it ready for compiling only what has changed?
+- **Values of the Juke function,** as in `gap_3`. The facts know which ones the code reads.
+- **What the backend has made up while it was writing:** `h1_` is a list that is asked for once, `f2_` where a field is, `q3_` something asked for in advance, and `i4_`, `j4_`, `k4_` and `kind4_` where a loop is. Nobody but the writer knows these.
 
-No, but the way there is short. Measured with clang 18, for editing:
+It is right today, because no other word looks like these. If one were missing, the C compiler would refuse the text, so it cannot go wrong in silence. The better way is to write down each name where it is used. That is about 40 lines in one file, and can wait.
 
-| | Milliseconds |
+### 8. The library is in every file
+
+`Countdown` is known in seven places: the checker, the form, the facts, the shortcuts, the C, the runtime and the model. Of the form's 16 acts 7 belong to the library, and of 36 expressions 4. `Stopwatch` and `Countdown` could be parts written in Juke once there are modules, if code can ask which tick it is. `Boost`, `Flag` and `Body` need the runtime.
+
+### 9. Compiler and runtime agree by hand
+
+`c.rs` writes the kinds of values and the roles of fields as numbers, and `juke_rt.h` has the same numbers as names. `world.rs` repeats 5 structures and 25 functions of the runtime. Nothing checks that they are the same. This was recommended last time, and is still open. A few lines are enough: the C that is generated checks the numbers, and the runtime hands over its sizes when it is loaded.
+
+One more of this kind: a kind's name has room for 63 letters in the runtime, and a longer one is cut off without a word. Names have 40 at most, so that is enough today. With the name of a module in front, it would not be.
+
+### 10. The host can change how a game goes
+
+The same game is promised on every machine. But a processor can be told to round in another way, or to treat very small numbers as 0. Engines do the second to be faster, and it holds for everything in that thread. I tried it with a host in C:
+
+| What the host has set | A number that gets a thousand times smaller in every tick | The gem game, 30 hashes in 6,000 ticks |
+| --- | --- | --- |
+| The usual | Is above 0 for 15 ticks | |
+| Very small numbers are 0 | For 12 | The same |
+| Round up | For all 40 that I tried | 26 differ |
+
+**The runtime should set the host's settings aside for each tick, and put them back.** That costs less than 0.1 microseconds in each tick, where the gem game takes 0.6. It would also make Juke safe for hosts that stop at floating-point exceptions, which #32 can only do for its own part.
+
+### What else is there twice
+
+| What | Judgment |
 | --- | --- |
-| Everything that Juke itself does for the gem game | 2.4 |
-| The C compiler with an empty file: starting, reading the header, linking | 55 |
-| The C compiler with the gem game | 138 |
+| What a function changes: `all_sets` on the tree, by name, and `facts.rs` on the form | One of them should go. That is the second step of 1 |
+| A million seconds, 16,777,216 items and four needs, in the compiler and in the runtime | Fine if something compares them, see 9 |
+| Walks through the whole form: one in `facts.rs`, one in `shortcuts.rs`, and small ones in `c.rs` | Fine. One only reads and one rewrites, and all of them have to name every statement |
+| Five of the eleven settings in `Options` are only for tests and measurements | Better in a struct of their own, when it is decided what the crate promises |
 
-So at most 83 of 138 milliseconds can be saved by compiling less, and the other 55 only by linking in another way or not at all. **Juke's own steps are quick enough. They need no memory of earlier results, now or for games ten times as large.**
+I found no abstraction that is not needed.
 
-What an edit to the gem game changes in the C text, leaving out `#line`:
+## The C is written several times, and that is fine
 
-| Edit | C functions that stay the same, word for word |
+`c.rs` writes all functions again until nothing changes any more, because what has to be handed over to a function is only known once it is written.
+
+| | How often | Time | Of that, the first time |
+| --- | --- | --- | --- |
+| The gem game, for editing | 3 | 1.0 ms | 0.3 ms |
+| The gem game, for playing | 3 | 1.5 ms | 0.45 ms |
+| The painter, for editing | 2 | 0.25 ms | 0.1 ms |
+| The jump lab, the crowd, 40 times the guards | 1 | | |
+| 100 functions in a row, called in a loop | 101 | 10 ms | 0.1 ms |
+
+An edit of the gem game takes 140 ms, so this is half a percent of it. **I would leave it as it is.** Asking the writer is the only way that can never disagree with what is written. If chains of functions get long one day, the numbers above say when to come back.
+
+## Is it ready for...
+
+**...several files and modules?** Not yet. Besides 1, 2 and 5 from above:
+
+- **A position needs a file.** The smallest way: lines go on counting from one file to the next, and a table says where each file begins. Then only whoever shows a line has to look it up. That is the checker's messages, the runtime's, live edits and `#line`.
+- **A name needs an owner.** `things` is one map for the whole game, and fields, tasks and live edits go by text. Two modules with a `Health` each are a mistake today.
+- **The order of the files must decide nothing, or be written down.** Today the order of the objects decides who acts first.
+- **A module has to say what it promises:** its names, their types, what its functions give back, and what they change. The facts are the start of that.
+
+**...compiling only what has changed?** No, and it can wait. An edit of the gem game changes this many of its 71 C functions:
+
+| Edit | Functions that stay the same, word for word |
 | --- | --- |
-| Another number in one function | 64 of 65 |
-| One more line in one function | 43 of 65 |
-| One more field | 41 of 65 |
-| One more function | 23 of 66 |
+| Another number in one function | 70 |
+| A comment in a line of its own at the top | 47 |
+| One more field, in the first or the last object | 40 or 61 |
+| One more function, in the first or the last object | 14 or 59 |
 
-The first line shows what is possible. The others show what is in the way: functions are called `Wolf_foe_hurt_18`, where 18 is their place in the game, messages carry the number of a line, and fields are found by position.
+The reasons are the same as last time: numbers of functions, lines and columns in the text. At most 60% of an edit can be saved, because the C compiler takes 55 of 140 ms for an empty file. Modules make this more worthwhile, because most of them stay as they are, so it should come after them.
 
-Three things have to be in place first: C functions with names that stay, lines and positions in tables instead of in the code, and facts to compare by. A function has to be compiled again if its own text or a fact that it relies on has changed. The compilers, their settings and the runtime belong into that comparison too. Otherwise old results come back where they do not fit any more.
+**...another backend?** Nearly. Nothing before `c.rs` knows about C, and none of the shortcuts does. Three things are in the way: the copy of a list from 6, `world.rs`, which calls the C writer directly, and 75 small functions in `juke_rt.h`. These are a part of what Juke means, such as finding an item or counting a turn, and they only exist in C. Another backend would have to call them or write them again. Nothing needs to be done before somebody wants one.
+
+**...shipping a game without the compiler?** Closer than I thought. I compiled the C of the gem game, the runtime and a host of 40 lines into one program. It has 121 KB, loads nothing, and plays the recorded game to the last bit. To make that official:
+
+- `World` has to open compiled code as well, and not only text. Then `world.rs` divides into running and compiling, and a feature of the crate (`compiler`, on by default) leaves the second half out.
+- One `#ifdef` in the runtime leaves out live edits and the number of a state, which are 23% and 14% of its machine code.
+- `juke.h` needs a function that opens such a game.
+
+**...memory, hardware and threads?** The direction is open, and nothing has been built that would have to go. But the runtime is not ready:
+
+- **Memory:** everything comes from two functions, `get` and `more`, so an engine's own memory can go in there. If there is none left, the program ends. A host needs to hear of it instead. Where the fields of a part in a list are is decided in one place, so other layouts are possible.
+- **Threads:** a world has room for one step at a time. What it has left, what it has to put back and which object has its turn are all in `VWorld`. Every thread would need its own, and messages, events, new objects and the limit of a tick would have to be put in order afterward.
+- **How much there is to gain:** the facts say which updates cannot notice each other. In the gem game, these are 3 of 21 pairs. So doing different kinds of objects at the same time brings little. There is more in a single loop over many, and in work for the engine, such as preparing sprites.
 
 ## Recommendations
 
-In the order in which I would do them. **Size** is a guess.
+**Size** is a guess, and "tried" means that a version of it exists and passes all tests.
 
-| | What | When | Size | Risk |
+| | What | Size | Risk | Needs |
 | --- | --- | --- | --- | --- |
-| 1 | **Facts in one place,** found from the form in between, and checked by the model | Now, before testing many at once | Medium | Low: old and new can be compared for every program |
-| 2 | **Let `made`, `reshaped` and `rewritten` in `c.rs` go,** once the facts say the same | Right after 1 | Small | Low: the C text has to stay the same |
-| 3 | **Move "several objects at once" out of `c.rs`,** with a reason where it is not done, and a check in the model that no two turns touch the same value | Before GCC does several objects at once | Medium | Medium: this is where a mistake is worst |
-| 4 | **Check that `world.rs` and the runtime have the same structures:** size, alignment and where every field is | Any time | A few lines | None |
-| 5 | **Keep the planted mistakes** as a script in the repository, one for the facts and shortcuts to begin with | With the next optimization | Small | None |
-| 6 | **A number for the program that is defined,** and does not come from how the compiler prints | Before modules, on its own | Small | All recordings get a new number once. See below |
-| 7 | **Check a part by itself,** apart from copying it | First step of modules | Medium | Medium: messages must not get worse |
-| 8 | **Divide `check.rs` by its jobs:** places, library, names and types, writing the form | With 7, by moving and nothing else | Medium | Low, but every open branch would clash |
-| 9 | **The library in one file of the compiler and one of the runtime** | As the roadmap says, with modules | Medium | Low |
-| 10 | **Names that stay in the C text, and lines in a table** | Before compiling only what has changed | Medium | Low |
-| 11 | **Say which Rust modules are promises** | Before somebody else uses the crate | A few lines | None |
+| **Before modules** | | | | |
+| 1 | **Effects by object and function,** the first step of 1 above | 30 lines, tried | Low | |
+| 2 | **Everybody in a circle of calls counts** | 25 lines | Low, but a few programs stop at another place | Your decision, with #35 |
+| 3 | **Loops remember what they take away, and chains of functions have a limit** | 20 lines, most of it tried | Low | |
+| 4 | **Sizes and numbers of the runtime are checked** | 30 lines | None | |
+| 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Medium | Low, if nothing else is open | All open pull requests merged |
+| 6 | **Check a part by itself** | Medium | Medium: messages must not get worse | 1, better after 5 |
+| 7 | **Positions with a file** | Medium | Low | |
+| 8 | **Names with an owner** | Large, and the first part of modules | Medium | 5, 6, 7 |
+| **Any time** | | | | |
+| 9 | **The runtime sets the host's floating-point settings aside** | 20 lines | Low | Your decision |
+| 10 | **The copy of a list is in the form, and the list of a part is a field.** And `names_parts` goes, which was only kept for the old numbers | 40 lines | Low: the C has to stay the same | #35 |
+| **With modules** | | | | |
+| 11 | **The library in files of its own,** and what is possible in Juke | Medium | Low | 8 |
+| **Later** | | | | |
+| 12 | Names that stay in the C, and lines in a table. Then compiling only what has changed | Large | Medium | 8 |
+| 13 | A build for shipping | Medium | Low | |
+| 14 | One step for each thread | Large | High | Your decision on what threads are for |
+| 15 | Names for a question are written down where they are used | 40 lines | Low | |
 
-**What I would not do:**
+**The order that I would take:** 1 to 4 as four small pull requests, then 5 by itself, then 6 and 7, and then modules.
 
-- **Rewrite `c.rs`, or put another form between `ir` and C.** The decisions can leave one at a time.
-- **Build a framework for optimizations,** with a list of passes and settings. Two or three functions that are called one after the other are easier to read.
-- **Remember results inside of Juke's own steps.** They take 2% of an edit.
-- **Divide the compiler into several crates.** That solves no problem that we have.
-- **Divide `check.rs` now.** It would clash with the facts and bring nothing until modules begin.
+## What I would not do
+
+- **Rewrite `c.rs`, or put another form between `ir.rs` and C.** What it still decides is either about C, or can leave one at a time.
+- **Work out beforehand what is handed over to functions,** to write the C only once. It saves half a percent, and the two could disagree.
+- **A framework for optimizations.** Three functions that are called one after the other are still easier to read.
+- **A trait for backends.** There is one backend. A second one will show what it needs.
+- **Move the strategies for GCC and clang out of `c.rs`.** They belong to the backend.
+- **Several crates.** A feature is enough for shipping.
+- **Threads or a new layout for objects now.** Nothing that we have measured needs them yet.
 
 ## What only you can decide
 
-**The number of a program (6).** It is part of the number that says whether two worlds are in the same state, and so of every recorded game. Today, renaming something inside of the compiler would change it for every game. A definition of its own ends that, but all numbers change once. The earlier, the fewer recordings there are. Now it would be two.
+1. **Does the line count for the number of a program?** #35 has the question. It is best decided before anything is recorded with these numbers.
+2. **Does everybody in a circle of calls count?** This is number 2 above, and changes the same numbers.
+3. **Who acts first if there are several files?** I would say: the order in which the main file names them, and never the order of files on a disk.
+4. **Should the runtime set the host's floating-point settings aside?** It keeps the promise that a game goes the same way everywhere. A host that wants its own settings would not get them inside of a tick.
+
+## What became of the last review
+
+| | |
+| --- | --- |
+| Facts in one place, and not a second time in `c.rs`. "Several objects at once" is decided before `c.rs`. Planted mistakes in the repository | Done |
+| A number for the program that is defined | In #35 |
+| Check that `world.rs` and the runtime have the same structures. Say which Rust modules are promises | Open. The first is number 4 now. The second is a few lines, and can come with 13 |
+| Check a part by itself. Divide `check.rs`. The library in its own files. Names that stay in the C | Open, as planned: 6, 5, 11 and 12 |
