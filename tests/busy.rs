@@ -4,7 +4,7 @@
 //! so that they stop in the middle, and both have to stop at the same turn. `GAMES=1000 cargo test -p juke --test busy` plays
 //! more of them, and `FROM=500` begins at another one. Most games are played with the compiler's shortcuts, and then the
 //! model and half of the compiled ones look at each of them whether it leads to the right place. The model also holds all
-//! that it does against the compiler's facts.
+//! that it does against the compiler's facts. Some games get other comments and spaces while they run.
 #[path = "model/mod.rs"]
 #[allow(dead_code)]
 mod model;
@@ -659,7 +659,7 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
     let (from, games) = (number("FROM", 0), number("GAMES", 25));
     let (mut ticks, mut turns, mut made, mut gone, mut tasks, mut said, mut refused, mut long, mut all_long) =
         (0, 0, 0, 0, 0, 0, 0, 0, 0);
-    let (mut by_row, mut looked_up, mut at_once, mut asked) = (0, 0, 0, 0);
+    let (mut by_row, mut looked_up, mut at_once, mut asked, mut went_over) = (0, 0, 0, 0, 0);
     for seed in from..from + games {
         let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
         let mut near = Rng((seed + 1).wrapping_mul(0xd1b5_4a32_d192_ed03));
@@ -752,6 +752,14 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
                 g.model.obj_mut(a).cells[c] = Cell::Num(spend);
                 assert!(g.world.set(b, "spend", Value::Num(spend)))
             }
+            // a game that is compiled for editing is edited: other comments and spaces, with every line where it was. It
+            // stays the same program, so the tasks that are running go over into the new code, and nobody notices
+            if speed == Speed::Edit && t % 11 == 5 {
+                let new: String = src.lines().map(|l| format!("  {l}  // {t}\n")).collect();
+                g.world.reload(&new).unwrap_or_else(|e| panic!("{}", e.message));
+                assert_eq!(g.world.kept().versions, 1);
+                went_over += g.world.live_tasks()
+            }
             g.model.tick();
             assert!(g.world.tick(&[]));
             ticks += 1;
@@ -771,9 +779,10 @@ fn busy_games_go_the_same_way_as_in_the_simple_model() {
         asked += g.model.sifted.get();
     }
     println!(
-        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {long} steps and {all_long} more ran too long, {refused} games refused. {by_row} places read by row, and {looked_up} loops look everybody up. {at_once} loops ask many at once, and {asked} were asked before their turn"
+        "{ticks} ticks, {turns} turns, {made} made, {gone} destroyed, {tasks} turns of tasks, {said} errors, {long} steps and {all_long} more ran too long, {refused} games refused. {by_row} places read by row, and {looked_up} loops look everybody up. {at_once} loops ask many at once, and {asked} were asked before their turn. {went_over} tasks went over into code with other comments"
     );
     assert!(refused * 5 <= games, "{refused} of {games} were not right");
     assert!(games < 25 || long > 100 && all_long > 100, "{long} and {all_long}");
     assert!(games < 25 || by_row > 20 && looked_up > 0, "{by_row} and {looked_up}");
+    assert!(games < 25 || went_over > 5, "{went_over}");
 }

@@ -1,6 +1,7 @@
 //! A running game: the native world, and the versions of the code that it has been given.
+use crate::syntax::parse;
 use crate::toolchain::{Folder, Library, Speed, compile, put_back};
-use crate::{c, check, facts, ir, shortcuts};
+use crate::{c, check, facts, identity, ir, shortcuts};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -109,6 +110,7 @@ runtime! {
     vr_new(c_int, c_int, c_int, c_int) -> Raw;
     vr_free(Raw);
     vr_adopt(Raw, *const c_void, *mut RawRefusal) -> c_int;
+    vr_move_over(Raw, *const c_void);
     vr_needs(Raw, *const c_void) -> c_int;
     vr_kept(Raw, *mut [c_int; 3]);
     vr_spawn(Raw, *const c_char, *const c_char, u64) -> Link;
@@ -174,10 +176,20 @@ pub struct Tuning {
 /// A version of the game that is compiled and loaded.
 struct Code {
     src: String,
+    /// What the program is called.
+    id: u64,
     tuning: Vec<Tuning>,
     game: *const c_void,
     _library: Library,
     _folder: Folder,
+}
+impl Code {
+    /// Whether this is the same program, with other comments and spaces, or with something in another line. A task can only
+    /// go on in it if that is certain. So after the numbers, everything that is written is compared as well.
+    fn is_same_program(&self, other: &Code) -> bool {
+        let written = |c: &Code| parse(&c.src).map(|tree| identity::bytes(&tree)).ok();
+        self.src == other.src || self.id == other.id && written(self) == written(other)
+    }
 }
 /// How much a world keeps of all code that it has had. None of it grows with the number of edits.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -197,6 +209,9 @@ fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
         message: e.message,
         ..Default::default()
     })?;
+    if let Some(before) = how.called {
+        p.id = before(src)
+    }
     if !how.facts {
         facts::forget(&mut p)
     }
@@ -218,7 +233,8 @@ fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
                 Some(Tuning { kind: k.name.to_string(), name: c.name.clone(), ty: c.shown.clone(), first })
             })
         });
-        Ok(Code { src: src.into(), tuning: tuning.collect(), game, _library: library, _folder: folder })
+        let (src, tuning) = (src.into(), tuning.collect());
+        Ok(Code { src, id: p.id, tuning, game, _library: library, _folder: folder })
     };
     make().map_err(|message| Refusal { code: true, message, ..Default::default() })
 }
@@ -270,19 +286,23 @@ pub struct Options {
     /// slower, and an edit has to wait for a task more often. A loop over a list also counts its copy more often, so a step
     /// that nearly runs too long can stop earlier.
     pub facts: bool,
+    /// Only for a game that was recorded before programs had the numbers in identity.md. A world's hash has the number of the
+    /// program in it. This gets the text of a program, and gives back the number that it had when the game was recorded.
+    /// Then the hashes are the ones from then.
+    pub called: Option<fn(&str) -> u64>,
 }
 impl Default for Options {
     fn default() -> Options {
         let (hz, max_tasks, max_objects, file) = (60, 1024, 65536, "game.jk".into());
         let speed = Speed::Edit;
         let (undo, shortcuts, guards, facts) = (true, true, true, true);
-        Options { hz, max_tasks, max_objects, speed, file, undo, shortcuts, many: None, guards, facts }
+        Options { hz, max_tasks, max_objects, speed, file, undo, shortcuts, many: None, guards, facts, called: None }
     }
 }
 pub struct World {
     raw: Raw,
-    /// The versions that something runs in. Tasks that began in an older one finish in it. Everything new begins in the
-    /// last one.
+    /// The versions that something runs in. Tasks that began in an older one finish in it, unless it is the same program.
+    /// Everything new begins in the last one.
     code: Vec<Code>,
     /// One more that nothing runs in, so that it need not be compiled again: the one before, in case an edit is taken
     /// back, or one that has to wait for a task.
@@ -349,6 +369,11 @@ impl World {
             code
         };
         self.code.push(taken);
+        let now = self.code.last().expect("the one that was taken");
+        for old in self.code.iter().filter(|c| c.is_same_program(now)) {
+            // SAFETY: both are loaded, and they are the same program, compiled in the same way.
+            unsafe { (self.rt.vr_move_over)(self.raw, old.game) }
+        }
         self.let_go();
         Ok(())
     }

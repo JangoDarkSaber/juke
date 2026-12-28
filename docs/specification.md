@@ -337,7 +337,7 @@ A task ends with its owner. Any other tie has to be written down: handing somebo
 | Someone it needs is destroyed | Ends | Who is gone |
 | Someone is gone already when it says `needs` | Ends on that line | "what it needs is gone" |
 | An error | Ends | The line and the message |
-| An edit goes in | Goes on, with the code that it began with. The next one uses the new code | Nothing |
+| An edit goes in | Goes on, with the code that it began with. The next one uses the new code. If only comments or spaces have changed, it is the same code | Nothing |
 
 The notes are for whoever makes the game, as in "attack on Guard stopped: Ada is gone".
 
@@ -569,6 +569,7 @@ New code can replace the old one between two ticks. It is checked first, and goe
 | In the new file | What happens |
 | --- | --- |
 | Other code | Everything that begins from now on uses it. Tasks that are running finish with the code that they began with |
+| Only other comments, spaces or blank lines | It is the same program. Everything goes on, running tasks too, and messages name the lines as they are now |
 | Another tuning value | Counts at once, for everyone without a value of their own |
 | A new field or part | Everyone in the level gets it, with its first value |
 | Another first value of a field, or another radius or gravity in `Body(...)` | Only counts for those who are made from now on |
@@ -588,6 +589,8 @@ The same code, inputs and edits give the same game, to the last bit: on Linux, m
 The compiler does not reorder or merge calculations with numbers. Where something is kept in memory decides nothing.
 
 A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits, whatever they have been through before. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
+
+For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines and the line in which something stands do not. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
 
 ## 18. The world outside
 

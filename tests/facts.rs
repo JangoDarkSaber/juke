@@ -1134,7 +1134,7 @@ fn knowing_nothing_covers_everything() {
         assert!(all.can_fail && all.undo && all.ends && !all.alone);
         let mut q = program(&src);
         facts::forget(&mut q);
-        assert_eq!(q.id(), p.id(), "it still is the same program");
+        assert_eq!(q.id, p.id, "it still is the same program");
         for (f, g) in p.funs.iter().zip(&q.funs) {
             assert_eq!(g.facts, Facts { calls_itself: f.facts.calls_itself, ..all.clone() })
         }

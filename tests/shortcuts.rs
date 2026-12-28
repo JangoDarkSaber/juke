@@ -579,11 +579,11 @@ fn a_wrong_shortcut_is_noticed() {
 fn a_program_keeps_its_number() {
     for src in [LIVES, include_str!("../examples/gems/gems.jk"), "object A { n = 1 }"] {
         let mut p = program(src);
-        let id = p.id();
+        let id = p.id;
         shortcuts::take(&mut p, MANY);
-        assert_eq!(p.id(), id)
+        assert_eq!(p.id, id)
     }
-    assert_ne!(program(LIVES).id(), program(&LIVES.replace("hurt(1)", "hurt(2)")).id())
+    assert_ne!(program(LIVES).id, program(&LIVES.replace("hurt(1)", "hurt(2)")).id)
 }
 
 /// What the compiler finds out about loops, for every statement that sets a name or waits.

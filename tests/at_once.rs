@@ -85,10 +85,10 @@ fn who_has_a_turn_at_once() {
         assert_eq!((updates.len(), &*updates[0].function, updates[0].line), (1, "Wolf.update", 14), "{code}");
         assert_eq!(updates[0].at_once, want, "{code}");
         // nobody goes by it before the shortcuts are taken, and it does not make another program of it
-        let id = p.id();
+        let id = p.id;
         assert!(p.at_once.is_empty() && !juke::c::write(&p, "").contains("V_MANY_AT_ONCE"), "{code}");
         shortcuts::take(&mut p, 32);
-        assert_eq!((p.at_once.len(), p.id()), (want.is_ok() as usize, id), "{code}");
+        assert_eq!((p.at_once.len(), p.id), (want.is_ok() as usize, id), "{code}");
         assert_eq!(juke::c::write(&p, "").contains("V_MANY_AT_ONCE"), want.is_ok(), "{code}");
         // if nothing is known about any function, everything could have to do with others
         let mut p = field(code);

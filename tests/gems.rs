@@ -1,5 +1,7 @@
 //! The small complete game in examples/gems, played from beginning to end by simple players that only see what the
-//! world outside can see. Two whole evenings of it are in recorded.txt, and have to go the same way everywhere.
+//! world outside can see. Two whole evenings of it are in recorded-ids-1.txt, and have to go the same way everywhere.
+//! recorded.txt has the same two evenings from before programs had the numbers in compiler/identity.md. They still have to
+//! come out, and nothing records them again.
 use juke::{Event, Input, Link, Options, Speed, Value, World};
 
 const GAME: &str = include_str!("../examples/gems/gems.jk");
@@ -18,8 +20,10 @@ enum Player {
 }
 impl Play {
     fn new(src: &str, speed: Speed) -> Play {
-        let mut w = World::new(src, Options { speed, ..Default::default() })
-            .unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+        Play::with(src, Options { speed, ..Default::default() })
+    }
+    fn with(src: &str, how: Options) -> Play {
+        let mut w = World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
         let game = w.spawn("Game", "Game", 0).unwrap();
         Play { w, game }
     }
@@ -211,12 +215,10 @@ fn the_game_can_be_changed_while_it_is_played() {
     }
 }
 
-/// One game after the other, for 100 seconds with each player. examples/gems/gems.c plays the second evening through the C
-/// interface, and has to come to the same lines. `RECORD=1 cargo test -p juke --test gems` records them again.
-#[test]
-fn two_recorded_evenings_go_the_same_way_on_every_machine() {
-    let evening = |how: Player, speed: Speed| {
-        let mut p = Play::new(GAME, speed);
+/// One game after the other, for 100 seconds with each player.
+fn evenings(speed: Speed, called: Option<fn(&str) -> u64>) -> String {
+    let evening = |how: Player| {
+        let mut p = Play::with(GAME, Options { speed, called, ..Default::default() });
         let (mut out, mut cues) = (String::new(), 0);
         for t in 1..=6000 {
             p.tick(how);
@@ -228,13 +230,35 @@ fn two_recorded_evenings_go_the_same_way_on_every_machine() {
         }
         out
     };
-    let both = |speed| format!("careful\n{}lazy\n{}", evening(Player::Careful, speed), evening(Player::Lazy, speed));
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/gems/recorded.txt");
-    let quick = both(Speed::Edit);
+    format!("careful\n{}lazy\n{}", evening(Player::Careful), evening(Player::Lazy))
+}
+/// examples/gems/gems.c plays the second evening through the C interface, and has to come to the same lines.
+/// `RECORD=1 cargo test -p juke --test gems` records them again.
+#[test]
+fn two_recorded_evenings_go_the_same_way_on_every_machine() {
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/gems/recorded-ids-1.txt");
+    let quick = evenings(Speed::Edit, None);
     if std::env::var("RECORD").is_ok() {
         std::fs::write(file, &quick).unwrap()
     }
     let recorded = std::fs::read_to_string(file).unwrap();
     assert_eq!(recorded, quick, "compiled for editing");
-    assert_eq!(recorded, both(Speed::Play), "compiled for playing");
+    assert_eq!(recorded, evenings(Speed::Play, None), "compiled for playing");
+}
+/// The evenings that were recorded before are still the same evenings.
+#[test]
+fn evenings_from_before_go_the_same_way() {
+    let recorded = include_str!("../examples/gems/recorded.txt");
+    // what this game was called then
+    assert_eq!(recorded, evenings(Speed::Edit, Some(|_| 0x996e_55fc_ef73_e153)));
+    // and in the recording with the new numbers, nothing else is another one
+    let without_state = |text: &str| -> Vec<String> {
+        let one = |line: &str| match line.split_once(' ').and_then(|(tick, rest)| Some((tick, rest.split_once(' ')?))) {
+            Some((tick, (_, rest))) => format!("{tick} {rest}"),
+            None => line.to_string(),
+        };
+        text.lines().map(one).collect()
+    };
+    let now = include_str!("../examples/gems/recorded-ids-1.txt");
+    assert_eq!(without_state(recorded), without_state(now));
 }

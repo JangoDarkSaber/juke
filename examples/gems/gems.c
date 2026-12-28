@@ -1,5 +1,5 @@
 /* A host in plain C, without any engine: it plays examples/gems/gems.jk like somebody who only ever presses Space, and
- * prints how the game stands every 200 ticks. recorded.txt has the same lines from other hosts. */
+ * prints how the game stands every 200 ticks. recorded-ids-1.txt has the same lines from other hosts. */
 #include "../../c_api/include/juke.h"
 #include <inttypes.h>
 #include <math.h>

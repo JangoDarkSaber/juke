@@ -344,7 +344,7 @@ fn which_questions_need_no_root() {
     );
 
     // whatever is recorded or saved goes by this number, and it stays the same
-    assert_eq!(p.id(), program(&everything()).id());
+    assert_eq!(p.id, program(&everything()).id);
     // without guards, all of them are as they were
     let mut p = program(&everything());
     assert!(shortcuts::take_some(&mut p, 4, false).iter().all(|l| !l.without_root));

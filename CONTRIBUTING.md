@@ -29,7 +29,8 @@ GitHub runs the first two on Linux, macOS and Windows, and the scripts on Linux.
 
 - **The specification is what counts.** A change to the language changes [docs/specification.md](docs/specification.md) in the same pull request. `tests/documents.rs` compiles every example in the documents and follows every link.
 - **The seven rules** at its beginning.
-- **The recorded games.** `tests/replay.txt` and `examples/gems/recorded.txt` only change if the game is meant to change. `RECORD=1 cargo test --test replay` and `--test gems` record them again.
+- **The recorded games.** `tests/replay-ids-1.txt` and `examples/gems/recorded-ids-1.txt` only change if the game is meant to change. `RECORD=1 cargo test --test replay` and `--test gems` record them again. `replay.txt` and `recorded.txt` are the same games from before programs had their numbers of today, and never change.
+- **The number of every program.** [compiler/identity.md](compiler/identity.md) says how it is made. The programs in `tests/identity.txt` keep theirs for ever.
 - **The C interface.** A program that was written for `juke.h`, or for the old names, goes on working.
 - **Nothing outside of `history/` needs `history/`.** It may use what is outside of it.
 

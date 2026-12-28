@@ -7,6 +7,7 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 | Step | File | Knows about C |
 | --- | --- | --- |
 | Text to tree | `syntax.rs` | No |
+| What the program is called, for recorded games. [identity.md](identity.md) says what makes another program of it | `identity.rs` | No |
 | Names, types, units, who may have left | `check.rs` | No |
 | The form in between: every name found, every step in order | `ir.rs` | No |
 | What is certain about each function: what it reads and changes, whether it can fail. [facts.md](facts.md) says who goes by it, and how something new gets in | `facts.rs` | No |
@@ -36,7 +37,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 - **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.
 - **What a game cannot see decides nothing.** Room that a list has in memory, links to whoever is gone, and effects that are over never count for the limits of a step. Such links are taken out once after somebody has left, so that no loop has to go past them again and again.
 - **Two speeds.** For editing, the C compiler does not optimize, which is quicker to compile. For playing, it does. The game goes the same way with both, to the last bit.
-- **Live edits.** A new version of the code goes in next to the old one, which stays for as long as a task runs in it. One spare version is kept, so that taking an edit back is quick. Only what an edit changes is gone through: a field that stays as it is costs nothing, however many objects there are.
+- **Live edits.** A new version of the code goes in next to the old one, which stays for as long as a task runs in it. If only comments, spaces or lines have changed, the tasks go over into the new one at once. One spare version is kept, so that taking an edit back is quick. Only what an edit changes is gone through: a field that stays as it is costs nothing, however many objects there are.
 - **Debugging.** A debugger such as `gdb` stops at lines of the `.jk` file and shows Juke's own names.
 
 ## Where the library is
@@ -50,6 +51,7 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 `cargo test` in the root of the repository. The tests in `tests/` only use what the crate offers to everyone.
 
 - `tests/model` is a second implementation that is as simple as it can be, and copies the whole world before every step. `tests/busy.rs` writes random games and holds the compiled code against it after every tick, bit for bit. `GAMES=1000` plays more.
+- `tests/identity.rs` has programs whose bytes and numbers never change, and reads the bytes back. It also changes programs in thousands of small ways, to see that whatever makes a difference makes another number. `tests/lines.rs` puts comments, blank lines and spaces wherever they can be, also while tasks are running, to see that nobody notices and that messages name the right lines.
 - `tests/facts.rs` says what the facts of small programs have to be, and plays random functions that call each other. The model holds everything that it does against the facts, here and in every other test that uses it.
 - `tests/shortcuts.rs`, `tests/many.rs` and `tests/near.rs` play games with the shortcuts and without, and try everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
 - `tests/planted.rs` makes mistakes in the compiler on purpose, one at a time, and says which of them no test has noticed. The mistakes are in `tests/planted`.

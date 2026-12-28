@@ -1,12 +1,12 @@
 //! The small complete game inside Bevy, without a window. A host may not change how it goes, so whoever only ever presses
-//! Space comes to the same lines as in recorded.txt, which a host in Rust and one in C have to reach as well.
+//! Space comes to the same lines as in recorded-ids-1.txt, which a host in Rust and one in C have to reach as well.
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use juke_bevy::{Controls, Cue, First, GamePlugin, HostPlugin, Juke, Note, Object, Place};
 use std::collections::BTreeMap;
 
 const GAME: &str = include_str!("../gems.jk");
-const RECORDED: &str = include_str!("../recorded.txt");
+const RECORDED: &str = include_str!("../recorded-ids-1.txt");
 
 #[test]
 fn a_whole_game_goes_as_it_was_recorded() {

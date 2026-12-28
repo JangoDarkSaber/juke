@@ -1,7 +1,7 @@
 //! The syntax tree to the intermediate form: names, types, units, and who may be gone.
-use crate::facts;
 use crate::ir::{self, Act, First, Op, Place, Role, Store, Who};
-use crate::syntax::{At, Ex, Expr, Fun, FunKind, Name, Over, Res, St, Stmt, Thing, Type, fail, parse};
+use crate::syntax::{At, Ex, Expr, Fun, FunKind, Name, Over, Res, St, Stmt, Thing, Type, fail, parse, worth};
+use crate::{facts, identity};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// A type as the language knows it. Numbers carry their unit as powers of metres and seconds.
@@ -292,7 +292,7 @@ pub fn check(src: &str) -> Res<ir::Program> {
         has: BTreeMap::new(),
         lists: BTreeMap::new(),
         rows: BTreeMap::new(),
-        out: ir::Program::default(),
+        out: ir::Program { id: identity::id(&tree), ..Default::default() },
         done: BTreeMap::new(),
         busy: vec![],
         sets: all_sets(&tree),
@@ -1422,9 +1422,9 @@ impl<'a> Checker<'a> {
     fn expr(&mut self, b: &mut Body<'a>, x: &Expr, out: &mut Pre) -> Res<Got> {
         use ir::Expr as I;
         Ok(match &x.kind {
-            Ex::Num(v, u) => {
-                let (m, s, by) = unit(u);
-                Got::new(Ty::Num(m, s), I::Num((v * by) as f32))
+            Ex::Num(v, unit) => {
+                let (v, m, s) = worth(*v, unit);
+                Got::new(Ty::Num(m, s), I::Num(v))
             }
             Ex::Text(t) => Got::new(Ty::Text, I::Text(self.text(t))),
             Ex::Name(n) => self.name(b, n, x.at)?,
@@ -2155,16 +2155,6 @@ fn key_name(f: &Fun) -> Name {
         _ => f.name.clone(),
     }
 }
-fn unit(u: &str) -> (i8, i8, f64) {
-    match u {
-        "s" => (0, 1, 1.0),
-        "ms" => (0, 1, 0.001),
-        "m" => (1, 0, 1.0),
-        "m/s" => (1, -1, 1.0),
-        "m/s^2" => (1, -2, 1.0),
-        _ => (0, 0, 1.0),
-    }
-}
 fn text(x: &Expr) -> String {
     match &x.kind {
         Ex::Name(n) => n.to_string(),
@@ -2182,9 +2172,9 @@ fn constant(x: &Expr, tuning: &[(Name, Ty, ir::Expr)]) -> Res<(Ty, ir::Expr)> {
         (t, _) => fail(format!("a number is needed here, but this is {}", t.show()), x.at),
     };
     let r = match &x.kind {
-        Ex::Num(v, u) => {
-            let (m, s, by) = unit(u);
-            (Ty::Num(m, s), I::Num((v * by) as f32))
+        Ex::Num(v, unit) => {
+            let (v, m, s) = worth(*v, unit);
+            (Ty::Num(m, s), I::Num(v))
         }
         Ex::Name(n) if matches!(&**n, "true" | "false") => (Ty::Bool, I::Bool(&**n == "true")),
         Ex::Name(n) => match tuning.iter().find(|t| t.0 == *n) {

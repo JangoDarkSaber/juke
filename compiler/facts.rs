@@ -511,7 +511,6 @@ pub fn anything(p: &Program) -> Facts {
 }
 /// Takes every function for one that nobody knows anything about. The game goes the same way, only slower.
 pub fn forget(p: &mut Program) {
-    p.was = Some(p.id());
     let all = anything(p);
     for f in &mut p.funs {
         f.facts = Facts { calls_itself: f.facts.calls_itself, ..all.clone() }
