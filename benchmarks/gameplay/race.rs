@@ -554,6 +554,25 @@ fn changed(text: &str, how: Change) -> String {
         s.replacen(from, &to, 1)
     })
 }
+/// How long it takes until a world is there, if there is none: the first one of this process, for which the runtime has to
+/// be compiled, and others later on, as in an editor that starts and stops a game. This has to come before everything else.
+pub fn opening() {
+    println!("\nOpening a world when there is none, milliseconds");
+    for (i, p) in programs().iter().enumerate() {
+        let mut open = || {
+            let from = Instant::now();
+            let w = World::new(&p.text, Options { speed: Speed::Edit, ..Default::default() });
+            let ms = from.elapsed().as_nanos() as f64 / 1e6;
+            w.map(|_| ms).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
+        };
+        if i == 0 {
+            println!("  {}, the first one: {:.0}", p.name, open())
+        }
+        let mut next: Vec<f64> = (0..11).map(|_| open()).collect();
+        next.sort_by(f64::total_cmp);
+        println!("  {}, the next ones: {:.0} ({:.0} to {:.0})", p.name, next[5], next[0], next[10])
+    }
+}
 /// From a changed text to the end of the next tick with the new code, for four kinds of changes. Each is made to the same
 /// text, and then taken back. That compiles nothing, because the code from before is still loaded, so it shows what it
 /// costs to take code into the world. A comment changes nothing that runs: it shows what the tools cost by themselves.
@@ -622,6 +641,7 @@ pub fn everything(invite: Invite) {
         toolchain::compiler().unwrap(),
         std::thread::available_parallelism().unwrap()
     );
+    opening();
     sparks(10_000, 100, invite);
     sparks(100_000, 20, invite);
     guards(1_000, 300, invite);

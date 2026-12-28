@@ -62,6 +62,18 @@ The first table from 25 December had these two as well, in nanoseconds. They hav
 - Tuning one value of one object while the game runs needs no new code, and takes 0.00002 milliseconds.
 - In Bevy the game stands still while its code is compiled.
 
+**Opening a world when there is none,** in milliseconds, compiled for editing. That is what an editor does when it starts a game again, and what a program with many tests does all the time. Since 28 December 2026, a process compiles the runtime only once and keeps the result:
+
+| | Before | Now | Before, with GCC 14 | Now, with GCC 14 |
+| --- | --- | --- | --- | --- |
+| The jump lab | 889 | 66 | 1,167 | 54 |
+| The gem game | 966 | 140 | 1,281 | 158 |
+| 40 times the guards | 1,056 | 221 | 1,472 | 356 |
+
+- The first world of a process takes as long as before: 0.9 seconds for the jump lab, and 1.2 with GCC 14. So a game that is started from the command line gains nothing.
+- Live edits gain nothing either, because the world is open and its runtime is there.
+- `-- edits` measures this as well.
+
 **With GCC 14 instead of clang,** Juke takes 2.5 ns for the sparks, almost five times as long with 10,000 of them, because GCC does not do several objects at once there. The crowd takes 5.1 to 5.7 ns, and the rest is within 14%. C by hand has the same trouble with the sparks: 1.23 instead of 0.38 ns.
 
 ## Engine work
