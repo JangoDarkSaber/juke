@@ -1606,7 +1606,7 @@ impl C<'_> {
              V_EXPORT const VGame *juke_game(void) {{ return &game; }}",
             p.kinds.len(),
             p.texts.len(),
-            p.id()
+            p.id
         );
         self.out += &o
     }

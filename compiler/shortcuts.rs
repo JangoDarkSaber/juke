@@ -118,7 +118,6 @@ pub fn take(p: &mut Program, many: u32) -> Vec<Loop> {
 /// The same, to compare: without `guards`, every distance is worked out with its root, also of whoever is too far away for
 /// certain.
 pub fn take_some(p: &mut Program, many: u32, guards: bool) -> Vec<Loop> {
-    p.was = Some(p.id());
     p.at_once = p.kinds.iter().filter_map(|k| k.update).filter(|f| everybody(p, *f).is_ok()).collect();
     let mut all = rows(p);
     if many >= 2 {

@@ -184,6 +184,9 @@ fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
         message: e.message,
         ..Default::default()
     })?;
+    if let Some(before) = how.called {
+        p.id = before(p.id)
+    }
     if !how.facts {
         facts::forget(&mut p)
     }
@@ -257,13 +260,17 @@ pub struct Options {
     /// slower, and an edit has to wait for a task more often. A loop over a list also counts its copy more often, so a step
     /// that nearly runs too long can stop earlier.
     pub facts: bool,
+    /// Only for a game that was recorded before programs had the numbers in identity.md. A world's hash has the number of the
+    /// program in it. This gets the one that a program has now, and gives back the one that it had when the game was
+    /// recorded. Then the hashes are the ones from then.
+    pub called: Option<fn(u64) -> u64>,
 }
 impl Default for Options {
     fn default() -> Options {
         let (hz, max_tasks, max_objects, file) = (60, 1024, 65536, "game.jk".into());
         let speed = Speed::Edit;
         let (undo, shortcuts, guards, facts) = (true, true, true, true);
-        Options { hz, max_tasks, max_objects, speed, file, undo, shortcuts, many: None, guards, facts }
+        Options { hz, max_tasks, max_objects, speed, file, undo, shortcuts, many: None, guards, facts, called: None }
     }
 }
 pub struct World {

@@ -1,0 +1,83 @@
+# Mistakes in what a program is called (compiler/identity.md). tests/planted.rs says how to read and to run them.
+
+A text does not say how long it is
+compiler/identity.rs, identity::it_is_certain_where_everything_ends
+-        self.all.extend(count(s.len()));
+
+A list does not say how many there are
+compiler/identity.rs, identity::it_is_certain_where_everything_ends
+-        self.all.extend(count(all.len()));
+
+A length that does not fit is cut off
+compiler/identity.rs, identity::no_machine_can_be_seen_in_it
+-    u32::try_from(n).expect("no program has more than 4 billion of anything").to_le_bytes()
++    (n as u32).to_le_bytes()
+
+The highest byte comes first
+compiler/identity.rs, identity::the_bytes_and_the_numbers_never_change
+-        self.all.extend(n.to_le_bytes())
++        self.all.extend(n.to_be_bytes())
+
+Not everything that is no number is written down in the same way
+compiler/identity.rs, identity::every_float_has_one_way_to_be_written_down
+-    if v.is_nan() { 0x7fc0_0000u32 } else { v.to_bits() }.to_le_bytes()
++    v.to_bits().to_le_bytes()
+
+0 and -0 are the same
+compiler/identity.rs, identity::every_float_has_one_way_to_be_written_down
+-    if v.is_nan() { 0x7fc0_0000u32 } else { v.to_bits() }.to_le_bytes()
++    if v.is_nan() { 0x7fc0_0000u32 } else { (v + 0.0).to_bits() }.to_le_bytes()
+
+The sign of a change is left out
+compiler/identity.rs, identity::everything_can_be_read_back
+-            St::Set(to, how, x) => {
++            St::Set(to, _, x) => {
++                let how = "=";
+
+Nobody can tell whether a type can be missing
+compiler/identity.rs, identity::what_counts_and_what_does_not
+-        self.which(*maybe as u8);
++        self.which(*maybe as u8 * 0);
+
+A metre is as good as a second
+compiler/identity.rs, identity::what_counts_and_what_does_not
+-                self.all.extend(metres.to_le_bytes());
+-                self.all.extend(seconds.to_le_bytes())
++                self.all.extend([(metres + seconds) as u8, 0])
+
+The line does not count
+compiler/identity.rs, identity::what_counts_and_what_does_not
+-        self.lines.push(*line)
++        self.lines.push(*line * 0)
+
+The column counts
+compiler/identity.rs, identity::what_counts_and_what_does_not
+-    fn at(&mut self, At { line, col: _ }: &At) {
+-        self.lines.push(*line)
++    fn at(&mut self, At { line, col }: &At) {
++        self.lines.push(*line + (*col << 20))
+
+The C compiler's file is told another number
+compiler/c.rs, identity::whatever_the_compiler_does_it_is_the_same_program
+-            p.id
++            p.id ^ p.at_once.len() as u64
+
+A task goes by the newest code, and not by the code that it runs in
+runtime/juke_rt.c, identity::tasks_and_edits_go_by_it
+-    h = mix_link(mix_text(mix_whole(h, (int64_t)t->bound->game->code), t->info->name), w, t->owner);
++    h = mix_link(mix_text(mix_whole(h, (int64_t)w->versions->b.game->code), t->info->name), w, t->owner);
+
+Nobody asks what a program was called before
+compiler/world.rs, replay::a_game_from_before_goes_the_same_way
+-    if let Some(before) = how.called {
++    if let Some(before) = how.called.filter(|_| false) {
+
+Every loop over a list goes through a copy
+compiler/c.rs, identity::what_this_version_counts
+-                let copy = list.at.iter().any(|l| changed.contains(l));
++                let copy = !list.at.iter().all(|l| changed.contains(l) && l.0 > 99);
+
+Everybody in a circle of calls counts
+compiler/facts.rs, identity::what_this_version_counts
+-            } else if seen.insert(*g) {
++            } else if seen.insert(*g) || way.len() < 9 {

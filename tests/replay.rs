@@ -1,10 +1,15 @@
 //! A recorded game that has to go the same way on every machine, to the last bit. The tests run on Linux, Mac and
-//! Windows, on processors from two families, and all of them are held against the one recording in replay.txt.
+//! Windows, on processors from two families, and all of them are held against the one recording in replay-ids-1.txt.
 //!
 //! `RECORD=1 cargo test -p juke --test replay` records it again, which is right after a change that is meant
 //! to change the game. `moves` is only about how far everyone went. If `state` changes and `moves` does not, then what
 //! happened is still the same, and only what a world remembers about it is not.
+//!
+//! replay.txt is the same game from before programs had the numbers in compiler/identity.md. It still has to come out, if the
+//! world is told what these programs were called then. Nothing records that one again.
 use juke::{Event, Input, Link, Options, Speed, World};
+use std::collections::BTreeMap;
+use std::sync::LazyLock;
 
 const GAME: &str = include_str!("replay.jk");
 const EDITS: [(&str, &str); 5] = [
@@ -14,6 +19,56 @@ const EDITS: [(&str, &str); 5] = [
     ("far / 3", "far / 5"),
     ("0.03)", "0.11)"),
 ];
+/// The game with some of these edits, one bit for each.
+fn edited(chosen: u64) -> String {
+    let edit = |s: String, (i, (from, to)): (usize, &(&str, &str))| {
+        assert!(s.contains(from), "{from}");
+        if chosen >> i & 1 == 1 { s.replace(from, to) } else { s }
+    };
+    EDITS.iter().enumerate().fold(GAME.to_string(), edit)
+}
+/// What each of these 32 programs was called when replay.txt was recorded.
+const BEFORE: [u64; 32] = [
+    0x7033_ac20_75ef_ff39,
+    0x7f15_cc39_f16a_c1d7,
+    0xbe46_be77_ad4e_8a54,
+    0xb978_b5aa_e997_22fe,
+    0xf5d2_6df2_07ae_d792,
+    0x00f1_66aa_ac6c_b968,
+    0x0f8f_ba45_9ef8_7437,
+    0xa766_50a4_dbfd_f179,
+    0x26c5_d8d5_96f8_0473,
+    0x355a_63b1_1fea_c905,
+    0x91fa_160e_e5d9_c372,
+    0xe0f3_9620_b208_87b8,
+    0x5f7d_ecb0_1e1d_2588,
+    0xeee8_1861_5241_0372,
+    0xc960_ce32_4da8_5459,
+    0x466d_7fc5_01a7_eb57,
+    0x141b_d6f8_7eb2_e4de,
+    0xacb6_64dd_1185_a348,
+    0x0d23_cde1_45e4_38fb,
+    0xa0e9_ba95_4733_2ee9,
+    0xa635_b1ff_2d38_28a1,
+    0xedb6_8473_005e_56b3,
+    0x4c64_3bbd_ead9_8d7c,
+    0x6085_b87c_b991_9c02,
+    0xc749_874f_75d3_4c44,
+    0xd367_629f_8c97_e0ba,
+    0x3b89_cfc3_7063_88fd,
+    0xbbc1_90f6_8663_d3ff,
+    0x9372_e0e4_2496_07d3,
+    0xcd40_7f45_1a44_2481,
+    0x3bfd_87c6_f8ed_e962,
+    0x42e7_e45c_a21e_c49c,
+];
+fn before(id: u64) -> u64 {
+    static CALLED: LazyLock<BTreeMap<u64, u64>> = LazyLock::new(|| {
+        let id = |chosen| juke::check::check(&edited(chosen)).unwrap().id;
+        BEFORE.iter().enumerate().map(|(chosen, before)| (id(chosen as u64), *before)).collect()
+    });
+    CALLED[&id]
+}
 /// Whole numbers only, so that the player of this game cannot differ either.
 struct Player(u64);
 impl Player {
@@ -24,8 +79,8 @@ impl Player {
         (self.0 >> 11) % n
     }
 }
-fn play(speed: Speed) -> String {
-    let mut w = World::new(GAME, Options { speed, ..Default::default() })
+fn play(speed: Speed, called: Option<fn(u64) -> u64>) -> String {
+    let mut w = World::new(GAME, Options { speed, called, ..Default::default() })
         .unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
     let mut p = Player(0x5eed_0fa1_17e5);
     let (mut runners, mut guards): (Vec<Link>, Vec<Link>) = (vec![], vec![]);
@@ -48,12 +103,8 @@ fn play(speed: Speed) -> String {
             }
             6 if p.below(4) == 0 => {
                 let chosen = p.below(1 << EDITS.len());
-                let edit = |s: String, (i, (from, to)): (usize, &(&str, &str))| {
-                    assert!(s.contains(from), "{from}");
-                    if chosen >> i & 1 == 1 { s.replace(from, to) } else { s }
-                };
                 // some are refused, because a task is still using what they take away
-                let _ = w.reload(&EDITS.iter().enumerate().fold(GAME.to_string(), edit));
+                let _ = w.reload(&edited(chosen));
             }
             7 if w.all("Pod").len() < 3 => assert!(w.spawn("Pod", "P", t).is_some()),
             _ => {}
@@ -103,16 +154,37 @@ fn play(speed: Speed) -> String {
 
 #[test]
 fn a_recorded_game_goes_the_same_way_on_every_machine() {
-    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/replay.txt");
-    let quick = play(Speed::Edit);
+    let file = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/replay-ids-1.txt");
+    let quick = play(Speed::Edit, None);
     if std::env::var("RECORD").is_ok() {
         std::fs::write(file, &quick).unwrap()
     }
     let recorded = std::fs::read_to_string(file).unwrap();
-    for (now, how) in [(quick, "compiled for editing"), (play(Speed::Play), "compiled for playing")] {
-        for (a, b) in now.lines().zip(recorded.lines()) {
-            assert_eq!(a, b, "{how}: now, and as it was recorded")
-        }
-        assert_eq!(now.lines().count(), recorded.lines().count())
+    for (now, how) in [(quick, "compiled for editing"), (play(Speed::Play, None), "compiled for playing")] {
+        same(&now, &recorded, how)
     }
+}
+fn same(now: &str, recorded: &str, how: &str) {
+    for (a, b) in now.lines().zip(recorded.lines()) {
+        assert_eq!(a, b, "{how}: now, and as it was recorded")
+    }
+    assert_eq!(now.lines().count(), recorded.lines().count())
+}
+
+/// The game that was recorded before is still the same game.
+#[test]
+fn a_game_from_before_goes_the_same_way() {
+    let recorded = include_str!("replay.txt");
+    same(&play(Speed::Edit, Some(before)), recorded, "with the numbers from before");
+    // and in the recording with the new numbers, nothing else is another one
+    let without_state = |text: &str| -> Vec<String> {
+        let one = |line: &str| match &line.split(' ').collect::<Vec<_>>()[..] {
+            [tick, _, moves] => format!("{tick} {moves}"),
+            _ => line.to_string(),
+        };
+        text.lines().map(one).collect()
+    };
+    let now = include_str!("replay-ids-1.txt");
+    assert_eq!(without_state(recorded), without_state(now));
+    assert!(recorded.lines().zip(now.lines()).skip(1).take(30).all(|(a, b)| a != b), "the numbers are other ones")
 }

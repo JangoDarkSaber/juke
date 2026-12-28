@@ -197,7 +197,7 @@ Not for `>` and `>=`, where nearly everybody passes, and not within `or` and `no
 | Somebody has a turn who does not pass | Whoever is not left out is asked the question itself, always | `C::sift`, `v_passes` |
 | The gap has changed since its length was worked out | Then the length is used as it is | `whose_length` |
 | The root is needed all the same, as in `far < 2m and far > 1m` | The quick question has to be less work than the real one, or it is not asked | `without_root` |
-| A recorded game, or the number of a program, changes | Neither the number nor what the game does depends on it. It is not there for editing | `Program::was` |
+| A recorded game, or the number of a program, changes | Neither the number nor what the game does depends on it. It is not there for editing | `identity.rs` makes the number before there is anything to rewrite |
 
 ### What it brings
 

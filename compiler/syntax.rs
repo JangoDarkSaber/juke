@@ -27,7 +27,14 @@ pub enum Tok {
     Line,
     End,
 }
-const UNITS: [&str; 5] = ["m/s^2", "m/s", "ms", "s", "m"];
+/// Every unit, what one of it is worth in metres and seconds, and to which power each of them is.
+const UNITS: [(&str, f64, i8, i8); 5] =
+    [("m/s^2", 1.0, 1, -2), ("m/s", 1.0, 1, -1), ("ms", 0.001, 0, 1), ("s", 1.0, 0, 1), ("m", 1.0, 1, 0)];
+/// The same for a number that has this unit, or none.
+pub fn worth(v: f64, unit: &str) -> (f32, i8, i8) {
+    let (_, one, metres, seconds) = UNITS.into_iter().find(|u| u.0 == unit).unwrap_or(("", 1.0, 0, 0));
+    ((v * one) as f32, metres, seconds)
+}
 const OPS: [&str; 26] = [
     "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "<", ">", "=", ".", ",", ":", "?", "(", ")",
     "{", "}", "[", "]", "^",
@@ -50,7 +57,7 @@ fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
                     .map_or(0, |f| f.find(|c: char| !c.is_ascii_digit()).unwrap_or(f.len()));
                 let len = if more > 0 { whole + 1 + more } else { whole };
                 let after = &rest[len..];
-                let unit = UNITS.into_iter().find(|u| {
+                let unit = UNITS.into_iter().map(|u| u.0).find(|u| {
                     after
                         .strip_prefix(u)
                         .is_some_and(|r| !r.starts_with(|c: char| c.is_ascii_alphanumeric() || c == '_'))

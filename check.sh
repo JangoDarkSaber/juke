@@ -10,5 +10,5 @@ for file in c_api/tests/misuse examples/gems/gems; do
 done
 "$work/misuse" examples/player.jk examples/gems/gems.jk
 "$work/gems" examples/gems/gems.jk > "$work/gems.txt"
-sed '1,/^lazy$/d' examples/gems/recorded.txt | cmp - "$work/gems.txt"
+sed '1,/^lazy$/d' examples/gems/recorded-ids-1.txt | cmp - "$work/gems.txt"
 echo "A host in C plays the whole game as it was recorded."

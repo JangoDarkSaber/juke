@@ -587,6 +587,8 @@ The compiler does not reorder or merge calculations with numbers. Where somethin
 
 A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits, whatever they have been through before. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
 
+For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that is written makes a difference to it: names, values, order, and the line in which something stands. Comments and spaces do not, as long as nothing moves to another line. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
+
 ## 18. The world outside
 
 Juke runs inside of a host, such as an engine. The host makes the first object, and lets the game run tick by tick. [juke.h](../c_api/include/juke.h) has everything that it can do.

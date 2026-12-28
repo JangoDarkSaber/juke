@@ -7,6 +7,7 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 | Step | File | Knows about C |
 | --- | --- | --- |
 | Text to tree | `syntax.rs` | No |
+| What the program is called, for recorded games. [identity.md](identity.md) says what makes another program of it | `identity.rs` | No |
 | Names, types, units, who may have left | `check.rs` | No |
 | The form in between: every name found, every step in order | `ir.rs` | No |
 | What is certain about each function: what it reads and changes, whether it can fail. [facts.md](facts.md) says who goes by it, and how something new gets in | `facts.rs` | No |
@@ -53,4 +54,5 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 - `tests/planted.rs` makes mistakes in the compiler on purpose, one at a time, and says which of them no test has noticed. The mistakes are in `tests/planted`.
 - `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
 - `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.
+- `tests/identity.rs` has programs whose bytes and numbers never change, and reads the bytes back. It also changes programs in thousands of small ways, to see that whatever makes a difference makes another number.
 - `tests/at_once.rs` is about the two things that a C compiler is told: that everybody of a kind can have a turn at once, and that something stays where it is in memory while a loop runs.

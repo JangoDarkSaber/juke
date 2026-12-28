@@ -14,32 +14,15 @@ pub struct Program {
     /// Every place, velocity and the like, by its first column. The three of them are one field.
     pub vectors: Columns,
     /// Functions that say something like `goal = foe.health`. That names a part of somebody else, and only the link to `foe`
-    /// is left of it in here. It has always counted as something that can fail, and as the facts are in the number of a
-    /// program, it still does.
+    /// is left of it in here. It counts as something that can fail, although it cannot, because that was in the number of
+    /// every program once. Nobody needs that any more, so it can go in a change of its own.
     pub names_parts: BTreeSet<usize>,
     /// Updates that everybody of the kind can have at once, because no two of these turns touch the same value. Only
     /// shortcuts.rs says so, and it says why that is certain.
     pub at_once: BTreeSet<usize>,
-    /// The number from before anybody took a shortcut. It still is the same program.
-    pub was: Option<u64>,
-}
-impl Program {
-    /// A number for this program: the same on every machine, and another one if anything but a comment, a space or the
-    /// name of the file changes. Lines count, because messages name them.
-    pub fn id(&self) -> u64 {
-        let mix = |h: u64, b: u8| (h ^ b as u64).wrapping_mul(0x100000001b3);
-        // the last three say nothing that is not in the others
-        let Program { kinds, funs, texts, rows, was, vectors: _, names_parts: _, at_once: _ } = self;
-        if let Some(id) = was {
-            return *id;
-        }
-        // a program without lists of parts keeps the number that it had before there were any
-        let mut all = format!("Program {{ kinds: {kinds:?}, funs: {funs:?}, texts: {texts:?} }}");
-        if !rows.is_empty() {
-            all += &format!("{rows:?}")
-        }
-        all.bytes().fold(0xcbf29ce484222325, mix)
-    }
+    /// What the program is called. identity.rs makes this from what somebody has written, before there is anything else in
+    /// here. So whatever happens to the rest, it still is the same program.
+    pub id: u64,
 }
 /// A part as a list keeps it: every field in an array of its own, one array after the other. The widest come first, so
 /// that all of them begin where a processor wants them to.
@@ -177,7 +160,7 @@ pub type Columns = BTreeSet<(usize, usize)>;
 /// some speed. One that changes what it is not said to change would go wrong without a word. Two of them also decide what
 /// counts towards the limit of a step, so they must not change by themselves: `calls_itself`, and `changes` for a list that
 /// a loop goes through.
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Debug)]
 pub struct Facts {
     /// Every column that it may read or change, as (kind, column). `ANY` stands for the kind as a whole.
     pub uses: Columns,
@@ -201,23 +184,6 @@ pub struct Facts {
     /// Every single column whose value it can look at. `uses` says more than that: a whole place for one of its numbers, for
     /// example. A live edit needs that, and a shortcut does not.
     pub reads: Columns,
-}
-/// The number of a program is made from this text, so it has to stay as it is. Facts that came later are not in here. They
-/// follow from the code, and that is.
-impl std::fmt::Debug for Facts {
-    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
-        let Facts { uses, changes, reaches, can_fail, undo, calls_itself, ends, alone, .. } = self;
-        f.debug_struct("Facts")
-            .field("uses", uses)
-            .field("changes", changes)
-            .field("reaches", reaches)
-            .field("can_fail", can_fail)
-            .field("undo", undo)
-            .field("calls_itself", calls_itself)
-            .field("ends", ends)
-            .field("alone", alone)
-            .finish()
-    }
 }
 #[derive(Clone, Debug)]
 pub struct Stmt {
