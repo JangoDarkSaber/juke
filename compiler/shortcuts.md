@@ -22,6 +22,77 @@ Who checks it: the model holds every access of such a turn against this, whateve
 
 `juke steps FILE` says for the update of every kind whether everybody has it at once, or why not.
 
+### What GCC needs for that
+
+Clang and GCC are told the same. For clang that has been enough from the start. GCC still did everything one by one, in all of 200 random updates of this kind. **So when a game is compiled for playing, GCC gets a loop of its own for them:** it goes over whole groups of 4 objects, or of 16 if there is a yes or no among their fields, and whoever is left over has their turn as before. Now GCC 10, 11, 12, 13 and 14 do all 200 of them several at once.
+
+| What stops GCC | What Juke does about it |
+| --- | --- |
+| Its own word for it, `ivdep`, only says that it may. With `-O2` it then leaves a loop alone if nobody can say in advance how often it runs | `#pragma omp simd` says that it has to. That is about the order of turns in this one loop, and not about numbers |
+| It does not take a jump away if there is a comparison or a division behind it. With exact arithmetic, none of these may be done in vain, because a processor can take a note of them | `min`, `max`, `normalized`, `is_zero`, `within`, `and` and `or` are there a second time without a jump. Both sides are always worked out, and then one of them is taken |
+| It cannot do it with a `_Bool` in memory | Such a field is a number there. A turn looks at it once at its beginning, and writes it down once at its end |
+| The processors that every PC can be expected to have cannot compare whole numbers of 64 bits, or turn them into fractions, several at once | A countdown looks at the upper half of a number, which says as well whether it is below zero. A stopwatch puts the number into the last bits of a fraction, which is exact |
+| Before GCC 13, it wants to tell `errno` when a root goes wrong | `-fno-math-errno` says that nobody asks for that |
+
+All of that is in one place, at the end of [juke_rt.h](../runtime/juke_rt.h). **The decision who may have a turn at once is still the one above, and it is the same for both compilers.**
+
+**Numbers stay exact.** GCC still may not reorder calculations, leave out a rounding or guess a root: `-ffp-contract=off -fno-fast-math`, as before. `tests/at_once.c` holds everything that is there a second time against the first one, for a million numbers. Zeros, infinities and what is no number at all are among them.
+
+**For clang, and for editing, nothing changes.** They get to see the same C as before. That was compared for 476 programs.
+
+### What it brings with GCC
+
+From 27 December 2026, on two shared Intel Xeon processors in the cloud, with GCC 14.2. Before and after took turns in one process, and this is the middle of three such runs. The first number is the median in nanoseconds for each object in one tick, and 95% of the ticks stay under the second one. The updates are in [updates.jk](../benchmarks/updates.jk), and all of them are compiled for playing:
+
+| | 10 objects | 100 | 1,000 | 10,000 | 100,000 |
+| --- | --- | --- | --- | --- | --- |
+| **A spark** falls and bounces: before | 11.3, 14.8 | 7.5, 8.1 | 4.4, 7.4 | 2.3, 2.8 | 2.5, 3.0 |
+| Now | 8.4, 10.7 | 1.20, 1.33 | 0.59, 0.64 | 0.51, 0.56 | 1.09, 1.42 |
+| Times as fast | **1.3** | **6.3** | **7.4** | **4.5** | **2.3** |
+| **A timer** runs down: before | 7.3, 8.5 | 1.68, 1.71 | 1.01, 1.03 | 0.94, 0.97 | 0.92, 1.08 |
+| Now | 7.5, 9.3 | 0.96, 1.01 | 0.33, 0.36 | 0.26, 0.27 | 0.24, 0.27 |
+| Times as fast | 0.97 | **1.8** | **3.0** | **3.6** | **3.8** |
+| **An arrow** flies to its goal, with two roots: before | 12.8, 16.5 | 6.6, 7.3 | 6.0, 7.0 | 5.9, 7.4 | 6.4, 6.6 |
+| Now | 13.1, 16.7 | 3.9, 4.0 | 3.2, 3.3 | 3.1, 3.7 | 3.2, 3.5 |
+| Times as fast | 0.98 | **1.7** | **1.9** | **1.9** | **2.0** |
+| **A fighter** gets better when a countdown is over: before | 7.9, 9.4 | 1.97, 2.12 | 1.35, 1.40 | 1.30, 1.35 | 1.31, 1.66 |
+| Now | 8.1, 9.5 | 1.37, 1.41 | 0.74, 0.77 | 0.67, 0.68 | 0.71, 1.06 |
+| Times as fast | 0.97 | **1.4** | **1.8** | **2.0** | **1.8** |
+| **Smoke** drifts, fades and begins again: before | 8.4, 11.9 | 2.63, 2.71 | 1.93, 2.05 | 1.96, 1.99 | 2.12, 2.51 |
+| Now | 8.7, 10.1 | 1.28, 1.33 | 0.60, 0.63 | 0.55, 0.57 | 1.11, 1.45 |
+| Times as fast | 0.97 | **2.1** | **3.2** | **3.6** | **1.9** |
+
+With GCC 13 it is 1.6 to 4.8 times as fast from 100 objects on, and with GCC 11 1.4 to 4.0 times.
+
+**Questions that many are asked** (see below) had the same trouble if they are about a yes or no, or about `min` and `max`. A crowd of 1,000 of whom half are asleep takes 0.68 instead of 1.32 ns for each look with GCC 14, and one that asks for a box instead of a distance 0.87 instead of 1.95. GCC 11 did not ask several at once at all. With it, the crowd from below is 1.6 times as fast with 100 enemies, and 2.3 times with 1,000.
+
+**Everything else stays as it was:** the crowd, guards and mages, the players of the jump lab and the gem game take the same time as before, within 3% in both directions.
+
+**What got slower:**
+
+- **Small groups, a little.** Whoever is not in a whole group has their turn as before, but somebody has to look whether there is one. That is 2 to 3 ns for each kind in a tick, whatever it does.
+- **Updates in which hardly any of the work is needed.** Both sides of every choice are always worked out now, so nothing is saved when the answer is clear from the start. The direction of 1,000 things takes 2.57 instead of 5.28 ns for each if they move, but 2.29 instead of 2.00 if all of them stand still.
+
+**In 80 random updates** with 1,000 objects each, the middle one is 2.0 times as fast, and the best one 5.6 times. Four got slower by more than 5%, and the worst of them takes 1.35 times as long. With 10 objects each, the middle one takes 1% longer. Four got slower by more than 5% there too, and the worst again takes 1.35 times as long.
+
+### What it costs
+
+| With GCC 14 | Milliseconds to compile for playing | Bytes of machine code |
+| --- | --- | --- |
+| The gem game, the painter, guards and mages, the jump lab | The same, within 1% | The same, within 0.2% |
+| The sparks, with one such update | 43 → 56 (+30%) | 2,139 → 2,507 (+17%) |
+| The five updates above, and nothing else | 83 → 205 (+146%) | 5,287 → 11,955 (+126%) |
+| 60 random programs with two large ones each | 281 → 370 on average (+32%) | 17,907 → 22,955 (+28%) |
+
+**Each of these updates costs 13 to 45 ms and 0.4 to 2.5 KB more,** because it is there twice, and the larger ones do 16 objects in one go. Nothing changes for editing, and memory stays the same.
+
+### What GCC still does one by one
+
+- **Questions that call a function only in some cases,** as in `foe.awake and foe.is_weak()`. Of 1,140 random questions it does 957 at once, and 573 before. Clang does 1,081.
+- **Questions, before GCC 11.** Updates work from GCC 10 on. Older ones were not tried.
+
+**Who checks that it really happens:** `several_at_once` in `tests/at_once.rs` asks the C compiler for each of 13 updates and 5 questions whether it does several at once. Without that nobody would notice if it stopped, because everything would stay right and only take longer. [tests/planted/gcc.txt](../tests/planted/gcc.txt) has 22 mistakes that only GCC can show, and all of them are noticed.
+
 ## The first one: reading by row
 
 A loop over `all(Foe)` knows in which row everybody is. So `foe.place` does not have to find out where the link `foe` leads to. For that, one thing has to be certain: **from the beginning of a turn of the loop to its end, the name leads to the object in this row.**

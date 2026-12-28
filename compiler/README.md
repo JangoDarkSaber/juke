@@ -53,4 +53,4 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 - `tests/planted.rs` makes mistakes in the compiler on purpose, one at a time, and says which of them no test has noticed. The mistakes are in `tests/planted`.
 - `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
 - `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.
-- `tests/at_once.rs` is about the two things that a C compiler is told: that everybody of a kind can have a turn at once, and that something stays where it is in memory while a loop runs.
+- `tests/at_once.rs` is about the two things that a C compiler is told: that everybody of a kind can have a turn at once, and that something stays where it is in memory while a loop runs. It also asks clang or GCC whether they really do several objects at once then. GCC gets other code for that, so run the tests with `JUKE_CC=gcc` as well after a change there.

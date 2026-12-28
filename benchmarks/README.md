@@ -3,7 +3,7 @@
 | | What it is | How to run it |
 | --- | --- | --- |
 | `gameplay/` | Everyday gameplay, next to C and Rust written by hand, and Luau | `cargo bench --bench gameplay`, and only the live edits with `-- edits` |
-| `shortcuts.rs` | What each of the compiler's shortcuts brings, and what it costs. [shortcuts.md](../compiler/shortcuts.md) has the figures | `cargo bench --bench shortcuts` |
+| `shortcuts.rs`, `updates.jk` | What each of the compiler's shortcuts brings, and what it costs. [shortcuts.md](../compiler/shortcuts.md) has the figures | `cargo bench --bench shortcuts`, and with GCC `JUKE_CC=gcc cargo bench --bench shortcuts` |
 | [sprites/](sprites/README.md) | Engine work: preparing 100,000 sprites for the graphics card, next to C++ and Rust | `cargo run --release -p engine_lab` |
 
 **What every comparison has to keep:** everyone does the same work, in the same order, from the same starting values. All C and C++ is compiled by the same compiler with the same settings, Rust at the same level, and nobody may reorder calculations. The results have to be the same in the last bit, or there is no figure. Everyone takes turns, so that a busy moment of the computer does not hit only one. The median counts.
@@ -63,6 +63,8 @@ The first table from 25 December had these two as well, in nanoseconds. They hav
 - In Bevy the game stands still while its code is compiled.
 
 **With GCC 14 instead of clang,** Juke takes 2.5 ns for the sparks, almost five times as long with 10,000 of them, because GCC does not do several objects at once there. The crowd takes 5.1 to 5.7 ns, and the rest is within 14%. C by hand has the same trouble with the sparks: 1.23 instead of 0.38 ns.
+
+Since 27 December, GCC does several of Juke's sparks at once as well. They take 0.54 ns with 10,000 of them and 1.06 with 100,000, instead of 2.40 both times. That is 1.5 and 1.9 times as long as the fastest version, which is in Rust. C by hand still takes 1.2 to 1.3 ns with GCC. The other scenes take the same time as before. [shortcuts.md](../compiler/shortcuts.md) says what GCC needed for that.
 
 ## Engine work
 
