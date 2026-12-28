@@ -11,18 +11,26 @@ typedef struct Count {
     int64_t in_vain;     /* do not pass, and `v_near` says yes. That only costs time */
     int64_t fooled;      /* do not pass, and their square is less than the limit's all the same */
     int64_t fooled_too;  /* pass with `<=`, and their square is more than the limit's all the same */
+    uint64_t cases;      /* a number that is made of all of them, in their order. Every C compiler has to get the same one */
 } Count;
+static uint64_t mixed(uint64_t all, float next) {
+    uint32_t bits = 0x7fc00000; /* a NaN does not look the same on every system */
+    if (next == next) memcpy(&bits, &next, sizeof bits);
+    return (all ^ bits) * 0x100000001b3u;
+}
 static void compare(Count *c, VVec v, float than) {
     const double x = v.x, y = v.y, z = v.z;
     const int passes = v_length(v) < than, near = v_near(v, than), or_same = v_length(v) <= than;
     const double square = x * x + y * y + z * z, limit = (double)than * than;
     c->all++;
+    c->cases = mixed(mixed(mixed(mixed(c->cases, v.x), v.y), v.z), than);
     c->passes += passes;
     c->left_out += (passes || or_same) && !near;
     c->in_vain += near && !passes;
     c->fooled += !passes && than > 0 && square < limit;
     c->fooled_too += or_same && square > limit;
 }
+/* In C, nobody knows which argument of a call is worked out first. So there is never more than one of these in a call. */
 static uint32_t seed;
 static uint32_t bits(void) { return seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5; }
 static float unit(void) { return (float)(bits() >> 8) / 16777216.0f; }
@@ -35,7 +43,8 @@ V_EXPORT void of_the_experiment(Count *c) {
     compare(c, v_vec(nextafterf(0.8f, 0), 0.00025f, 0), 0.8f);
     for (int i = 0; i < N * N * N * N; i++) compare(c, v_vec(edge[i / (N * N * N)], edge[i / (N * N) % N], edge[i / N % N]), edge[i % N]);
     for (int i = 0; i < 500000; i++) {
-        const float than = ldexpf(0.5f + unit(), (int)(bits() % 230) - 115), x = nextafterf(than, 0);
+        const int power = (int)(bits() % 230) - 115;
+        const float than = ldexpf(0.5f + unit(), power), x = nextafterf(than, 0);
         const double rest = (double)than * than - (double)x * x;
         compare(c, v_vec(x, (float)(sqrt(rest) * (1.2 * unit())), 0), than);
         const float a = side(), b = side(), d = side();
@@ -47,7 +56,8 @@ V_EXPORT void of_the_experiment(Count *c) {
 V_EXPORT void around_the_limit(Count *c, int low, int high, int count) {
     seed = 7654321;
     for (int i = 0; i < count; i++) {
-        const float than = ldexpf(1 + unit(), low + (int)(bits() % (uint32_t)(high - low + 1)));
+        const int power = low + (int)(bits() % (uint32_t)(high - low + 1));
+        const float than = ldexpf(1 + unit(), power);
         const double x = side(), y = side(), z = side(), k = than / sqrt(x * x + y * y + z * z) * (1 + side() * 0x1p-22);
         compare(c, v_vec((float)(x * k), (float)(y * k), (float)(z * k)), than);
     }
