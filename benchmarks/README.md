@@ -59,6 +59,7 @@ The first table from 25 December had these two as well, in nanoseconds. They hav
 
 - **It makes no difference what is changed.** The C compiler always compiles everything again, and that is 98% of the time or more. A comment changes nothing that runs, so the first column is what the tools cost by themselves. Before a review, that was the only kind that was measured here.
 - "Juke itself" is reading the text, checking it and writing the C. "Into the world" is what it takes to go back to the code before, which is still there.
+- **However much is in the world, only what an edit changes costs time.** From one compiled version to another, 50,000 objects take 0.05 ms if only logic or a tuning value changes, and 0.09 if they get a new field. A new field in a part with 32 of them, which 4,096 lists keep, takes 0.35 ms with one item in each list and 0.8 with 24. With 2,000 different texts in the code it is 0.01 ms. Before 28 December 2026, this was 0.31, 0.36, 5.1, 5.3 and 4.3 ms. Nobody can feel the difference, because the C compiler takes at least 60 ms for every edit.
 - Tuning one value of one object while the game runs needs no new code, and takes 0.00002 milliseconds.
 - In Bevy the game stands still while its code is compiled.
 

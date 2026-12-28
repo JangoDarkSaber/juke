@@ -34,7 +34,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 - **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.
 - **What a game cannot see decides nothing.** Room that a list has in memory, links to whoever is gone, and effects that are over never count for the limits of a step. Such links are taken out once after somebody has left, so that no loop has to go past them again and again.
 - **Two speeds.** For editing, the C compiler does not optimize, which is quicker to compile. For playing, it does. The game goes the same way with both, to the last bit.
-- **Live edits.** A new version of the code goes in next to the old one, which stays for as long as a task runs in it. One spare version is kept, so that taking an edit back is quick.
+- **Live edits.** A new version of the code goes in next to the old one, which stays for as long as a task runs in it. One spare version is kept, so that taking an edit back is quick. Only what an edit changes is gone through: a field that stays as it is costs nothing, however many objects there are.
 - **Debugging.** A debugger such as `gdb` stops at lines of the `.jk` file and shows Juke's own names.
 
 ## Where the library is

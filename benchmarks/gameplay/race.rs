@@ -613,7 +613,56 @@ pub fn edits() {
     let me = w.all("Player")[0];
     let from = Instant::now();
     (0..10_000).for_each(|i| assert!(w.tune(me, "run_speed", Some(i as f32))));
-    println!("  One tuned value of one object, while it runs: {:.5}", from.elapsed().as_nanos() as f64 / 1e10)
+    println!("  One tuned value of one object, while it runs: {:.5}", from.elapsed().as_nanos() as f64 / 1e10);
+    into_the_world()
+}
+/// The part of an edit that depends on how much there is in the world. Both versions are compiled already, and the world goes
+/// from one to the other and back.
+fn into_the_world() {
+    let fields = |n: usize| (0..n).map(|i| format!("    f{i} = {i}\n")).collect::<String>();
+    let one_more = "    one_more = 3\n";
+    let thing = |size: u32, more: &str, step: u32| {
+        let state = fields(12) + more;
+        format!(
+            "object Thing {{\n    tuning {{ size = {size} }}\n    n = 0\n{state}    on update {{ n += {step} * size }}\n}}"
+        )
+    };
+    let lists = |more: &str, many: u32| {
+        let part = format!("part Piece {{\n{}{more}}}\n", fields(32));
+        part + &format!("object Thing {{\n    pieces: list of Piece\n    on update {{ pieces.resize({many}) }}\n}}")
+    };
+    let texts = |step: u32| {
+        let says: String = (1..=2000).map(|i| format!("        if n == -{i} {{ say(\"text {i}\") }}\n")).collect();
+        format!("object Thing {{\n    n = 0\n    on update {{\n        n += {step}\n{says}    }}\n}}")
+    };
+    let now = thing(1, "", 1);
+    println!("\nTaking compiled code into a world with a lot in it, milliseconds: there, and back");
+    for (what, objects, a, b) in [
+        ("50,000 objects, other logic", 50_000, now.clone(), thing(1, "", 2)),
+        ("50,000 objects, a new field", 50_000, now.clone(), thing(1, one_more, 1)),
+        ("50,000 objects, another tuning value", 50_000, now, thing(2, "", 1)),
+        ("4,096 lists of a part with 32 fields, 1 in each, a new field", 4096, lists("", 1), lists(one_more, 1)),
+        ("the same with 24 in each", 4096, lists("", 24), lists(one_more, 24)),
+        ("2,000 texts, other logic", 1, texts(1), texts(2)),
+    ] {
+        let mut w = world(&a, true, Speed::Edit);
+        (0..objects).for_each(|_| assert!(w.spawn("Thing", "t", 0).is_some()));
+        let mut times = [vec![], vec![]];
+        for i in 0..64 {
+            assert!(w.tick(&[]));
+            let from = Instant::now();
+            w.reload([&b, &a][i % 2]).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+            // the first time, it has to be compiled
+            if i >= 2 {
+                times[i % 2].push(from.elapsed().as_nanos() as f64 / 1e6)
+            }
+        }
+        let [there, back] = times.map(|mut all| {
+            all.sort_by(f64::total_cmp);
+            all[all.len() / 2]
+        });
+        println!("  {what}: {there:.3}, {back:.3}")
+    }
 }
 
 pub fn everything(invite: Invite) {
