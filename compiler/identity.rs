@@ -11,7 +11,7 @@
 //! 2. What is new gets a number of its own, and what was there before keeps its bytes.
 //! 3. If that is not possible, or if the same text comes to mean something else, `VERSION` goes up. Then every program is
 //!    called something else, and every game has to be recorded again. That is for a person to decide.
-use crate::syntax::{At, Ex, Expr, Field, Fun, FunKind, Name, Over, St, Stmt, Thing, Type, worth};
+use crate::syntax::{Ex, Expr, Field, Fun, FunKind, Name, Over, St, Stmt, Thing, Type, worth};
 
 pub const VERSION: u32 = 1;
 
@@ -23,15 +23,12 @@ pub fn id(tree: &[Thing]) -> u64 {
 pub fn hash(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3))
 }
-/// The program as it is written down: first what it says, and then in which lines.
+/// The program as it is written down.
 pub fn bytes(tree: &[Thing]) -> Vec<u8> {
-    let mut to = Bytes { all: b"juke".to_vec(), lines: vec![] };
+    let mut to = Bytes(b"juke".to_vec());
     to.whole(VERSION);
     to.list(tree, Bytes::thing);
-    for line in std::mem::take(&mut to.lines) {
-        to.whole(line)
-    }
-    to.all
+    to.0
 }
 /// How many there are, or how long something is. This takes four bytes on every machine. More than fit in there are refused,
 /// and never cut off.
@@ -43,46 +40,37 @@ pub fn number(v: f32) -> [u8; 4] {
     if v.is_nan() { 0x7fc0_0000u32 } else { v.to_bits() }.to_le_bytes()
 }
 
-struct Bytes {
-    all: Vec<u8>,
-    /// The line of everything that has one, in the order in which it is written down.
-    lines: Vec<u32>,
-}
+/// Everything in the tree also knows its line and column (`at`). Messages and debuggers need them, and they are in the compiled
+/// code. But they say nothing about the program, so they are the one thing that is left out here.
+struct Bytes(Vec<u8>);
 impl Bytes {
     fn whole(&mut self, n: u32) {
-        self.all.extend(n.to_le_bytes())
+        self.0.extend(n.to_le_bytes())
     }
     /// Which of several things this is. The numbers are in identity.md, and none of them may ever change.
     fn which(&mut self, n: u8) {
-        self.all.push(n)
+        self.0.push(n)
     }
     fn text(&mut self, s: &str) {
-        self.all.extend(count(s.len()));
-        self.all.extend(s.as_bytes())
+        self.0.extend(count(s.len()));
+        self.0.extend(s.as_bytes())
     }
     fn list<T>(&mut self, all: &[T], one: impl Fn(&mut Self, &T)) {
-        self.all.extend(count(all.len()));
+        self.0.extend(count(all.len()));
         all.iter().for_each(|x| one(self, x))
     }
     fn maybe<T>(&mut self, x: &Option<T>, one: impl Fn(&mut Self, &T)) {
         self.which(x.is_some() as u8);
         x.iter().for_each(|x| one(self, x))
     }
-    /// Messages name the line, and never the column.
-    fn at(&mut self, At { line, col: _ }: &At) {
-        self.lines.push(*line)
-    }
-
-    fn thing(&mut self, Thing { name, is_part, tuning, fields, funs, at }: &Thing) {
-        self.at(at);
+    fn thing(&mut self, Thing { name, is_part, tuning, fields, funs, at: _ }: &Thing) {
         self.which(if *is_part { 2 } else { 1 });
         self.text(name);
         self.list(tuning, Self::field);
         self.list(fields, Self::field);
         self.list(funs, Self::fun)
     }
-    fn field(&mut self, Field { name, ty, value, given, at }: &Field) {
-        self.at(at);
+    fn field(&mut self, Field { name, ty, value, given, at: _ }: &Field) {
         self.text(name);
         self.maybe(ty, Self::ty);
         self.maybe(value, Self::expr);
@@ -92,14 +80,12 @@ impl Bytes {
         self.text(name);
         self.expr(value)
     }
-    fn ty(&mut self, Type { name, maybe, list, at }: &Type) {
-        self.at(at);
+    fn ty(&mut self, Type { name, maybe, list, at: _ }: &Type) {
         self.text(name);
         self.which(*maybe as u8);
         self.which(*list as u8)
     }
-    fn fun(&mut self, Fun { kind, name, params, body, at }: &Fun) {
-        self.at(at);
+    fn fun(&mut self, Fun { kind, name, params, body, at: _ }: &Fun) {
         self.which(match kind {
             FunKind::On => 1,
             FunKind::Task => 2,
@@ -112,8 +98,7 @@ impl Bytes {
         });
         self.list(body, Self::stmt)
     }
-    fn stmt(&mut self, Stmt { at, kind }: &Stmt) {
-        self.at(at);
+    fn stmt(&mut self, Stmt { kind, at: _ }: &Stmt) {
         match kind {
             St::Let(name, x) => {
                 self.which(1);
@@ -192,16 +177,15 @@ impl Bytes {
             }
         }
     }
-    fn expr(&mut self, Expr { at, kind }: &Expr) {
-        self.at(at);
+    fn expr(&mut self, Expr { kind, at: _ }: &Expr) {
         match kind {
             // what it is worth, so that it makes no difference how it is spelled
             Ex::Num(v, unit) => {
                 let (v, metres, seconds) = worth(*v, unit);
                 self.which(1);
-                self.all.extend(number(v));
-                self.all.extend(metres.to_le_bytes());
-                self.all.extend(seconds.to_le_bytes())
+                self.0.extend(number(v));
+                self.0.extend(metres.to_le_bytes());
+                self.0.extend(seconds.to_le_bytes())
             }
             Ex::Text(text) => {
                 self.which(2);

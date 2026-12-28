@@ -8,17 +8,21 @@ Every program has a number of 64 bits. It is in the compiled code, and the runti
 
 | Another program | The same program |
 | --- | --- |
-| Another name, also of something that only one function knows | Comments and spaces, as long as nothing moves to another line |
-| Another type, value, operator or text | Brackets that change nothing, as in `(a * b) + c` |
-| Another order: of objects, parts, fields, tuning, functions, statements, or values such as in `Gem(worth: 5, size: 2)` | Another spelling of the same number: `1` and `1.0`, or `100ms` and `0.1s` |
-| Something stands in another line | The column that it stands in, and Windows' line ends |
+| Another name, also of something that only one function knows | Comments and blank lines, wherever they can be |
+| Another type, value, operator or text | Spaces, Windows' line ends, and a new line wherever that ends nothing |
+| Another order: of objects, parts, fields, tuning, functions, statements, or values such as in `Gem(worth: 5, size: 2)` | Brackets that change nothing, as in `(a * b) + c` |
+| | Another spelling of the same number: `1` and `1.0`, or `100ms` and `0.1s` |
 | | The name of the file, the machine, the C compiler, and how it optimizes |
 
-Everything that is written counts, also if it makes no difference to the game. That is easier to rely on than a list of exceptions, which would have to stay right for ever.
+Everything that the compiler reads counts, also if it makes no difference to the game. That is easier to rely on than a list of exceptions, which would have to stay right for ever.
 
-**Order** always counts, because it often decides something: which objects act first, which of two `on touch` events comes first, and what is worked out first. Even the order of functions does. If several call each other in a circle, it decides which of their calls count towards the 64 that can be inside of each other.
+**Order** always counts, because it often decides something: which objects act first, which of two `on touch` events comes first, and what is worked out first. The order of functions decides nothing, and counts all the same.
 
-**Lines** count because messages name them, as in `Pod.touch stopped at line 17`. So a comment in a line of its own makes another program of everything below it. It has always been like that. Lines are written down last, apart from the rest, so that this is easy to tell from a real change, and easy to change.
+**Lines and columns do not count,** although the compiler knows them for everything that is written. Messages name them, as in `Pod.touch stopped at line 17`, and debuggers go by them. So they are in the compiled code, and nowhere in what a game remembers:
+
+- An edit that only changes comments, spaces or lines leaves the same program, and the hash of the world stays as it is.
+- The new text is compiled all the same, so messages name the lines as they are now.
+- Running tasks go over into the new code. It is the same program, so they go on at the same point and with everything that they remember, and messages about them name the new lines as well. After any other edit, a task ends in the code that it began with, and names the lines from there.
 
 ## What it does not go by
 
@@ -26,6 +30,7 @@ Before there was this page, the number was made from the text that Rust prints f
 
 | What | What it decides | Who can notice |
 | --- | --- | --- |
+| The line of everything | Which line a message names | Whoever reads it |
 | `calls_itself` | Which calls count: at most 64 inside of each other, and each is a turn | A game that reaches a limit |
 | `changes` | Whether a loop goes through a copy of its list, which counts as work | A game that reaches a limit |
 | `can_fail`, `undo` | Whether a step writes down what it changes, so that it can be put back | Nobody, as long as it is not missing. It costs time, and more than 256 MB in one step are an error |
@@ -34,9 +39,11 @@ Before there was this page, the number was made from the text that Rust prints f
 | The numbers of functions, texts and columns, and the names of hidden values | Nothing | Nobody |
 | `ANY`, which stands for a kind as a whole | Nothing | Nobody. But it is the largest number that a machine can count to, so the same program would have been called something else on a machine with 32 bits |
 
-**None of it is in the number now, and nothing is lost:** all of it follows from the text, and from the rules of this version of Juke. Two programs that had different numbers before have different ones now. `tests/identity.rs` checks that for thousands of small changes.
+**None of it is in the number now, and nothing is lost:** all of it follows from the text, and from the rules of this version of Juke. Two programs that had different numbers before have different ones now, unless only their lines were different. `tests/identity.rs` checks that for thousands of small changes.
 
-**The version stands for the rules.** If the same text begins to mean something else, for example because the compiler finds a loop that needs no copy, then a step can stop at another place than before. Then `VERSION` has to go up, and every game has to be recorded again. That is for a person to decide. `what_this_version_counts` in the tests has the exact place where each limit is reached, so nobody can change a rule by accident.
+**The version stands for the rules.** If the same text begins to mean something else, for example because the compiler finds a loop that needs no copy, then a step can stop at another place than before. Then `VERSION` has to go up, and every game has to be recorded again. That is for a person to decide. The tests have the exact place where each limit is reached, so nobody can change a rule by accident.
+
+**Version 1** has the rules of 28 December 2026. Every function in a circle of calls counts towards the 64 that can be inside of each other.
 
 ## How it is written down
 
@@ -44,7 +51,7 @@ Whole numbers have four bytes, the lowest first. Nothing depends on how wide the
 
 | | |
 | --- | --- |
-| **program** | the four letters `juke`, the version, a list of things, and then all lines |
+| **program** | the four letters `juke`, the version, a list of things |
 | **list** | how many, and then each of them |
 | **text** | how many bytes, and then these bytes in UTF-8. So `("ab", "c")` and `("a", "bc")` differ |
 | **maybe** | one byte, 0 or 1. After a 1 comes what is there |
@@ -87,8 +94,6 @@ An **expression** does as well:
 
 **Floats** are the 32 bits of IEEE 754, the lowest byte first. Everything that is not a number becomes `7fc00000`. Infinity is `7f800000`, and with a minus `ff800000`. 0 and -0 differ, as they do in a game: `1 / 0` and `1 / -0` are not the same.
 
-**The lines** are one whole number each: for every thing, tuning value, field, type, function, statement and expression, in the order in which they are written down above. There is no count in front, because it is certain how many there are.
-
 ## The number itself
 
 FNV-1a with 64 bits: begin with `cbf29ce484222325`, and for each byte, xor it in and multiply by `100000001b3`. The runtime makes the hash of a world in the same way.
@@ -103,6 +108,11 @@ It needs no library, and it is good enough for this. Among a million programs, t
 
 ## Games that were recorded before
 
-`tests/replay.txt` and `examples/gems/recorded.txt` are from before these numbers. Both still come out, byte for byte, because the tests tell the world what these programs were called then (`Options::called`). Whoever has a recording of that kind can do the same. The old number begins with `0x`, in the line with `VGame game` near the end of what `juke c game.jk` prints. It has to be the version of Juke that recorded the game.
+`tests/replay.txt` and `examples/gems/recorded.txt` are from before these numbers. Nothing records them again, and both still come out, byte for byte, because the tests tell the world what each of these programs was called then (`Options::called`). `replay-ids-1.txt` and `recorded-ids-1.txt` have the same games with these numbers. Everything but the hashes is the same.
 
-`replay-ids-1.txt` and `recorded-ids-1.txt` have the same games with these numbers. Everything but the hashes is the same.
+Whoever has a recording of that kind can do the same. **This has limits:**
+
+- **Somebody has to know the old number of every text that was in the game,** also of those that came in as edits. It cannot be worked out any more. The version of Juke that recorded the game prints it for the text from then: `juke c game.jk` has it near the end, in the line with `VGame game`, and it begins with `0x`. Lines counted, so with one more comment it prints another one.
+- **The rules have to be the same.** Before 28 December 2026, some functions in a circle of calls were not counted. If a step came to one of the limits with such a function in it, it can stop at another place now, and then the game goes another way. Neither of the two recordings has such a function.
+- **Only a host in Rust can do it.** `juke.h` has nothing for this.
+- **It is all or nothing.** The number is in the hash of the whole world, so without the old one, every hash is another one, and nobody can tell from them whether the game is still the same. The values in it can still be compared.

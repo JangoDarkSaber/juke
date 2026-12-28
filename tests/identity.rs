@@ -65,12 +65,11 @@ fn the_bytes_and_the_numbers_never_change() {
 /// Reads the bytes back, as compiler/identity.md describes them. It knows nothing of identity.rs.
 struct Reader<'a> {
     rest: &'a [u8],
-    /// The lines are behind everything else, so there are none before everything has been read once.
-    lines: Vec<u32>,
-    next: usize,
     /// Which statements and the like there were.
     seen: BTreeSet<String>,
 }
+/// Where something stands is not in the bytes.
+const AT: At = At { line: 0, col: 0 };
 impl Reader<'_> {
     fn byte(&mut self) -> u8 {
         let (one, rest) = self.rest.split_first().expect("more bytes");
@@ -99,10 +98,6 @@ impl Reader<'_> {
     fn maybe<T>(&mut self, one: impl Fn(&mut Self) -> T) -> Option<T> {
         self.yes().then(|| one(self))
     }
-    fn at(&mut self) -> At {
-        self.next += 1;
-        At { line: self.lines.get(self.next - 1).copied().unwrap_or(0), col: 0 }
-    }
     /// One of several, and which of them.
     fn which(&mut self, of: &str) -> u8 {
         let n = self.byte();
@@ -110,7 +105,6 @@ impl Reader<'_> {
         n
     }
     fn thing(&mut self) -> Thing {
-        let at = self.at();
         let is_part = match self.which("thing") {
             1 => false,
             2 => true,
@@ -118,22 +112,19 @@ impl Reader<'_> {
         };
         let name = self.text();
         let [tuning, fields] = [(); 2].map(|_| self.list(Self::field));
-        Thing { name, is_part, tuning, fields, funs: self.list(Self::fun), at }
+        Thing { name, is_part, tuning, fields, funs: self.list(Self::fun), at: AT }
     }
     fn field(&mut self) -> Field {
-        let at = self.at();
         let (name, ty, value) = (self.text(), self.maybe(Self::ty), self.maybe(Self::expr));
-        Field { name, ty, value, given: self.list(Self::given), at }
+        Field { name, ty, value, given: self.list(Self::given), at: AT }
     }
     fn given(&mut self) -> (Name, Expr) {
         (self.text(), self.expr())
     }
     fn ty(&mut self) -> Type {
-        let at = self.at();
-        Type { name: self.text(), maybe: self.yes(), list: self.yes(), at }
+        Type { name: self.text(), maybe: self.yes(), list: self.yes(), at: AT }
     }
     fn fun(&mut self) -> Fun {
-        let at = self.at();
         let kind = match self.which("function") {
             1 => FunKind::On,
             2 => FunKind::Task,
@@ -142,13 +133,12 @@ impl Reader<'_> {
         };
         let name = self.text();
         let params = self.list(|r| (r.text(), r.ty()));
-        Fun { kind, name, params, body: self.list(Self::stmt), at }
+        Fun { kind, name, params, body: self.list(Self::stmt), at: AT }
     }
     fn sign(&mut self) -> &'static str {
         self.text().to_string().leak()
     }
     fn stmt(&mut self) -> Stmt {
-        let at = self.at();
         let kind = match self.which("statement") {
             1 => St::Let(self.text(), self.expr()),
             2 => St::Set(self.expr(), self.sign(), self.expr()),
@@ -175,10 +165,9 @@ impl Reader<'_> {
             14 => St::Do(self.expr()),
             n => panic!("statement {n}"),
         };
-        Stmt { at, kind }
+        Stmt { at: AT, kind }
     }
     fn expr(&mut self) -> Expr {
-        let at = self.at();
         let kind = match self.which("expression") {
             1 => {
                 let v = f32::from_bits(self.whole());
@@ -204,29 +193,27 @@ impl Reader<'_> {
             11 => Ex::New(self.text(), self.list(Self::given)),
             n => panic!("expression {n}"),
         };
-        Expr { at, kind }
+        Expr { at: AT, kind }
     }
 }
 fn read(bytes: &[u8]) -> (Vec<Thing>, BTreeSet<String>) {
-    let start = |lines| {
-        let mut r = Reader { rest: bytes, lines, next: 0, seen: BTreeSet::new() };
-        assert_eq!([(); 4].map(|_| r.byte()), *b"juke");
-        assert_eq!(r.whole(), VERSION);
-        r
-    };
-    let mut r = start(vec![]);
-    r.list(Reader::thing);
-    let lines = (0..r.next).map(|_| r.whole()).collect();
-    assert!(r.rest.is_empty(), "nothing comes after the lines");
-    let mut r = start(lines);
-    (r.list(Reader::thing), r.seen)
+    let mut r = Reader { rest: bytes, seen: BTreeSet::new() };
+    assert_eq!([(); 4].map(|_| r.byte()), *b"juke");
+    assert_eq!(r.whole(), VERSION);
+    let tree = r.list(Reader::thing);
+    assert!(r.rest.is_empty(), "nothing comes after that");
+    (tree, r.seen)
 }
-/// A tree as Rust prints it, without the two things that the bytes leave out: columns, and how a number is spelled.
-fn printed(tree: &[Thing]) -> String {
-    let text = format!("{tree:?}");
-    let mut parts = text.split("col: ");
+/// What Rust prints, without the numbers behind this word.
+fn without(text: &str, word: &str) -> String {
+    let mut parts = text.split(word);
     let mut out = parts.next().unwrap().to_string();
     parts.for_each(|p| out += p.trim_start_matches(|c: char| c.is_ascii_digit()));
+    out
+}
+/// A tree as Rust prints it, without what the bytes leave out: where something stands, and how a number is spelled.
+fn printed(tree: &[Thing]) -> String {
+    let out = without(&without(&format!("{tree:?}"), "line: "), "col: ");
     let mut parts = out.split("Num(");
     let mut out = parts.next().unwrap().to_string();
     for p in parts {
@@ -337,6 +324,12 @@ fn what_counts_and_what_does_not() {
         // how a number is spelled
         ("eggs += 1", "eggs += 1.000"),
         ("rest = 250ms", "rest = 0.25s"),
+        // in which line something stands. tests/lines.rs does this everywhere
+        ("eggs = 0\n", "eggs = 0\n\n"),
+        ("object Hen {\n", "object Hen {\n    // a hen\n"),
+        ("{ life.hurt(1.0 + eggs * 2) }", "{\n            life.hurt(1.0 +\n                eggs * 2)\n        }"),
+        ("(max: 60)", "(\n        max: 60\n    )"),
+        ("tuning { max = 100 }", "\n    tuning {\n\n        max = 100 }"),
     ] {
         assert_eq!(id(&changed(from, to)), id(HEN), "{to}")
     }
@@ -372,9 +365,8 @@ fn what_counts_and_what_does_not() {
         ("tuning { pace = 2m/s\n        rest = 250ms }", "tuning { rest = 250ms\n        pace = 2m/s }"),
         // something that nobody uses
         ("function best()", "function least() { return 0 }\n    function best()"),
-        // the line
-        ("eggs = 0\n", "eggs = 0\n\n"),
-        ("object Hen {\n", "object Hen {\n    // a hen\n"),
+        // the end of a statement, where a new line does make a difference
+        ("let spare = 3m\n", "let spare = 3m -\n1m\n"),
     ] {
         let new = changed(from, to);
         if let Some(other) = seen.insert(id(&new), to) {
@@ -387,11 +379,6 @@ fn what_counts_and_what_does_not() {
     let new = format!("{health}object Hen{hen}object Fox{fox}");
     program(&new);
     assert!(!seen.contains_key(&id(&new)));
-    // whether only the lines have changed can be seen from the bytes: they come last
-    let (a, b) = (bytes(HEN), bytes(&changed("eggs = 0\n", "eggs = 0\n\n")));
-    let lines = read(&a).0.iter().map(|t| printed(std::slice::from_ref(t)).matches("line: ").count()).sum::<usize>();
-    let (end, all) = (a.len() - 4 * lines, a.len());
-    assert!(a[..end] == b[..end] && a[end..] != b[end..] && b.len() == all)
 }
 
 struct Rng(u64);
@@ -426,8 +413,8 @@ fn words(src: &str) -> Vec<String> {
     out
 }
 /// Before there were these numbers, a program was called by what the compiler prints about its own form: every value, every
-/// line, and every fact that it has found out. Whatever made a difference to that makes one now, or something would have
-/// got lost that decides how a game goes, where a step stops, or what a message says.
+/// line, and every fact that it has found out. Whatever made a difference to that makes one now, apart from the lines. If
+/// not, something would have got lost that decides how a game goes, or where a step stops.
 ///
 /// Programs are changed in one place, by chance, and whoever still compiles is looked at.
 #[test]
@@ -435,7 +422,7 @@ fn nothing_that_counted_before_is_lost() {
     let as_before = |p: &ir::Program| {
         // every field has a name in here, so that a new one is not forgotten
         let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once: _, id: _ } = p;
-        format!("{:?}", (kinds, funs, texts, rows, vectors, names_parts))
+        without(&format!("{:?}", (kinds, funs, texts, rows, vectors, names_parts)), "line: ")
     };
     let mut r = Rng(0x2545_f491_4f6c_dd1d);
     let (mut programs, mut forms) = (0, BTreeSet::new());
@@ -454,7 +441,7 @@ fn nothing_that_counted_before_is_lost() {
         let words = words(src);
         let real: Vec<usize> = (0..words.len()).filter(|i| !words[*i].trim().is_empty()).collect();
         let lines: Vec<&str> = src.lines().collect();
-        for _ in 0..1500 {
+        for _ in 0..1800 {
             let mut new = words.clone();
             for _ in 0..1 + r.below(2) {
                 let a = real[r.below(real.len())];
@@ -469,12 +456,12 @@ fn nothing_that_counted_before_is_lost() {
                     all[r.below(all.len())].into()
                 } else if word.starts_with(|c: char| c.is_ascii_digit()) {
                     format!("{}{}", r.below(9), word.trim_start_matches(|c: char| c.is_ascii_digit()))
-                } else if r.below(3) == 0 {
+                } else if r.below(2) == 0 {
                     // any other word of the same program, in the place of this one, or none at all
                     ["", &*words[real[r.below(real.len())]]][r.below(2)].into()
                 } else {
-                    // another line
-                    word.clone() + ["", "\n", "\n\n"][r.below(3)]
+                    // a new line behind it, which ends something in some places, and makes no difference in others
+                    word.clone() + "\n"
                 }
             }
             look(&new.concat());
@@ -488,7 +475,7 @@ fn nothing_that_counted_before_is_lost() {
         }
     }
     println!("{programs} programs, {} forms, {} numbers", forms.len(), called.len());
-    assert!(forms.len() > 2000 && called.len() >= forms.len())
+    assert!(forms.len() > 1500 && called.len() >= forms.len())
 }
 
 #[test]
@@ -645,16 +632,16 @@ fn tasks_and_edits_go_by_it() {
     };
     let edit = |w: &mut World, src: &str| w.reload(src).unwrap_or_else(|e| panic!("{}", e.message));
     let (one, two) = (game("1"), game("2"));
-    let said_better = one.replace("eggs += 1", "eggs += 1.0 // one more");
+    let said_better = one.replace("        eggs += 1", "        // one more\n        eggs += 1.0");
     assert!(id(&one) == id(&said_better) && id(&one) != id(&two));
 
-    // a comment behind a line is the same program, also for a task that is in the middle of it
+    // with other comments it is the same program, also for a task that is in the middle of it
     let (mut a, mut b) = (open(&one), open(&said_better));
     begin(&mut a);
     begin(&mut b);
     assert_eq!(a.0.hash(), b.0.hash());
     edit(&mut a.0, &said_better);
-    assert_eq!((a.0.kept().versions, b.0.kept().versions), (2, 1), "the task goes on in the older code");
+    assert_eq!((a.0.kept().versions, b.0.kept().versions), (1, 1), "the task goes on in the new code");
     for _ in 0..12 {
         assert_eq!(a.0.hash(), b.0.hash());
         run(&mut a.0, 1);
@@ -701,22 +688,11 @@ fn what_this_version_counts() {
         };
         passes(most) && !passes(most + 1)
     };
-    // a calls b and c, and both of them get back to a: b over c, and c by itself
-    let circle = |order: [&str; 3]| {
-        let of = |f: &str| match f {
-            "a" => "function a(i: number) {\n    if i < 0 { c(i) }\n    if i > 0 { b(i - 1) }\n}",
-            "b" => "function b(i: number) { if i > 0 { c(i - 1) } }",
-            _ => "function c(i: number) { if i > 0 { a(i - 1) } }",
-        };
-        format!("{}\non update {{ a(n) }}", order.map(of).join("\n"))
-    };
     let calls = "on update { f(n) }\nfunction f(i: number) { if i > 0 {";
     let turns = |each: &str| format!("ys: list of number\non update {{ for each i in 1 to n {{ {each} }} }}");
     for (what, code, want) in [
         ("a function that calls itself", format!("{calls} f(i - 1) }} }}"), 63),
         ("two that call each other", format!("{calls} g(i - 1) }} }}\nfunction g(i: number) {{ f(i) }}"), 31),
-        ("a circle", circle(["a", "b", "c"]), 95),
-        ("the same circle, written down in another order", circle(["b", "c", "a"]), 63),
         ("a loop that counts", turns("x += 1"), 1_000_000),
         ("a loop for as long as something holds", "on update { x = n\nwhile x > 0 { x -= 1 } }".into(), 1_000_000),
         ("everybody of a kind", turns("for each a in all(A) { x += 1 }"), 500_000),

@@ -8,8 +8,6 @@
 //! replay.txt is the same game from before programs had the numbers in compiler/identity.md. It still has to come out, if the
 //! world is told what these programs were called then. Nothing records that one again.
 use juke::{Event, Input, Link, Options, Speed, World};
-use std::collections::BTreeMap;
-use std::sync::LazyLock;
 
 const GAME: &str = include_str!("replay.jk");
 const EDITS: [(&str, &str); 5] = [
@@ -62,12 +60,8 @@ const BEFORE: [u64; 32] = [
     0x3bfd_87c6_f8ed_e962,
     0x42e7_e45c_a21e_c49c,
 ];
-fn before(id: u64) -> u64 {
-    static CALLED: LazyLock<BTreeMap<u64, u64>> = LazyLock::new(|| {
-        let id = |chosen| juke::check::check(&edited(chosen)).unwrap().id;
-        BEFORE.iter().enumerate().map(|(chosen, before)| (id(chosen as u64), *before)).collect()
-    });
-    CALLED[&id]
+fn before(src: &str) -> u64 {
+    BEFORE[(0..32).position(|chosen| edited(chosen) == src).expect("one of the 32")]
 }
 /// Whole numbers only, so that the player of this game cannot differ either.
 struct Player(u64);
@@ -79,7 +73,7 @@ impl Player {
         (self.0 >> 11) % n
     }
 }
-fn play(speed: Speed, called: Option<fn(u64) -> u64>) -> String {
+fn play(speed: Speed, called: Option<fn(&str) -> u64>) -> String {
     let mut w = World::new(GAME, Options { speed, called, ..Default::default() })
         .unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
     let mut p = Player(0x5eed_0fa1_17e5);

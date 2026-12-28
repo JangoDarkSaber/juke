@@ -216,7 +216,7 @@ fn the_game_can_be_changed_while_it_is_played() {
 }
 
 /// One game after the other, for 100 seconds with each player.
-fn evenings(speed: Speed, called: Option<fn(u64) -> u64>) -> String {
+fn evenings(speed: Speed, called: Option<fn(&str) -> u64>) -> String {
     let evening = |how: Player| {
         let mut p = Play::with(GAME, Options { speed, called, ..Default::default() });
         let (mut out, mut cues) = (String::new(), 0);

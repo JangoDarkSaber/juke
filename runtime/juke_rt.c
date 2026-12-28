@@ -1315,6 +1315,27 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
     let_go(w);
     return 1;
 }
+/* Between that code and the newest, only comments or spaces have changed, or what stands in which line. Then the tasks that run
+ * in it go on in the newest, and messages about them name the lines as they are now. The same program is compiled in the same
+ * way, so a task waits at the same point, and finds everything that it remembers in the same place. */
+V_EXPORT void vr_move_over(World *w, const VGame *from) {
+    const VBound *to = &w->versions->b;
+    int moved = 0;
+    for (int i = 0; i < w->order_count; i++) {
+        VTask *t = task(w, w->order[i]);
+        if (!t || t->bound->game != from) continue;
+        moved = 1;
+        t->info = &to->game->tasks[t->info - from->tasks];
+        t->bound = to;
+        /* of all that it remembers, only a text leads into the code */
+        for (int l = 0; l < t->info->local_count; l++) {
+            const char **at = (const char **)(void *)((char *)t->locals + t->info->locals[l].offset);
+            if (t->info->locals[l].type != V_L_TEXT || !*at) continue;
+            for (int k = 0; k < to->game->text_count; k++) if (!strcmp(*at, to->game->texts[k])) { *at = to->game->texts[k]; break; }
+        }
+    }
+    if (moved) let_go(w);
+}
 /* Whether this code is still needed: it is the newest, or a task runs in it. */
 V_EXPORT int vr_needs(const World *w, const VGame *g) {
     for (const Version *o = w->versions; o; o = o->next) if (o->b.game == g) return 1;
