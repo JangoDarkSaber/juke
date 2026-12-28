@@ -56,6 +56,8 @@ object Tower {
     }
 }";
 const GEMS: &str = include_str!("../examples/gems/gems.jk");
+/// Updates that everybody of a kind has at once. Only the first way of all goes one after the other.
+const UPDATES: &str = include_str!("updates.jk");
 
 fn world(src: &str, speed: Speed, (shortcuts, many, guards): Way) -> World {
     let many = Some(many);
@@ -106,22 +108,61 @@ fn race(title: &str, pieces: usize, ticks: usize, make: impl Fn(Way) -> World) {
     let cells = times.each_mut().map(|t| format!("{} ({})", show(part(t, 0.5)), show(part(t, 0.95))));
     println!("| {title} | {} |", cells.join(" | "))
 }
+/// Numbers that look random, from 0 up to 1.
+fn numbers() -> impl FnMut() -> f32 {
+    let mut x = 0x2545_f491_4f6c_dd1du64;
+    move || {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        (x >> 40) as f32 / (1 << 24) as f32
+    }
+}
+/// So many of one kind in updates.jk, everywhere in what they do.
+fn updates(kind: &str, n: usize, speed: Speed) {
+    let make = |way| {
+        let (mut w, mut some) = (world(UPDATES, speed, way), numbers());
+        for _ in 0..n {
+            let who = w.spawn(kind, "x", 0).unwrap();
+            for (field, most) in [
+                ("place.x", 50.0),
+                ("place.y", 20.0),
+                ("velocity.x", 4.0),
+                ("velocity.y", 4.0),
+                ("left", 300.0),
+                ("goal.x", 5000.0),
+                ("goal.z", 5000.0),
+                ("health", 100.0),
+                ("wind.x", 2.0),
+                ("size", 3.0),
+                ("alpha", 1.0),
+            ] {
+                // not every kind has all of them
+                w.set(who, field, Value::Num(some() * most));
+            }
+        }
+        w
+    };
+    let of = kind.to_lowercase();
+    let title = format!("{n} {of}s{}, each", if speed == Speed::Edit { ", for editing" } else { "" });
+    race(&title, n, (20_000 / n).clamp(20, 2000), make)
+}
 /// `room` is how far away the others count, and a crowd is about as wide as it needs to be for one in each square metre.
 fn crowd(title: &str, n: usize, ticks: usize, speed: Speed, room: &str) {
-    let src = CROWD.replace("0.8m", room);
+    crowd_of(&CROWD.replace("0.8m", room), title, n, ticks, speed)
+}
+fn crowd_of(src: &str, title: &str, n: usize, ticks: usize, speed: Speed) {
     let make = |way| {
-        let mut w = world(&src, speed, way);
+        let (mut w, mut some) = (world(src, speed, way), numbers());
         let wide = (n as f32).sqrt();
-        let mut x = 0x2545_f491_4f6c_dd1du64;
         for (kind, count, fields) in [("Foe", n, &["place", "goal"][..]), ("Tower", n / 5, &["place"])] {
-            for _ in 0..count {
+            for i in 0..count {
                 let who = w.spawn(kind, "x", 0).unwrap();
                 for axis in fields.iter().flat_map(|f| ["x", "z"].map(|a| format!("{f}.{a}"))) {
-                    x ^= x << 13;
-                    x ^= x >> 7;
-                    x ^= x << 17;
-                    assert!(w.set(who, &axis, Value::Num(wide * (x >> 40) as f32 / (1 << 24) as f32)))
+                    assert!(w.set(who, &axis, Value::Num(wide * some())))
                 }
+                // if they can sleep, every second one does
+                w.set(who, "is_awake", Value::Bool(i % 2 == 0));
             }
         }
         w
@@ -350,6 +391,12 @@ fn main() {
     crowd("A crowd of 1,000 where one in 5 passes, each look", 1_000, 5, play, "9.3m");
     crowd("A crowd of 1,000 where about half pass, each look", 1_000, 5, play, "13m");
     crowd("A crowd of 1,000 where all pass, each look", 1_000, 5, play, "100m");
+    let awake = CROWD
+        .replace("    goal: Place\n", "    goal: Place\n    is_awake = true\n")
+        .replace("if gap", "if other.is_awake and gap")
+        .replace("if far", "if foe.is_awake and far");
+    crowd_of(&awake, "A crowd of 100, of whom half are awake, each look", 100, 200, play);
+    crowd_of(&awake, "A crowd of 1,000, of whom half are awake, each look", 1_000, 5, play);
     row("The closest comes first, 1,000, each look", 1_000, 25, false);
     row("The closest comes last, 1,000, each look", 1_000, 25, true);
     row("The closest comes last, 20, each look", 20, 200, true);
@@ -360,6 +407,11 @@ fn main() {
     for n in [3, 12, 20, 30, 100, 300] {
         gems(n, 100, play)
     }
+    let kinds = ["Spark", "Timer", "Arrow", "Fighter", "Smoke"];
+    for kind in kinds {
+        [1, 3, 6, 10, 16, 32, 100, 1_000, 10_000].into_iter().for_each(|n| updates(kind, n, play))
+    }
+    kinds.into_iter().for_each(|kind| updates(kind, 1_000, Speed::Edit));
     crowd("Compiled for editing: a crowd of 100, each look", 100, 10, Speed::Edit, "0.8m");
     crowd("Compiled for editing: a crowd of 7, each look", 7, 100, Speed::Edit, "0.8m");
     gems(100, 10, Speed::Edit);
@@ -367,6 +419,7 @@ fn main() {
     cost("Compiling the crowd", CROWD);
     cost("Compiling the gem game", GEMS);
     cost("Compiling the painter", include_str!("sprites/painter.jk"));
+    cost("Compiling the updates", UPDATES);
     for (asks, more) in [(false, ""), (true, ", with a question")] {
         for n in [2, 8, 16] {
             cost(&format!("Compiling a part that {n} kinds have{more}"), &with_kinds(n, asks))
