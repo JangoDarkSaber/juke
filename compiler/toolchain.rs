@@ -1,6 +1,7 @@
 //! Finds a C compiler, runs it, and loads what comes out. The C is an intermediate step: nobody has to read it.
 use crate::c;
 use std::ffi::{CString, c_char, c_void};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::OnceLock;
@@ -107,11 +108,20 @@ pub fn compiler() -> Result<&'static str, String> {
 pub struct Folder(pub PathBuf);
 impl Folder {
     pub fn new() -> Result<Folder, String> {
+        Folder::within(&std::env::temp_dir())
+    }
+    /// The same in another place. A program that crashes leaves its folders behind, and some day another one gets the same
+    /// number, so a name can be taken. Whatever is there stays as it is, because it is not ours, and the next name is tried.
+    pub fn within(place: &Path) -> Result<Folder, String> {
         static NEXT: AtomicU32 = AtomicU32::new(0);
-        let name = format!("juke-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed));
-        let p = std::env::temp_dir().join(name);
-        std::fs::create_dir(&p).map_err(|e| format!("cannot make {}: {e}", p.display()))?;
-        Ok(Folder(p))
+        loop {
+            let p = place.join(format!("juke-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+            match std::fs::create_dir(&p) {
+                Ok(()) => return Ok(Folder(p)),
+                Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(format!("cannot make {}: {e}", p.display())),
+            }
+        }
     }
 }
 impl Drop for Folder {
