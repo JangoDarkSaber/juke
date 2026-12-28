@@ -1,0 +1,38 @@
+# Mistakes in who calls itself (`that_call_themselves` in compiler/facts.rs). tests/planted.rs says how to read and to run them.
+
+They are looked for in the order of the functions, and some are missed. It was like that once
+compiler/facts.rs, circles::a_step_stops_at_the_same_call_in_every_order
+-    (0..calls.len()).filter(|f| leads_back(f)).collect()
++    fn go(f: usize, calls: &[Funs], way: &mut Vec<usize>, seen: &mut Funs, out: &mut Funs) {
++        way.push(f);
++        for g in &calls[f] {
++            if let Some(i) = way.iter().position(|w| w == g) {
++                out.extend(&way[i..])
++            } else if seen.insert(*g) {
++                go(*g, calls, way, seen, out)
++            }
++        }
++        way.pop();
++    }
++    let (mut seen, mut out) = (Funs::new(), Funs::new());
++    for f in 0..calls.len() {
++        if seen.insert(f) {
++            go(f, calls, &mut vec![], &mut seen, &mut out)
++        }
++    }
++    out
+
+Where somebody else has been before, nobody looks again
+compiler/facts.rs, facts::the_order_of_the_functions_decides_nothing
+-                if seen[*h].replace(*f) != Some(*f) {
++                if seen[*h].replace(*f).is_none() {
+
+Whoever only leads to a circle counts as well
+compiler/facts.rs, circles::over_objects_and_parts
+-                if h == f {
++                if h == f || seen[*h] == Some(*f) {
+
+Only whoever calls itself without anybody in between counts
+compiler/facts.rs, circles::everybody_in_a_circle_counts
+-                    next.push(*h)
++                    continue;

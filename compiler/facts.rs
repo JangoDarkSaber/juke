@@ -411,31 +411,26 @@ fn join(to: &mut Facts, called: &Facts) -> bool {
     to.alone &= alone;
     before != (size(to), to.can_fail, to.ends, to.alone)
 }
-/// Which functions call themselves, over others or not. This goes from one function to all that it calls, in the order of
-/// their numbers, as the checker came to them. If somebody calls one that is still on the way here, that one and everybody
-/// after it call themselves. So there is at least one in every circle, and none can go on for ever.
-///
-/// Not everybody in a circle is found: one that leads back over a function that was finished before is not. That is how
-/// calls have always been counted, and it must not change by itself.
+/// Which functions call themselves, over others or not: everybody whom calls lead back to. That follows from who calls whom,
+/// and from nothing else, so it makes no difference in which order the functions are written down.
 fn that_call_themselves(calls: &[Funs]) -> Funs {
-    fn go(f: usize, calls: &[Funs], way: &mut Vec<usize>, seen: &mut Funs, out: &mut Funs) {
-        way.push(f);
-        for g in &calls[f] {
-            if let Some(i) = way.iter().position(|w| w == g) {
-                out.extend(&way[i..])
-            } else if seen.insert(*g) {
-                go(*g, calls, way, seen, out)
+    // for each function, whose way has come past it last
+    let mut seen = vec![None; calls.len()];
+    let mut leads_back = |f: &usize| {
+        let mut next = vec![*f];
+        while let Some(g) = next.pop() {
+            for h in &calls[g] {
+                if h == f {
+                    return true;
+                }
+                if seen[*h].replace(*f) != Some(*f) {
+                    next.push(*h)
+                }
             }
         }
-        way.pop();
-    }
-    let (mut seen, mut out) = (Funs::new(), Funs::new());
-    for f in 0..calls.len() {
-        if seen.insert(f) {
-            go(f, calls, &mut vec![], &mut seen, &mut out)
-        }
-    }
-    out
+        false
+    };
+    (0..calls.len()).filter(|f| leads_back(f)).collect()
 }
 /// Finds the facts of every function. The checker calls this when everything else is there.
 pub fn find(p: &mut Program) {

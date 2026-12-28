@@ -249,6 +249,33 @@ fn takes_the_same_copies(p: &Program, function: usize, b: &[Stmt]) {
         s.kind.inner().into_iter().for_each(|b| takes_the_same_copies(p, function, b))
     }
 }
+/// Every call of a function that calls itself is counted, so this has to be exact as well. Here it is worked out in another
+/// way: whom everybody gets to, over whomever they get to, until there is nobody new.
+fn the_same_call_themselves(p: &Program) {
+    fn calls(b: &[Stmt], out: &mut BTreeSet<usize>) {
+        for s in b {
+            if let St::Call(_, c) = &s.kind {
+                out.extend(c.funs.iter().map(|f| f.1))
+            }
+            s.kind.inner().into_iter().for_each(|b| calls(b, out))
+        }
+    }
+    let mut gets_to = vec![BTreeSet::new(); p.funs.len()];
+    p.funs.iter().zip(&mut gets_to).for_each(|(f, to)| calls(&f.body, to));
+    loop {
+        let before = gets_to.clone();
+        for to in &mut gets_to {
+            let more: Vec<usize> = to.iter().flat_map(|f| &before[*f]).copied().collect();
+            to.extend(more)
+        }
+        if gets_to == before {
+            break;
+        }
+    }
+    for (i, f) in p.funs.iter().enumerate() {
+        assert!(f.facts.calls_itself == gets_to[i].contains(&i), "wrong facts: whether {} calls itself", f.name)
+    }
+}
 fn flatten(
     p: &'static Program,
     b: &'static [Stmt],
@@ -436,6 +463,7 @@ impl Model {
     pub fn new(p: Program, hz: u32) -> Model {
         let p: &'static Program = Box::leak(Box::new(p));
         p.funs.iter().enumerate().for_each(|(i, f)| takes_the_same_copies(p, i, &f.body));
+        the_same_call_themselves(p);
         let mut loops = BTreeMap::new();
         p.funs.iter().enumerate().for_each(|(i, f)| said_about(p, i, &f.body, &mut loops));
         let code = p
@@ -697,8 +725,8 @@ impl Model {
             panic!("wrong shortcut: everybody has the turn of {} at once, and it can {}", self.p.funs[*f].name, what())
         }
     }
-    /// A function begins. What it is called for a step that can fail has to be written down, and in every circle of
-    /// functions that call each other there has to be one that is known to call itself.
+    /// A function begins. What it is called for a step that can fail has to be written down. And if it has begun before and is
+    /// not over, then everybody who has begun since then calls itself, and that has to be known.
     fn begins(&mut self, fun: usize) {
         let facts = |f: usize| &self.p.funs[f].facts;
         self.on.push(fun);
@@ -708,8 +736,10 @@ impl Model {
         assert!(undo, "wrong facts: {} is part of a step that can fail, and they do not say so", self.p.funs[fun].name);
         let (_, before) = self.on.split_last().expect("one at least");
         if let Some(i) = before.iter().rposition(|f| *f == fun) {
-            let known = before[i..].iter().any(|f| facts(*f).calls_itself);
-            assert!(known, "wrong facts: {} calls itself, and they do not say so", self.p.funs[fun].name)
+            let unknown = before[i..].iter().find(|f| !facts(**f).calls_itself);
+            if let Some(f) = unknown {
+                panic!("wrong facts: {} calls itself, and they do not say so", self.p.funs[*f].name)
+            }
         }
     }
 
