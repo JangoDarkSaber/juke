@@ -477,24 +477,31 @@ static inline float v_eased(float t) { return t * (2.0f - t); }
 /* Clang does several at once with the usual code. GCC needs help with that:
  * - `ivdep` only tells it that it may, and with -O2 it leaves most loops alone. `omp simd` tells it to. So with that, it gets
  *   a loop of its own for whole groups, and whoever is left over is done as usual.
- * - It does not take a jump away if there is a comparison or a division behind it that may not be done in vain. So all of them
- *   are done in any case here, and there is no jump. What comes out is the same.
+ * - It does not take a jump away if there is a comparison or a division behind it, because the processor takes a note when
+ *   something is not a number, is divided by 0 or gets too large, and it stops the program if the host has asked for that. So
+ *   all of them are done in any case here, but with numbers that give it nothing to note if nobody needs what comes out. The
+ *   result is the same as usual, and so are the notes.
  * - It cannot do it with a `_Bool` in memory, but with a number.
  * For editing everything is done one by one, and none of this is needed. */
 #if defined(__OPTIMIZE__) && !defined(__clang__)
 #define V_IN_GROUPS _Pragma("omp simd")
 #define VYes uint8_t
 #define V_YES(x) ((x) != 0)
-static inline float v_smooth_min(float a, float c) { return v_pick((a < c) | (a != a), a, c); }
-static inline float v_smooth_max(float a, float c) { return v_pick((a > c) | (a != a), a, c); }
+static inline uint32_t v_bits(float a) { uint32_t x; memcpy(&x, &a, 4); return x; }
+/* A number if it is needed, and 0 if not. */
+static inline float v_if(_Bool needed, float a) { const uint32_t x = v_bits(a) & -(uint32_t)needed; memcpy(&a, &x, 4); return a; }
+static inline VVec v_if_vec(_Bool needed, VVec a) { return v_vec(v_if(needed, a.x), v_if(needed, a.y), v_if(needed, a.z)); }
+/* `<` takes a note of what is not a number, and `!=` and `isunordered` do not. */
+static inline float v_smooth_min(float a, float c) { const _Bool ok = !isunordered(a, c); return v_pick((v_if(ok, a) < v_if(ok, c)) | (a != a), a, c); }
+static inline float v_smooth_max(float a, float c) { const _Bool ok = !isunordered(a, c); return v_pick((v_if(ok, a) > v_if(ok, c)) | (a != a), a, c); }
 static inline int v_smooth_vec_same(VVec a, VVec c) { return (a.x == c.x) & (a.y == c.y) & (a.z == c.z); }
-static inline int v_smooth_is_zero(VVec a) { return (a.x == 0) & (a.y == 0) & (a.z == 0); }
-static inline float v_unless(_Bool none, float a) { uint32_t x; memcpy(&x, &a, 4); x &= (uint32_t)none - 1; memcpy(&a, &x, 4); return a; }
+static inline int v_smooth_is_zero(VVec a) { return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) << 1 == 0; } /* all but the sign */
+/* Nothing has no direction, so that is divided by 1 instead of 0. `n` itself is never made a `float`, which can be too small
+ * for it, and nobody goes by it, because older ones cannot go by a `double` and pick a `float`. */
 static inline VVec v_smooth_normalized(VVec v) {
-    const double x = v.x, y = v.y, z = v.z, n = sqrt(x * x + y * y + z * z);
-    const float a = (float)(x / n), b = (float)(y / n), c = (float)(z / n);
-    const _Bool none = !((float)n > 0); /* only 0 becomes 0. And older ones cannot go by a `double` and pick a `float` */
-    return v_vec(v_unless(none, a), v_unless(none, b), v_unless(none, c));
+    const _Bool is_zero = v_smooth_is_zero(v), some = !(is_zero | isunordered(v.x, v.y) | (v.z != v.z));
+    const double x = v.x, y = v.y, z = v.z, n = sqrt(x * x + y * y + z * z) + (double)v_if(is_zero, 1);
+    return v_if_vec(some, v_vec((float)(x / n), (float)(y / n), (float)(z / n)));
 }
 /* Whether a whole number is not less than 0. Its upper half says so as well, and 32 bits are easier to compare. */
 static inline int v_not_less(int64_t v) { return (int32_t)((uint64_t)v >> 32) >= 0; }
@@ -503,7 +510,12 @@ static inline int v_smooth_finished(const VWorld *w, int64_t at) { return v_not_
  * between 2 to the 52nd and twice as much, the last bits of a `double` are a whole number, so it is put in there and the rest
  * is taken away again. */
 static inline double v_fraction(int64_t v) { const uint64_t x = (uint64_t)v + 0x4338000000000000u; double d; memcpy(&d, &x, 8); return d - 0x1.8p52; }
-static inline int v_smooth_within(const VWorld *w, int64_t at, float d) { return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
+/* What never ran is said to have begun before the first tick, and that is not within 0 seconds. So `runs` would not have to be
+ * asked for a second time, but without that GCC before 13 cannot go by this, because it is about a `double`. */
+static inline int v_smooth_within(const VWorld *w, int64_t at, float d) {
+    const _Bool runs = v_not_less(at);
+    return runs & (v_fraction(w->tick - at) <= (double)v_if(runs, d) * (double)w->hz + 0.5);
+}
 #else
 #define VYes _Bool
 #define V_YES(x) x

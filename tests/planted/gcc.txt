@@ -19,24 +19,24 @@ runtime/juke_rt.h, at_once::several_at_once
 
 The usual min is good enough
 runtime/juke_rt.h, at_once::several_at_once
--static inline float v_smooth_min(float a, float c) { return v_pick((a < c) | (a != a), a, c); }
-+static inline float v_smooth_min(float a, float c) { return v_min(a, c); }
+-static inline float v_smooth_min(float a, float c) { const _Bool ok = !isunordered(a, c); return
++static inline float v_smooth_min(float a, float c) { const _Bool ok = 1; if (1) return v_min(a, c); return
 
 Whether a vector is zero is asked one number after the other
 runtime/juke_rt.h, at_once::several_at_once
--static inline int v_smooth_is_zero(VVec a) { return (a.x == 0) & (a.y == 0) & (a.z == 0); }
-+static inline int v_smooth_is_zero(VVec a) { return v_is_zero(a); }
+-return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) << 1 == 0; }
++return v_is_zero(a); }
 
 A direction is only worked out if there is one
 runtime/juke_rt.h, at_once::several_at_once
--    const _Bool none = !((float)n > 0); /* only 0 becomes 0. And older ones cannot go by a `double` and pick a `float` */
-+    if (!(n > 0)) return v_vec(0, 0, 0);
-+    const _Bool none = 0;
+-    const _Bool is_zero = v_smooth_is_zero(v), some =
++    if (v_is_zero(v)) return v;
++    const _Bool is_zero = 0, some =
 
 The second half of a question is only worked out if the first one holds
 compiler/c.rs, at_once::several_at_once
--            Expr::And(a, b) if self.has_no_jumps() => format!("({} & {})", e!(a), e!(b)),
-+            Expr::And(a, b) if self.has_no_jumps() => format!("({} && {})", e!(a), e!(b)),
+-                format!("({name} {} {second})", if is_and { "&" } else { "|" })
++                format!("({name} {} {second})", if is_and { "&&" } else { "||" })
 
 Countdowns are compared in 64 bits
 runtime/juke_rt.h, at_once::several_at_once
@@ -45,8 +45,8 @@ runtime/juke_rt.h, at_once::several_at_once
 
 How long ago something was is turned into a fraction as usual
 runtime/juke_rt.h, at_once::several_at_once
--return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
-+return v_not_less(at) & ((double)(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
+-    return runs & (v_fraction(w->tick - at) <=
++    return runs & ((double)(w->tick - at) <=
 
 Whoever is in a whole group has a second turn
 compiler/c.rs, at_once::random_updates
@@ -70,13 +70,13 @@ runtime/juke_rt.h, at_once::random_updates
 
 No number at all is as good as any other
 runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
--static inline float v_smooth_min(float a, float c) { return v_pick((a < c) | (a != a), a, c); }
-+static inline float v_smooth_min(float a, float c) { return v_pick(a < c, a, c); }
+-return v_pick((v_if(ok, a) < v_if(ok, c)) | (a != a), a, c); }
++return v_pick(v_if(ok, a) < v_if(ok, c), a, c); }
 
 Of two zeros it takes the other one
 runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
--static inline float v_smooth_max(float a, float c) { return v_pick((a > c) | (a != a), a, c); }
-+static inline float v_smooth_max(float a, float c) { return v_pick((a >= c) | (a != a), a, c); }
+-return v_pick((v_if(ok, a) > v_if(ok, c)) | (a != a), a, c); }
++return v_pick((v_if(ok, a) >= v_if(ok, c)) | (a != a), a, c); }
 
 Two vectors are the same if two of their numbers are
 runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
@@ -85,13 +85,18 @@ runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
 
 A vector is zero if two of its numbers are
 runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
--return (a.x == 0) & (a.y == 0) & (a.z == 0); }
-+return (a.x == 0) & (a.y == 0); }
+-return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) << 1 == 0; }
++return (v_bits(a.x) | v_bits(a.y)) << 1 == 0; }
+
+A zero with a minus is not zero
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) << 1 == 0; }
++return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) == 0; }
 
 The direction of nothing is not nothing
 runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
--    const _Bool none = !((float)n > 0); /* only 0 becomes 0. And older ones cannot go by a `double` and pick a `float` */
-+    const _Bool none = n == 0;
+-some = !(is_zero | isunordered(v.x, v.y) | (v.z != v.z));
++some = !(isunordered(v.x, v.y) | (v.z != v.z));
 
 A countdown is over one half of 64 bits too late
 runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
@@ -103,12 +108,53 @@ runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
 -return (int32_t)((uint64_t)v >> 32) >= 0; }
 +return (int32_t)(uint64_t)v >= 0; }
 
-A stopwatch that does not run was started just now
-runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
--return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
-+return v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5; }
-
 Half a tick is missing
 runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
--return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
-+return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz); }
+-(double)v_if(runs, d) * (double)w->hz + 0.5);
++(double)v_if(runs, d) * (double)w->hz);
+
+Nothing is divided by its length, which is 0
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-n = sqrt(x * x + y * y + z * z) + (double)v_if(is_zero, 1);
++n = sqrt(x * x + y * y + z * z);
+
+A length is made a `float` to see whether there is one
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-    return v_if_vec(some, v_vec((float)(x / n)
++    return v_if_vec(some & ((float)n > 0), v_vec((float)(x / n)
+
+What is not a number is compared in any case
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return v_pick((v_if(ok, a) < v_if(ok, c)) | (a != a), a, c); }
++return v_pick(((a < c) & ok) | (a != a), a, c); }
+
+A duration is looked at although nothing runs
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-(double)v_if(runs, d) * (double)w->hz + 0.5);
++(double)d * (double)w->hz + 0.5);
+
+The second half of a question has the numbers that are there, needed or not
+compiler/c.rs, at_once::nothing_is_noted_in_vain
+-                let second = e!(b);
++                self.needed = around.clone();
++                let second = e!(b);
+
+What nobody needs may be divided by 0
+compiler/c.rs, at_once::nothing_is_noted_in_vain
+-            _ if op == Op::Div => format!("v_pick({needed}, {}, 1)", self.expr(x, line)),
++            _ if op == Op::Div && needed.is_empty() => String::new(),
+
+A question in a question is needed whatever is around it
+compiler/c.rs, at_once::nothing_is_noted_in_vain
+-if let Some(a) = &around { format!("({a} & {goes_on})") } else { goes_on });
++goes_on);
+
+A number that is written there stays in a sum
+compiler/c.rs, at_once::nothing_is_noted_in_vain
+-matches!(op, Op::Add | Op::Sub)) else {
++op == Op::Sub) else {
+
+The second half of an `or` is needed if the first one is true
+compiler/c.rs, at_once::they_go_the_same_way
+-format!("!{name}") };
++name.clone() };

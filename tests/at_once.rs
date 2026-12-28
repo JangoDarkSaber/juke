@@ -105,6 +105,7 @@ fn they_go_the_same_way() {
     speed: Velocity
     heat = 1
     lit = true
+    falls = false
     worst = 0
     on update {
         speed.y -= 9.8m/s / 1s * dt
@@ -112,6 +113,7 @@ fn they_go_the_same_way() {
         if at.y < 0m { at.y = -at.y\nspeed.y = -speed.y * 0.5 }
         heat = max(heat - dt / 1s, 0)
         if heat > 0.5 { lit = true } else { if lit and at.y > 1m { heat += 1\nlit = false } }
+        falls = speed.y < -9m/s or at.y > 1m and (at.x / at.y > 0.5 or not lit)
         worst = max(worst, speed.length() / 1m * 1s)
     }
 }
@@ -209,17 +211,118 @@ fn several_at_once() {
     }
 }
 
-/// What the runtime works out without jumps is what it works out with them, whatever goes in.
+/// The functions in at_once.c.
+struct Even {
+    without_jumps: extern "C" fn(i32) -> i64,
+    in_vain: extern "C" fn() -> i64,
+    forget_notes: extern "C" fn(),
+    notes: extern "C" fn() -> i32,
+    // they are in there, so it goes last
+    _library: Library,
+    _folder: Folder,
+}
+fn even(speed: Speed) -> Even {
+    let folder = Folder::new().unwrap();
+    let library = Library::open(&compile(&folder.0, "even", include_str!("at_once.c"), speed).unwrap()).unwrap();
+    // SAFETY: the types are those in at_once.c.
+    unsafe {
+        Even {
+            without_jumps: std::mem::transmute::<*mut c_void, extern "C" fn(i32) -> i64>(library.find("without_jumps")),
+            in_vain: std::mem::transmute::<*mut c_void, extern "C" fn() -> i64>(library.find("in_vain")),
+            forget_notes: std::mem::transmute::<*mut c_void, extern "C" fn()>(library.find("forget_notes")),
+            notes: std::mem::transmute::<*mut c_void, extern "C" fn() -> i32>(library.find("notes")),
+            _library: library,
+            _folder: folder,
+        }
+    }
+}
+/// What the runtime works out without jumps is what it works out with them, whatever goes in. The processor takes a note if
+/// something is not a number, is divided by 0 or gets too large, and it does not find more of that either.
 #[test]
 fn without_jumps_the_same_comes_out() {
     for speed in [Speed::Play, Speed::Edit] {
-        let folder = Folder::new().unwrap();
-        let library = Library::open(&compile(&folder.0, "even", include_str!("at_once.c"), speed).unwrap()).unwrap();
-        // SAFETY: the type is the one in at_once.c.
-        let wrong =
-            unsafe { std::mem::transmute::<*mut c_void, extern "C" fn(i32) -> i64>(library.find("without_jumps")) };
-        assert_eq!(wrong(200), 0, "{speed:?}")
+        let even = even(speed);
+        assert_eq!((even.without_jumps)(200), 0, "{speed:?}");
+        // clang does not promise that, not even for the usual code
+        assert!(!is_gcc() || (even.in_vain)() == 0, "{speed:?}")
     }
+}
+/// A host can have itself stopped by such a note, so whoever does more than a game asks for must not cause one. GCC does so
+/// for whole groups. They are played against a single object that is the same as each of them, and is done exactly as it is
+/// written, because GCC may leave out a note when it makes something faster.
+#[test]
+fn nothing_is_noted_in_vain() {
+    if !is_gcc() {
+        return;
+    }
+    let even = even(Speed::Play);
+    let _keep = keep_runtimes();
+    // the notes for one of them, and for 48
+    let play = |src: &str, kind: &str, ticks: &mut dyn FnMut() -> Vec<(&'static str, f32)>| -> Vec<(i32, i32)> {
+        let mut worlds = [(1, Speed::Edit), (48, Speed::Play)].map(|(n, speed)| {
+            let mut w = World::new(src, Options { speed, ..Default::default() })
+                .unwrap_or_else(|e| panic!("line {}: {}\n{src}", e.line, e.message));
+            let all: Vec<_> = (0..n).map(|_| w.spawn(kind, "a", 0).unwrap()).collect();
+            (w, all)
+        });
+        (0..8)
+            .map(|_| {
+                let fields = ticks();
+                let [one, many] = worlds.each_mut().map(|(w, all)| {
+                    for a in all {
+                        fields.iter().for_each(|(f, v)| assert!(w.set(*a, f, Value::Num(*v)), "{f}"))
+                    }
+                    (even.forget_notes)();
+                    assert!(w.tick(&[]));
+                    (even.notes)()
+                });
+                (one, many)
+            })
+            .collect()
+    };
+    // nothing is wrong with any of these, however they are done
+    let (nan, max) = (f32::NAN, f32::MAX);
+    for (code, fields) in [
+        ("way = way.normalized()", vec![("way.x", 0.0), ("way.y", 0.0), ("way.z", -0.0)]),
+        ("way = way.normalized()", vec![("way.x", max), ("way.y", max), ("way.z", max)]),
+        ("way = way.normalized()", vec![("way.x", nan), ("way.y", 1.0), ("way.z", 0.0)]),
+        ("n = min(n, 3) + max(n, 4)", vec![("n", nan)]),
+        ("awake = since.within(n * 1s)", vec![("n", nan)]),
+        ("awake = life.hp > 0 and n / life.hp < 0.3", vec![("n", 0.0), ("life.hp", 0.0)]),
+        ("awake = life.hp > 0 and n / life.hp < 0.3", vec![("n", 5.0), ("life.hp", 0.0)]),
+        ("awake = life.hp == 0 or n / life.hp < 0.3", vec![("n", 5.0), ("life.hp", 0.0)]),
+        ("awake = life.hp > 0 and n < 3", vec![("n", nan), ("life.hp", 0.0)]),
+        ("awake = life.hp > 0 and n * n + 1 < n - 3", vec![("n", max), ("life.hp", 0.0)]),
+        ("awake = life.hp > 0 and (way / life.hp).length() < 1", vec![("way.x", max), ("life.hp", 0.0)]),
+        ("awake = life.hp > 0 and lerp(n, 1, 1 / life.hp) < 1", vec![("n", max), ("life.hp", 0.0)]),
+        ("awake = life.hp > 0 and (n > 9 or 1 / (n - n) > 3)", vec![("n", 2.0), ("life.hp", 0.0)]),
+        (
+            "awake = life.hp > 0 and (n + 300000000000000000000000000000000000000) * 10 < 1",
+            vec![("n", 1.0), ("life.hp", 0.0)],
+        ),
+        ("awake = (life.hp == 0 or 1 / life.hp > 9) and (n == 0 or 1 / n > 3)", vec![("n", 0.0), ("life.hp", 0.0)]),
+        (
+            "awake = life.hp > 0 and n < 300000000000000000000000000000000000000 * 10",
+            vec![("n", 1.0), ("life.hp", 0.0)],
+        ),
+    ] {
+        let src = FIELD.replace("CODE", code);
+        let notes = play(&src, "Wolf", &mut || fields.clone());
+        assert_eq!(notes, [(0, 0); 8], "{code}, {fields:?}")
+    }
+    // and for random ones, a group has no other notes than a single one
+    let (from, games) = (setting("FROM", 0), setting("GAMES", 24) / 2);
+    let mut some = 0;
+    for seed in from..from + games {
+        let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let src = random_game(&mut r);
+        let notes = play(&src, "A", &mut || {
+            ["a", "b", "c", "way.x", "way.y", "way.z", "life.hp"].map(|f| (f, some_number(&mut r))).to_vec()
+        });
+        some += notes.iter().filter(|n| n.0 != 0).count();
+        assert!(notes.iter().all(|(one, many)| many & !one == 0), "game {seed}: {notes:?}\n{src}")
+    }
+    assert!(some > 0)
 }
 
 struct Rng(u64);
@@ -307,22 +410,13 @@ fn update(r: &mut Rng, deep: usize) -> String {
     }
     out
 }
-/// Random updates that everybody has at once, for few objects and for many. However they are done, everything is the same
-/// after every tick, bit for bit. Whoever has been made in the same tick is there already, but has no turn yet.
-#[test]
-fn random_updates() {
-    let number = |name: &str, usual: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
-    let odd = [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e-42, -3e38, 1e30];
-    let (from, games) = (number("FROM", 0), number("GAMES", 24));
-    // the compiled runtime stays for as long as there is a world, so with these it is only compiled once
-    let _keep = [Speed::Play, Speed::Edit, Speed::Check].map(|speed| {
-        let how = Options { speed, ..Default::default() };
-        World::new("object Nobody { n = 0 }", how).unwrap_or_else(|e| panic!("{}", e.message))
-    });
-    for seed in from..from + games {
-        let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
-        let src = format!(
-            "part Life {{ hp = 3\nsick = false }}
+const ODD: [f32; 8] = [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e-42, -3e38, 1e30];
+fn some_number(r: &mut Rng) -> f32 {
+    if r.one_in(5) { ODD[r.below(ODD.len())] } else { r.below(4000) as f32 / 500.0 - 4.0 }
+}
+fn random_game(r: &mut Rng) -> String {
+    format!(
+        "part Life {{ hp = 3\nsick = false }}
 object Boss {{
 made = 0
 on update {{
@@ -336,8 +430,29 @@ a = 1\nb = 2\nc = 0.5\non = true\noff = false
 way: Direction\nrest: Countdown\nsince: Stopwatch\nlife: Life\none: A?\ntwo: A?
 on update {{\nlet old = a\n{}}}
 }}",
-            update(&mut r, 3)
-        );
+        update(r, 3)
+    )
+}
+/// A number that whoever starts the tests can set, such as how many random games there are.
+fn setting(name: &str, usual: u64) -> u64 {
+    std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
+}
+/// The compiled runtime stays for as long as there is a world, so with these it is only compiled once.
+fn keep_runtimes() -> [World; 3] {
+    [Speed::Play, Speed::Edit, Speed::Check].map(|speed| {
+        let how = Options { speed, ..Default::default() };
+        World::new("object Nobody { n = 0 }", how).unwrap_or_else(|e| panic!("{}", e.message))
+    })
+}
+/// Random updates that everybody has at once, for few objects and for many. However they are done, everything is the same
+/// after every tick, bit for bit. Whoever has been made in the same tick is there already, but has no turn yet.
+#[test]
+fn random_updates() {
+    let (from, games) = (setting("FROM", 0), setting("GAMES", 24));
+    let _keep = keep_runtimes();
+    for seed in from..from + games {
+        let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let src = random_game(&mut r);
         let mut p = program(&src);
         shortcuts::take(&mut p, 32);
         assert_eq!(p.at_once.len(), 1, "game {seed}\n{src}");
@@ -372,7 +487,7 @@ on update {{\nlet old = a\n{}}}
                     if t > 0 && !r.one_in(4) {
                         continue;
                     }
-                    let v = if r.one_in(5) { odd[r.below(odd.len())] } else { r.below(4000) as f32 / 500.0 - 4.0 };
+                    let v = some_number(&mut r);
                     let c = g.model.column(kind, field);
                     g.model.obj_mut(*id).cells[c] = Cell::Num(v);
                     assert!(g.world.set(*link, field, Value::Num(v)));

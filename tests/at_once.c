@@ -1,7 +1,9 @@
 /* The runtime's arithmetic without jumps (`v_smooth_...` in juke_rt.h) against the usual one, for thousands of numbers in
- * loops of which several turns are done at once. For whatever numbers there are, the same has to come out. Only GCC needs
- * the former. For clang and for editing both are the same. */
+ * loops of which several turns are done at once. For whatever numbers there are, the same has to come out, and the processor
+ * must not find anything worth a note that it does not find otherwise. Only GCC needs the former. For clang and for editing
+ * both are the same. */
 #include "juke_rt.h"
+#include <fenv.h>
 #include <float.h>
 #ifndef V_IN_GROUPS
 #define V_IN_GROUPS V_MANY_AT_ONCE
@@ -13,13 +15,15 @@ static int64_t at[N];
 static uint8_t yes[N], just[N], none[N], twin[N];
 static int same(float f, float g) { return memcmp(&f, &g, sizeof f) == 0 || (f != f && g != g); }
 
+static const float special[] = { 0, -0.0f, 1, -1, FLT_TRUE_MIN, -FLT_TRUE_MIN, FLT_MIN, 1e-30f, 1e30f, FLT_MAX, -FLT_MAX, INFINITY, -INFINITY, NAN };
+enum { SPECIAL = sizeof special / sizeof *special };
+
 static uint32_t seed = 2463534242u;
 static uint32_t bits(void) { return seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5; }
 /* A third of them is special, another one can be anything that there is in 32 bits, and the rest are everyday numbers. */
 static float some(void) {
-    static const float special[] = { 0, -0.0f, 1, -1, FLT_TRUE_MIN, -FLT_TRUE_MIN, FLT_MIN, 1e-30f, 1e30f, FLT_MAX, -FLT_MAX, INFINITY, -INFINITY, NAN };
     const uint32_t which = bits() % 3, r = bits();
-    if (which == 0) return special[r % (sizeof special / sizeof *special)];
+    if (which == 0) return special[r % SPECIAL];
     float f;
     memcpy(&f, &r, sizeof f);
     return which == 1 ? f : (float)(int32_t)r / 1e8f;
@@ -73,4 +77,41 @@ V_EXPORT int64_t without_jumps(int rounds) {
         }
     }
     return wrong;
+}
+
+/* What the processor has found worth a note: that something was not a number, was divided by 0, or was too large. If the host
+ * wants to be stopped by that, a single one is the end of it. */
+V_EXPORT void forget_notes(void) { feclearexcept(FE_ALL_EXCEPT); }
+V_EXPORT int notes(void) { return fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW); }
+/* So that no compiler moves or drops what nobody but the processor sees. */
+static void seen(void) {
+    void *volatile all[] = { a, b, c, x, y, z, at, yes };
+    __asm__ volatile("" : : "r"(all) : "memory");
+}
+/* How often there is one more in a group if one of its members is special, in all combinations, than if that one is alone. */
+#define IN_VAIN(alone, in_group) do { \
+    forget_notes(); { const int i = ODD; alone; } seen(); \
+    const int before = notes(); \
+    forget_notes(); V_IN_GROUPS for (int i = 0; i < 16; i++) { in_group; } seen(); \
+    more += (notes() & ~before) != 0; \
+} while (0)
+V_EXPORT int64_t in_vain(void) {
+    enum { ODD = 13 };
+    int64_t more = 0;
+    VWorld w = { .hz = 60 };
+    w.tick = 1000;
+    for (int all = 0; all < 2 * SPECIAL * SPECIAL * SPECIAL; all++) {
+        for (int i = 0; i < 16; i++) a[i] = 3, b[i] = 4, c[i] = 1, at[i] = 990;
+        a[ODD] = special[all / 2 % SPECIAL], b[ODD] = special[all / 2 / SPECIAL % SPECIAL], c[ODD] = special[all / 2 / SPECIAL / SPECIAL];
+        if (all % 2) at[ODD] = -1;
+        seen();
+        IN_VAIN(x[i] = v_min(a[i], b[i]), x[i] = v_smooth_min(a[i], b[i]));
+        IN_VAIN(y[i] = v_max(a[i], b[i]), y[i] = v_smooth_max(a[i], b[i]));
+        IN_VAIN(yes[i] = v_within(&w, at[i], c[i]), yes[i] = v_smooth_within(&w, at[i], c[i]));
+        IN_VAIN(yes[i] = v_is_zero(v_vec(a[i], b[i], c[i])), yes[i] = v_smooth_is_zero(v_vec(a[i], b[i], c[i])));
+        IN_VAIN(yes[i] = v_vec_same(v_vec(a[i], b[i], c[i]), v_vec(3, 4, 1)), yes[i] = v_smooth_vec_same(v_vec(a[i], b[i], c[i]), v_vec(3, 4, 1)));
+        IN_VAIN(const VVec v = v_normalized(v_vec(a[i], b[i], c[i])); x[i] = v.x; y[i] = v.y; z[i] = v.z,
+                const VVec v = v_smooth_normalized(v_vec(a[i], b[i], c[i])); x[i] = v.x; y[i] = v.y; z[i] = v.z);
+    }
+    return more;
 }

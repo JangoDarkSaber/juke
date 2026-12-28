@@ -26,6 +26,9 @@ struct C<'a> {
     many: bool,
     /// While that is done in groups, which is only for GCC.
     in_groups: bool,
+    /// While something is worked out there that may not be needed: what says in C whether it is. If not, every number in there
+    /// is 0, so that the processor has nothing to take a note of.
+    needed: Option<String>,
     /// Lists of the object whose turn it is that stay as long as they are around here, and what they are called in C.
     held: Vec<((usize, usize), String)>,
     /// Which functions are called in a loop.
@@ -117,6 +120,7 @@ pub fn write(p: &Program, file: &str) -> String {
         out_of: vec![],
         many: false,
         in_groups: false,
+        needed: None,
         held: vec![],
         in_loop: vec![false; p.funs.len()],
         lent: vec![Some(BTreeSet::new()); p.funs.len()],
@@ -1465,6 +1469,36 @@ impl C<'_> {
         format!("at{id}")
     }
     fn expr(&mut self, x: &Expr, line: u32) -> String {
+        let it = self.plain(x, line);
+        let Some(needed) = &self.needed else { return it };
+        let t = match x {
+            Expr::Num(_) | Expr::Dt | Expr::Length(_) | Expr::HowMany(_) | Expr::Amount(_) => "float",
+            Expr::Local(i) => c_type(self.fun().locals[*i].1),
+            Expr::Get(p) => stored(self.p.kinds[p.at[0].0].columns[p.at[0].1].store),
+            Expr::GetVec(_) => "VVec",
+            // the rest is worked out from these
+            _ => return it,
+        };
+        match t {
+            "float" => format!("v_if({needed}, {it})"),
+            "VVec" => format!("v_if_vec({needed}, {it})"),
+            _ => it,
+        }
+    }
+    /// The second half of a multiplication, a division or a comparison. If it is not needed, the first half is 0. Then a
+    /// number that is written there can stay, and nothing is divided by 0.
+    fn second(&mut self, op: Op, x: &Expr, line: u32) -> String {
+        let (Some(needed), false) = (self.needed.clone(), matches!(op, Op::Add | Op::Sub)) else {
+            return self.expr(x, line);
+        };
+        match x {
+            Expr::Dt => self.plain(x, line),
+            Expr::Num(v) if v.is_finite() && (op != Op::Div || *v != 0.0) => number(*v),
+            _ if op == Op::Div => format!("v_pick({needed}, {}, 1)", self.expr(x, line)),
+            _ => self.expr(x, line),
+        }
+    }
+    fn plain(&mut self, x: &Expr, line: u32) -> String {
         macro_rules! e {
             ($x:expr) => {
                 self.expr($x, line)
@@ -1499,6 +1533,7 @@ impl C<'_> {
             Expr::Vec(v) => format!("v_vec({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),
             Expr::Axis(v, i) => format!("v_axis({}, {i})", e!(v)),
             Expr::Bin(op, a, b) => {
+                let (a, b) = (e!(a), self.second(*op, b, line));
                 let op = match op {
                     Op::Add => "+",
                     Op::Sub => "-",
@@ -1511,13 +1546,13 @@ impl C<'_> {
                     Op::Le => "<=",
                     Op::Ge => ">=",
                 };
-                format!("({} {op} {})", e!(a), e!(b))
+                format!("({a} {op} {b})")
             }
             Expr::VecBin(op, a, b) => {
                 format!("{}({}, {})", if *op == Op::Add { "v_add" } else { "v_sub" }, e!(a), e!(b))
             }
             Expr::Scale(op, a, b) => {
-                format!("{}({}, {})", if *op == Op::Mul { "v_mul" } else { "v_div" }, e!(a), e!(b))
+                format!("{}({}, {})", if *op == Op::Mul { "v_mul" } else { "v_div" }, e!(a), self.second(*op, b, line))
             }
             Expr::Same(Ty::Link, a, b) if self.asks.is_some() => {
                 // one of the two is the object itself, and the other one is whoever is asked
@@ -1537,6 +1572,20 @@ impl C<'_> {
                 Ty::Link => format!("v_same(w, {}, {})", e!(a), e!(b)),
                 _ => format!("({} == {})", e!(a), e!(b)),
             },
+            // both halves are worked out in any case. If the first one has settled it, the second one is only about zeros
+            Expr::And(a, b) | Expr::Or(a, b) if self.in_groups => {
+                let is_and = matches!(x, Expr::And(..));
+                let first = e!(a);
+                self.states += 1;
+                let name = format!("is{}_", self.states);
+                self.line(line, &format!("const _Bool {name} = {first};"));
+                let goes_on = if is_and { name.clone() } else { format!("!{name}") };
+                let around = self.needed.clone();
+                self.needed = Some(if let Some(a) = &around { format!("({a} & {goes_on})") } else { goes_on });
+                let second = e!(b);
+                self.needed = around;
+                format!("({name} {} {second})", if is_and { "&" } else { "|" })
+            }
             Expr::And(a, b) if self.has_no_jumps() => format!("({} & {})", e!(a), e!(b)),
             Expr::Or(a, b) if self.has_no_jumps() => format!("({} | {})", e!(a), e!(b)),
             Expr::And(a, b) => format!("({} && {})", e!(a), e!(b)),
