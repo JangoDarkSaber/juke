@@ -1,0 +1,160 @@
+# What GCC needs so that it does several objects at once (compiler/shortcuts.md). Without the first ones, everything stays right
+# and only takes longer, so only a test that asks GCC itself can notice. They all need `JUKE_CC=gcc` with GCC 13 or newer, and
+# are left out otherwise. tests/planted.rs says how to read and to run them.
+
+GCC is not asked to look at the marks
+compiler/toolchain.rs, at_once::several_at_once
+-        run.args(["-fopenmp-simd", "-fno-math-errno"]);
++        run.args(["-fno-math-errno"]);
+
+GCC gets its own word for it
+runtime/juke_rt.h, at_once::several_at_once
+-#define V_IN_GROUPS _Pragma("omp simd")
++#define V_IN_GROUPS _Pragma("GCC ivdep")
+
+Yes and no are `_Bool` in memory
+runtime/juke_rt.h, at_once::several_at_once
+-#define VYes uint8_t
++#define VYes _Bool
+
+The usual min is good enough
+runtime/juke_rt.h, at_once::several_at_once
+-static inline float v_smooth_min(float a, float c) { const _Bool ok = !isunordered(a, c); return
++static inline float v_smooth_min(float a, float c) { const _Bool ok = 1; if (1) return v_min(a, c); return
+
+Whether a vector is zero is asked one number after the other
+runtime/juke_rt.h, at_once::several_at_once
+-return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) << 1 == 0; }
++return v_is_zero(a); }
+
+A direction is only worked out if there is one
+runtime/juke_rt.h, at_once::several_at_once
+-    const _Bool is_zero = v_smooth_is_zero(v), some =
++    if (v_is_zero(v)) return v;
++    const _Bool is_zero = 0, some =
+
+The second half of a question is only worked out if the first one holds
+compiler/c.rs, at_once::several_at_once
+-                format!("({name} {} {second})", if is_and { "&" } else { "|" })
++                format!("({name} {} {second})", if is_and { "&&" } else { "||" })
+
+Countdowns are compared in 64 bits
+runtime/juke_rt.h, at_once::several_at_once
+-return (int32_t)((uint64_t)v >> 32) >= 0; }
++return v >= 0; }
+
+How long ago something was is turned into a fraction as usual
+runtime/juke_rt.h, at_once::several_at_once
+-    return runs & (v_fraction(w->tick - at) <=
++    return runs & ((double)(w->tick - at) <=
+
+Whoever is in a whole group has a second turn
+compiler/c.rs, at_once::random_updates
+-        self.put(if in_groups { "}\nfrom = whole_;" } else { "}" });
++        self.put("}");
+
+A group too much
+compiler/c.rs, at_once::random_updates
+-            self.put(&format!("const int whole_ = from + ((n - from) & -{group});
++            self.put(&format!("const int whole_ = from + ((n - from + {group} - 1) & -{group});
+
+A yes or no that changed is forgotten
+compiler/c.rs, at_once::random_updates
+-            self.put(&format!("c{c}_[row_] = y{c}_;"))
++            self.put(&format!("(void)c{c}_;"))
+
+No is yes in memory
+runtime/juke_rt.h, at_once::random_updates
+-#define V_YES(x) ((x) != 0)
++#define V_YES(x) ((x) == 0)
+
+No number at all is as good as any other
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return v_pick((v_if(ok, a) < v_if(ok, c)) | (a != a), a, c); }
++return v_pick(v_if(ok, a) < v_if(ok, c), a, c); }
+
+Of two zeros it takes the other one
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return v_pick((v_if(ok, a) > v_if(ok, c)) | (a != a), a, c); }
++return v_pick((v_if(ok, a) >= v_if(ok, c)) | (a != a), a, c); }
+
+Two vectors are the same if two of their numbers are
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (a.x == c.x) & (a.y == c.y) & (a.z == c.z); }
++return (a.x == c.x) & (a.y == c.y); }
+
+A vector is zero if two of its numbers are
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) << 1 == 0; }
++return (v_bits(a.x) | v_bits(a.y)) << 1 == 0; }
+
+A zero with a minus is not zero
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) << 1 == 0; }
++return (v_bits(a.x) | v_bits(a.y) | v_bits(a.z)) == 0; }
+
+The direction of nothing is not nothing
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-some = !(is_zero | isunordered(v.x, v.y) | (v.z != v.z));
++some = !(isunordered(v.x, v.y) | (v.z != v.z));
+
+A countdown is over one half of 64 bits too late
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (int32_t)((uint64_t)v >> 32) >= 0; }
++return (int32_t)((uint64_t)v >> 32) > 0; }
+
+A countdown is only looked at in 32 bits
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (int32_t)((uint64_t)v >> 32) >= 0; }
++return (int32_t)(uint64_t)v >= 0; }
+
+Half a tick is missing
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-(double)v_if(runs, d) * (double)w->hz + 0.5);
++(double)v_if(runs, d) * (double)w->hz);
+
+Nothing is divided by its length, which is 0
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-n = sqrt(x * x + y * y + z * z) + (double)v_if(is_zero, 1);
++n = sqrt(x * x + y * y + z * z);
+
+A length is made a `float` to see whether there is one
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-    return v_if_vec(some, v_vec((float)(x / n)
++    return v_if_vec(some & ((float)n > 0), v_vec((float)(x / n)
+
+What is not a number is compared in any case
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return v_pick((v_if(ok, a) < v_if(ok, c)) | (a != a), a, c); }
++return v_pick(((a < c) & ok) | (a != a), a, c); }
+
+A duration is looked at although nothing runs
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-(double)v_if(runs, d) * (double)w->hz + 0.5);
++(double)d * (double)w->hz + 0.5);
+
+The second half of a question has the numbers that are there, needed or not
+compiler/c.rs, at_once::nothing_is_noted_in_vain
+-                let second = e!(b);
++                self.needed = around.clone();
++                let second = e!(b);
+
+What nobody needs may be divided by 0
+compiler/c.rs, at_once::nothing_is_noted_in_vain
+-            _ if op == Op::Div => format!("v_pick({needed}, {}, 1)", self.expr(x, line)),
++            _ if op == Op::Div && needed.is_empty() => String::new(),
+
+A question in a question is needed whatever is around it
+compiler/c.rs, at_once::nothing_is_noted_in_vain
+-if let Some(a) = &around { format!("({a} & {goes_on})") } else { goes_on });
++goes_on);
+
+A number that is written there stays in a sum
+compiler/c.rs, at_once::nothing_is_noted_in_vain
+-matches!(op, Op::Add | Op::Sub)) else {
++op == Op::Sub) else {
+
+The second half of an `or` is needed if the first one is true
+compiler/c.rs, at_once::they_go_the_same_way
+-format!("!{name}") };
++name.clone() };

@@ -1058,7 +1058,10 @@ static void let_go(World *w) {
     char *used = get((size_t)w->text_count);
     for (int i = 0; i < w->event_count; i++) used[text_id(w, w->events[i].text)] = 1;
     for (const Version *o = w->versions; o; o = o->next) for (int i = 0; i < o->b.game->text_count; i++) used[o->b.texts[i]] = 1;
-    for (int k = 0; k < w->v.kind_count; k++) for (int i = 0; i < w->kinds[k].count; i++) {
+    int spare = 0;
+    for (int i = 0; i < w->text_count; i++) spare += w->texts[i] && !used[i];
+    /* only effects can still need one of these, and most edits do not leave any */
+    for (int k = 0; spare && k < w->v.kind_count; k++) for (int i = 0; i < w->kinds[k].count; i++) {
         const Col *c = w->kinds[k].cols[i];
         for (int row = 0; c->store == V_LIST && row < w->v.kinds[k].rows; row++) {
             const VList *l = &((const VList *)c->c.data)[row];
@@ -1132,18 +1135,25 @@ static int same_rows(const VRows *a, const VRows *b) {
 /* An edit has changed what a part in a list holds. Fields that are still there keep their values, and new ones begin. */
 static void change_rows(World *w, Col *c, const VRows *new, int lists) {
     if (same_rows(&c->rows, new)) lists = 0;
+    /* what each field was before is the same for all lists, and looking for a name takes longer than copying a few items */
+    const VFieldInfo **was = get((size_t)new->count * sizeof *was);
+    for (int i = 0; i < new->count; i++) {
+        const VFieldInfo *old = field_info(&c->rows, new->fields[i].name);
+        was[i] = old && old->store == new->fields[i].store ? old : NULL;
+    }
     for (int row = 0; row < lists; row++) {
         VItems *l = &((VItems *)c->c.data)[row], to = { NULL, l->count, l->count };
         if (!l->at) continue;
         to.at = list_memory(w, (size_t)to.room * new->size);
         for (int i = 0; i < new->count; i++) {
-            const VFieldInfo *f = &new->fields[i], *old = field_info(&c->rows, f->name);
-            if (old && old->store == f->store) memcpy(array_of(&to, f), array_of(l, old), (size_t)l->count * wide(f->store));
+            const VFieldInfo *f = &new->fields[i];
+            if (was[i]) memcpy(array_of(&to, f), array_of(l, was[i]), (size_t)l->count * wide(f->store));
             else begin_with(&to, f, 0, l->count);
         }
         drop_list(w, l->at);
         *l = to;
     }
+    free(was);
     free_rows(&c->rows);
     c->rows = own_rows(new);
 }
@@ -1271,8 +1281,9 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
             c->first = x->first;
             c->tick = x->tick;
             if (old->role[x->role] < 0) old->role[x->role] = i;
-            for (int row = 0; row < v->kinds[k].rows; row++)
-                if (is_new || (c->tuning && !c->c.own[row])) set_first(c, row);
+            /* state that was there before stays as it is, so nobody has to look at it */
+            if (is_new) for (int row = 0; row < v->kinds[k].rows; row++) set_first(c, row);
+            else if (c->tuning) for (int row = 0; row < v->kinds[k].rows; row++) if (!c->c.own[row]) set_first(c, row);
         }
         VColumn **seen = get((size_t)n * sizeof *seen);
         for (int i = 0; i < n; i++) seen[i] = &cols[i]->c;
@@ -1282,7 +1293,11 @@ V_EXPORT int vr_adopt(World *w, const VGame *g, VRefusal *why) {
         if (info) at[info - g->kinds] = seen, rows[info - g->kinds] = k; else free(seen);
     }
     int64_t *texts = get((size_t)g->text_count * sizeof *texts);
-    for (int i = 0; i < g->text_count; i++) texts[i] = text_id(w, g->texts[i]);
+    /* nearly all of them were there before, in the same order, so after one of them the next is usually next here as well */
+    for (int64_t i = 0, t = 0; i < g->text_count; i++, t++) {
+        if (t >= w->text_count || !w->texts[t] || strcmp(w->texts[t], g->texts[i])) t = text_id(w, g->texts[i]);
+        texts[i] = t;
+    }
     /* older versions have to tell the new kinds from their own */
     for (Version *o = w->versions; o; o = o->next) {
         int *longer = get((size_t)v->kind_count * sizeof(int));

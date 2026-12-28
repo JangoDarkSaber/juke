@@ -22,6 +22,8 @@ Another backend would replace `c.rs` and `toolchain.rs`, and leave everything be
 
 The runtime is not a library of its own. The compiler contains its text, compiles it once in each process, and loads it next to the game. So `juke` is a single program, and needs nothing but a C compiler. `JUKE_CC` says which one. Otherwise it is `clang`, `cc` or `gcc`, whatever is there.
 
+All worlds share the compiled runtime. When the last one closes, the library is unloaded and its folder deleted, so a program without a world has nothing on the disk. What the C compiler made of the runtime stays in memory, about 0.2 MB, and the next world loads that instead of compiling it again.
+
 Inside of the C that is generated, names still begin with `v` or `V`, as in `v_keep`, from when Juke was called Volley. Nobody who writes a game or a host sees them.
 
 ## What it makes of a game
@@ -35,7 +37,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 - **Lists keep their memory.** After a few turns, a list that is cleared and filled again asks for none.
 - **What a game cannot see decides nothing.** Room that a list has in memory, links to whoever is gone, and effects that are over never count for the limits of a step. Such links are taken out once after somebody has left, so that no loop has to go past them again and again.
 - **Two speeds.** For editing, the C compiler does not optimize, which is quicker to compile. For playing, it does. The game goes the same way with both, to the last bit.
-- **Live edits.** A new version of the code goes in next to the old one, which stays for as long as a task runs in it. One spare version is kept, so that taking an edit back is quick.
+- **Live edits.** A new version of the code goes in next to the old one, which stays for as long as a task runs in it. One spare version is kept, so that taking an edit back is quick. Only what an edit changes is gone through: a field that stays as it is costs nothing, however many objects there are.
 - **Debugging.** A debugger such as `gdb` stops at lines of the `.jk` file and shows Juke's own names.
 
 ## Where the library is
@@ -55,4 +57,4 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 - `tests/planted.rs` makes mistakes in the compiler on purpose, one at a time, and says which of them no test has noticed. The mistakes are in `tests/planted`.
 - `history/runtime/src/vm/native.rs` does the same with the runtime from before Juke, for everything that it knows.
 - `tests/replay.rs` and `tests/gems.rs` hold two games against recordings, on Linux, macOS and Windows.
-- `tests/at_once.rs` is about the two things that a C compiler is told: that everybody of a kind can have a turn at once, and that something stays where it is in memory while a loop runs.
+- `tests/at_once.rs` is about the two things that a C compiler is told: that everybody of a kind can have a turn at once, and that something stays where it is in memory while a loop runs. It also asks clang or GCC whether they really do several objects at once then, and asks the processor whether GCC does something in vain that is worth a note. GCC gets other code for that, so run the tests with `JUKE_CC=gcc` as well after a change there.

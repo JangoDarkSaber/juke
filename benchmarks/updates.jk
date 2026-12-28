@@ -1,0 +1,79 @@
+// Updates that have to do with nobody else, so everybody of a kind can have them at once.
+
+// Falls, and bounces off the ground.
+object Spark {
+    tuning {
+        gravity = 10m/s^2
+        bounce = 0.8
+    }
+    place: Place
+    velocity: Velocity
+
+    on update {
+        velocity.y -= gravity * dt
+        place += velocity * dt
+        if place.y < 0m {
+            place.y = -place.y
+            velocity.y = -velocity.y * bounce
+        }
+    }
+}
+
+// Runs down, and says when it is over.
+object Timer {
+    left = 3
+    is_over = false
+
+    on update {
+        left = max(left - dt / 1s, 0)
+        is_over = left == 0
+    }
+}
+
+// Flies to its goal, and notices when it is there.
+object Arrow {
+    place: Place
+    goal: Place
+    speed = 3m/s
+    has_arrived = false
+
+    on update {
+        let way = goal - place
+        place += way.normalized() * speed * dt
+        has_arrived = way.length() < 0.1m
+    }
+}
+
+// Gets its strength back, once it has not been hit for a while.
+object Fighter {
+    health = 40
+    most = 100
+    hit: Countdown
+    is_awake = true
+
+    on update {
+        if is_awake and hit.finished() {
+            health = min(health + 5 * dt / 1s, most)
+        }
+    }
+}
+
+// Drifts and fades, and begins again when nothing is left of it.
+object Smoke {
+    place: Place
+    wind: Velocity
+    size = 1
+    alpha = 1
+    is_thin = false
+
+    on update {
+        place += wind * dt
+        size += dt / 1s
+        alpha -= dt / 2s
+        is_thin = alpha < 0.3
+        if alpha <= 0 {
+            alpha = 1
+            size = 1
+        }
+    }
+}

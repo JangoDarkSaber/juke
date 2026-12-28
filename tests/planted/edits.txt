@@ -1,0 +1,31 @@
+# Mistakes in how new code gets into a world that is running (vr_adopt in runtime/juke_rt.c). tests/planted.rs says how to
+# read and to run them.
+
+State that is new does not begin with its first value
+runtime/juke_rt.c, edits::everything_keeps_its_value
+-            if (is_new) for (int row = 0; row < v->kinds[k].rows; row++) set_first(c, row);
++            if (is_new) for (int row = 1; row < v->kinds[k].rows; row++) set_first(c, row);
+
+Another tuning value in the code changes nothing
+runtime/juke_rt.c, edits::everything_keeps_its_value
+-            else if (c->tuning) for (int row = 0; row < v->kinds[k].rows; row++) if (!c->c.own[row]) set_first(c, row);
+
+An edit takes away what somebody has been tuned to
+runtime/juke_rt.c, edits::everything_keeps_its_value
+-            else if (c->tuning) for (int row = 0; row < v->kinds[k].rows; row++) if (!c->c.own[row]) set_first(c, row);
++            else if (c->tuning) for (int row = 0; row < v->kinds[k].rows; row++) set_first(c, row);
+
+A field of a part in a list gets the values of the one before it
+runtime/juke_rt.c, edits::everything_keeps_its_value
+-            if (was[i]) memcpy(array_of(&to, f), array_of(l, was[i]), (size_t)l->count * wide(f->store));
++            if (was[i]) memcpy(array_of(&to, f), array_of(l, i && was[i - 1] && was[i - 1]->store == f->store ? was[i - 1] : was[i]), (size_t)l->count * wide(f->store));
+
+The text that comes next is taken for the right one
+runtime/juke_rt.c, edits::everything_keeps_its_value
+-        if (t >= w->text_count || !w->texts[t] || strcmp(w->texts[t], g->texts[i])) t = text_id(w, g->texts[i]);
++        if (t >= w->text_count || !w->texts[t]) t = text_id(w, g->texts[i]);
+
+Nobody asks the effects which names they still need
+runtime/juke_rt.c, edits::everything_keeps_its_value
+-    for (int k = 0; spare && k < w->v.kind_count; k++) for (int i = 0; i < w->kinds[k].count; i++) {
++    for (int k = 0; !spare && k < w->v.kind_count; k++) for (int i = 0; i < w->kinds[k].count; i++) {

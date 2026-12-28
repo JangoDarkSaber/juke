@@ -554,6 +554,25 @@ fn changed(text: &str, how: Change) -> String {
         s.replacen(from, &to, 1)
     })
 }
+/// How long it takes until a world is there, if there is none: the first one of this process, for which the runtime has to
+/// be compiled, and others later on, as in an editor that starts and stops a game. This has to come before everything else.
+pub fn opening() {
+    println!("\nOpening a world when there is none, milliseconds");
+    for (i, p) in programs().iter().enumerate() {
+        let mut open = || {
+            let from = Instant::now();
+            let w = World::new(&p.text, Options { speed: Speed::Edit, ..Default::default() });
+            let ms = from.elapsed().as_nanos() as f64 / 1e6;
+            w.map(|_| ms).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message))
+        };
+        if i == 0 {
+            println!("  {}, the first one: {:.0}", p.name, open())
+        }
+        let mut next: Vec<f64> = (0..11).map(|_| open()).collect();
+        next.sort_by(f64::total_cmp);
+        println!("  {}, the next ones: {:.0} ({:.0} to {:.0})", p.name, next[5], next[0], next[10])
+    }
+}
 /// From a changed text to the end of the next tick with the new code, for four kinds of changes. Each is made to the same
 /// text, and then taken back. That compiles nothing, because the code from before is still loaded, so it shows what it
 /// costs to take code into the world. A comment changes nothing that runs: it shows what the tools cost by themselves.
@@ -613,7 +632,56 @@ pub fn edits() {
     let me = w.all("Player")[0];
     let from = Instant::now();
     (0..10_000).for_each(|i| assert!(w.tune(me, "run_speed", Some(i as f32))));
-    println!("  One tuned value of one object, while it runs: {:.5}", from.elapsed().as_nanos() as f64 / 1e10)
+    println!("  One tuned value of one object, while it runs: {:.5}", from.elapsed().as_nanos() as f64 / 1e10);
+    into_the_world()
+}
+/// The part of an edit that depends on how much there is in the world. Both versions are compiled already, and the world goes
+/// from one to the other and back.
+fn into_the_world() {
+    let fields = |n: usize| (0..n).map(|i| format!("    f{i} = {i}\n")).collect::<String>();
+    let one_more = "    one_more = 3\n";
+    let thing = |size: u32, more: &str, step: u32| {
+        let state = fields(12) + more;
+        format!(
+            "object Thing {{\n    tuning {{ size = {size} }}\n    n = 0\n{state}    on update {{ n += {step} * size }}\n}}"
+        )
+    };
+    let lists = |more: &str, many: u32| {
+        let part = format!("part Piece {{\n{}{more}}}\n", fields(32));
+        part + &format!("object Thing {{\n    pieces: list of Piece\n    on update {{ pieces.resize({many}) }}\n}}")
+    };
+    let texts = |step: u32| {
+        let says: String = (1..=2000).map(|i| format!("        if n == -{i} {{ say(\"text {i}\") }}\n")).collect();
+        format!("object Thing {{\n    n = 0\n    on update {{\n        n += {step}\n{says}    }}\n}}")
+    };
+    let now = thing(1, "", 1);
+    println!("\nTaking compiled code into a world with a lot in it, milliseconds: there, and back");
+    for (what, objects, a, b) in [
+        ("50,000 objects, other logic", 50_000, now.clone(), thing(1, "", 2)),
+        ("50,000 objects, a new field", 50_000, now.clone(), thing(1, one_more, 1)),
+        ("50,000 objects, another tuning value", 50_000, now, thing(2, "", 1)),
+        ("4,096 lists of a part with 32 fields, 1 in each, a new field", 4096, lists("", 1), lists(one_more, 1)),
+        ("the same with 24 in each", 4096, lists("", 24), lists(one_more, 24)),
+        ("2,000 texts, other logic", 1, texts(1), texts(2)),
+    ] {
+        let mut w = world(&a, true, Speed::Edit);
+        (0..objects).for_each(|_| assert!(w.spawn("Thing", "t", 0).is_some()));
+        let mut times = [vec![], vec![]];
+        for i in 0..64 {
+            assert!(w.tick(&[]));
+            let from = Instant::now();
+            w.reload([&b, &a][i % 2]).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+            // the first time, it has to be compiled
+            if i >= 2 {
+                times[i % 2].push(from.elapsed().as_nanos() as f64 / 1e6)
+            }
+        }
+        let [there, back] = times.map(|mut all| {
+            all.sort_by(f64::total_cmp);
+            all[all.len() / 2]
+        });
+        println!("  {what}: {there:.3}, {back:.3}")
+    }
 }
 
 pub fn everything(invite: Invite) {
@@ -622,6 +690,7 @@ pub fn everything(invite: Invite) {
         toolchain::compiler().unwrap(),
         std::thread::available_parallelism().unwrap()
     );
+    opening();
     sparks(10_000, 100, invite);
     sparks(100_000, 20, invite);
     guards(1_000, 300, invite);

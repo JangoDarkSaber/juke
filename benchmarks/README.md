@@ -3,7 +3,7 @@
 | | What it is | How to run it |
 | --- | --- | --- |
 | `gameplay/` | Everyday gameplay, next to C and Rust written by hand, and Luau | `cargo bench --bench gameplay`, and only the live edits with `-- edits` |
-| `shortcuts.rs` | What each of the compiler's shortcuts brings, and what it costs. [shortcuts.md](../compiler/shortcuts.md) has the figures | `cargo bench --bench shortcuts` |
+| `shortcuts.rs`, `updates.jk` | What each of the compiler's shortcuts brings, and what it costs. [shortcuts.md](../compiler/shortcuts.md) has the figures | `cargo bench --bench shortcuts`, and with GCC `JUKE_CC=gcc cargo bench --bench shortcuts` |
 | [sprites/](sprites/README.md) | Engine work: preparing 100,000 sprites for the graphics card, next to C++ and Rust | `cargo run --release -p engine_lab` |
 
 **What every comparison has to keep:** everyone does the same work, in the same order, from the same starting values. All C and C++ is compiled by the same compiler with the same settings, Rust at the same level, and nobody may reorder calculations. The results have to be the same in the last bit, or there is no figure. Everyone takes turns, so that a busy moment of the computer does not hit only one. The median counts.
@@ -59,10 +59,25 @@ The first table from 25 December had these two as well, in nanoseconds. They hav
 
 - **It makes no difference what is changed.** The C compiler always compiles everything again, and that is 98% of the time or more. A comment changes nothing that runs, so the first column is what the tools cost by themselves. Before a review, that was the only kind that was measured here.
 - "Juke itself" is reading the text, checking it and writing the C. "Into the world" is what it takes to go back to the code before, which is still there.
+- **However much is in the world, only what an edit changes costs time.** From one compiled version to another, 50,000 objects take 0.05 ms if only logic or a tuning value changes, and 0.09 if they get a new field. A new field in a part with 32 of them, which 4,096 lists keep, takes 0.35 ms with one item in each list and 0.8 with 24. With 2,000 different texts in the code it is 0.01 ms. Before 28 December 2026, this was 0.31, 0.36, 5.1, 5.3 and 4.3 ms. Nobody can feel the difference, because the C compiler takes at least 60 ms for every edit.
 - Tuning one value of one object while the game runs needs no new code, and takes 0.00002 milliseconds.
 - In Bevy the game stands still while its code is compiled.
 
+**Opening a world when there is none,** in milliseconds, compiled for editing. That is what an editor does when it starts a game again, and what a program with many tests does all the time. Since 28 December 2026, a process compiles the runtime only once and keeps the result:
+
+| | Before | Now | Before, with GCC 14 | Now, with GCC 14 |
+| --- | --- | --- | --- | --- |
+| The jump lab | 889 | 66 | 1,167 | 54 |
+| The gem game | 966 | 140 | 1,281 | 158 |
+| 40 times the guards | 1,056 | 221 | 1,472 | 356 |
+
+- The first world of a process takes as long as before: 0.9 seconds for the jump lab, and 1.2 with GCC 14. So a game that is started from the command line gains nothing.
+- Live edits gain nothing either, because the world is open and its runtime is there.
+- `-- edits` measures this as well.
+
 **With GCC 14 instead of clang,** Juke takes 2.5 ns for the sparks, almost five times as long with 10,000 of them, because GCC does not do several objects at once there. The crowd takes 5.1 to 5.7 ns, and the rest is within 14%. C by hand has the same trouble with the sparks: 1.23 instead of 0.38 ns.
+
+Since 27 December, GCC does several of Juke's sparks at once as well. They take 0.54 ns with 10,000 of them and 1.06 with 100,000, instead of 2.40 both times. That is 1.5 and 1.9 times as long as the fastest version, which is in Rust. C by hand still takes 1.2 to 1.3 ns with GCC. The other scenes take the same time as before. [shortcuts.md](../compiler/shortcuts.md) says what GCC needed for that.
 
 ## Engine work
 
