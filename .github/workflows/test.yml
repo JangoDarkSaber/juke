@@ -19,6 +19,12 @@ jobs:
       - run: cargo fmt --all --check
       # All of them, even if some fail: what is wrong in one place must not hide what is wrong in another
       - run: cargo test --workspace --locked --no-fail-fast
+      # That was with clang. What several objects do at once is written in another way for GCC
+      - name: Test the language with GCC as well
+        if: runner.os == 'Linux'
+        run: cargo test -p juke --locked --no-fail-fast
+        env:
+          JUKE_CC: gcc
       - name: Play a whole game from plain C, and make every wrong call
         if: runner.os == 'Linux'
         run: ./check.sh
