@@ -350,8 +350,7 @@ fn functions_that_call_themselves() {
     assert_eq!(said(&p, "Wolf.odd"), "changes m k, can fail, calls itself, put back");
     assert_eq!(said(&p, "Wolf.outside"), "changes m k, can fail");
     assert_eq!(said(&p, "Wolf.update"), "changes n m k, can fail");
-    // `third` calls itself as well, over the other two. But the checker is done with `second` when it comes to that, and
-    // so it has never been counted. In every circle there is one that is
+    // `third` calls itself as well, over the other two. The checker is done with `second` when it comes to that
     let p = program(
         "object Wolf { n = 0
     on update { first(3) }
@@ -360,9 +359,9 @@ fn functions_that_call_themselves() {
     function third(x: number) { n = 1\nif x > 0 { second(x - 1) } }
 }",
     );
-    assert_eq!(said(&p, "Wolf.first"), "changes n, can fail, calls itself, put back");
-    assert_eq!(said(&p, "Wolf.second"), "changes n, can fail, calls itself, put back");
-    assert_eq!(said(&p, "Wolf.third"), "changes n, can fail, put back");
+    for name in ["first", "second", "third"] {
+        assert_eq!(said(&p, &format!("Wolf.{name}")), "changes n, can fail, calls itself, put back")
+    }
 }
 
 /// Every call of a function that calls itself is a turn, and only 64 of them can be inside of each other. So a step stops at
@@ -951,6 +950,73 @@ fn what_really_happens_is_what_the_facts_say() {
         "{ticks} ticks, {held} times something was held against the facts, {circles} functions in circles, {errors} errors"
     );
     assert!(games < 40 || held > 100_000 && circles > 100 && errors > 100, "{held} {circles} {errors}");
+}
+
+/// The same program, with the functions, tasks and events of every object and part in another order.
+fn in_another_order(src: &str, r: &mut Rng) -> String {
+    let (mut out, mut blocks, mut depth) = (String::new(), vec![], 0);
+    for line in src.lines() {
+        let before = depth;
+        depth = depth + line.matches('{').count() - line.matches('}').count();
+        let begins = before == 1 && ["function ", "task ", "on "].iter().any(|w| line.starts_with(w));
+        if begins {
+            blocks.push(String::new())
+        }
+        while depth == 0 && !blocks.is_empty() {
+            let i = r.below(blocks.len());
+            out += &blocks.swap_remove(i)
+        }
+        let to = if begins || before > 1 { blocks.last_mut().expect("a function") } else { &mut out };
+        *to += &format!("{line}\n")
+    }
+    out
+}
+/// In which order the functions are written down makes no difference: the same is certain about each of them, and the game
+/// goes the same way. Only the lines in messages differ.
+#[test]
+fn the_order_of_the_functions_decides_nothing() {
+    let (mut moved, mut errors) = (0, 0);
+    for seed in 0..60u64 {
+        let mut r = Rng((seed + 1).wrapping_mul(0xa076_1d64_78bd_642f));
+        let src = write_calls(&mut r);
+        let other = in_another_order(&src, &mut r);
+        let mut both = [src, other].map(|src| program(&src));
+        let facts = |p: &Program| p.funs.iter().map(|f| (f.name.clone(), f.facts.clone())).collect::<Vec<_>>();
+        let [a, b] = both.each_ref().map(facts);
+        moved += (a.iter().map(|f| &f.0).ne(b.iter().map(|f| &f.0))) as u32;
+        assert_eq!(a.len(), b.len());
+        for (name, facts) in &a {
+            let there = b.iter().find(|f| f.0 == *name).expect(name);
+            assert!(*facts == there.1, "game {seed}, {name}: {facts:?} {:?}", there.1)
+        }
+        both.iter_mut().for_each(|p| _ = shortcuts::take(p, 4));
+        let mut both = both.map(|p| Model::new(p, 60));
+        for m in &mut both {
+            for i in 0..6 {
+                let id = m.spawn(["Ant", "Bee"][i % 2], "S");
+                let c = m.column(m.kind(["Ant", "Bee"][i % 2]), "body.place.x");
+                m.obj_mut(id).cells[c] = Cell::Num((i / 2) as f32 * 0.8)
+            }
+        }
+        for t in 0..20 {
+            let [a, b] = both.each_mut().map(|m| {
+                m.tick();
+                // a text is known by its number, and that depends on who says it first
+                let cells = |o: &model::Obj| {
+                    let cells = o.cells.iter().filter(|c| !matches!(c, Cell::Effects(_)));
+                    format!("{} {} {cells:?}", o.id, o.kind, cells = cells.collect::<Vec<_>>())
+                };
+                let said = |m: &String| {
+                    let (who, why) = m.split_once(" stopped at line ").unwrap_or((m, ""));
+                    format!("{who} {}", why.trim_start_matches(|c: char| c.is_ascii_digit()))
+                };
+                errors += m.messages.len();
+                (m.objects().iter().map(cells).collect::<Vec<_>>(), m.messages.iter().map(said).collect::<Vec<_>>())
+            });
+            assert_eq!(a, b, "game {seed}, tick {t}")
+        }
+    }
+    assert!(moved > 50 && errors > 200, "{moved} {errors}")
 }
 
 /// Everything that the intermediate form has, by name, as it is written in ir.rs. So whatever is added there is in here too.

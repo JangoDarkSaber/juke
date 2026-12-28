@@ -24,7 +24,7 @@ All of them are about a function and everything that it calls.
 
 **A fact may say too much, and never too little.** If it says too much, only speed is lost. Two of them also decide what is counted, and so they have to be exact:
 
-- **`calls_itself`.** Every such call is a turn.
+- **`calls_itself`.** Every such call is a turn. It is said about everybody in a circle of calls, and about nobody else, so it makes no difference in which order the functions are written down.
 - **`changes`, for a list that a loop goes through.** The copy that the loop makes counts, one turn for every eight items, also if nobody ever changes that list. So a step can stop at another place if this fact becomes more precise.
 
 ## What stays where it is in memory
@@ -55,11 +55,11 @@ Somebody who adds a new fact has to say in `join` what it means for whoever call
 
 ## Who checks them
 
-**The model** ([tests/model](../tests/model/mod.rs)) does not believe them, neither about functions nor about single loops. Whenever it reads a field, changes one, makes somebody, starts a task or fails, it asks whether the facts of the function that is running allow that, and of everybody who has called it, and of everybody who led to this task. This happens in every test that uses the model, so in all random games too. Whether a loop has to make a copy of its list it works out by itself, and compares that with the compiler before anybody has a turn. So a wrong answer is noticed there even if the list is never changed.
+**The model** ([tests/model](../tests/model/mod.rs)) does not believe them, neither about functions nor about single loops. Whenever it reads a field, changes one, makes somebody, starts a task or fails, it asks whether the facts of the function that is running allow that, and of everybody who has called it, and of everybody who led to this task. This happens in every test that uses the model, so in all random games too. Whether a loop has to make a copy of its list, and who calls itself, it works out by itself, and compares that with the compiler before anybody has a turn. So a wrong answer is noticed there even if the list is never changed, or the function never called.
 
-**Results worked out by hand** ([tests/facts.rs](../tests/facts.rs)) say what the facts of about 90 small programs have to be, and which step has to stop at which turn. The compiler and the model share the checker, so neither of them would notice a mistake in it. These would.
+**Results worked out by hand** ([tests/facts.rs](../tests/facts.rs)) say what the facts of about 90 small programs have to be, and which step has to stop at which turn. The compiler and the model share the checker, so neither of them would notice a mistake in it. These would. [tests/circles.rs](../tests/circles.rs) does the same for functions that call each other in circles of 14 shapes, in every order in which they can be written down.
 
-**Random calls:** games of many small functions that call each other in circles, over objects, parts, lists and tasks.
+**Random calls:** games of many small functions that call each other in circles, over objects, parts, lists and tasks. With the functions in another order, the same has to be certain about each of them, and the game has to go the same way.
 
 **Games without facts.** `Options { facts: false, .. }` treats every function as if it did `anything`. The games go the same way. If a game is ever wrong only with facts, the mistake is in one of them.
 
@@ -68,6 +68,5 @@ Somebody who adds a new fact has to say in `join` what it means for whoever call
 ## What is still open
 
 - **What `c.rs` still decides by itself:** which numbers are whole, and what is worth it: which lists and fields it asks for only once, among those that stay where they are. The first one is about arithmetic, and can move out when somebody works on it. What a C compiler is told about memory and about the order of turns is not decided there any more.
-- **A function in a circle can be missed by `calls_itself`,** if the circle leads over a function that was finished before. In every circle there is one that is counted, so nothing goes on for ever. But the specification says that every such call is a turn. Counting them all would change where a step stops, so that is a decision of its own.
 - **Facts can become what a module shows to others.** Then a module can be compiled by itself, and compiled again only if its own code or a fact that it relies on has changed.
 - **Contracts that somebody can write, and nobody has to.** They would use the same words, such as "changes nothing". The compiler already knows the answer, so it can say at once where that is not so. Long after modules, and only if games or systems code show the need.

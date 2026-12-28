@@ -210,7 +210,9 @@ Parameters have a type: a number with its unit, `bool`, a vector, or a link. Lis
 
 What a function gives back is worked out from its `return`. All of them have to give the same type, and if one does, then every way through has to end with one. A link that may lead to nobody has to be kept with `let` and checked.
 
-A function can call itself, if a `return` further up has said what it gives back. At most 64 calls can be inside of each other. A function belongs to the step that calls it, so it cannot wait.
+A function can call itself, directly or over others. If it gives something back, a `return` further up has to have said what. At most 64 calls of such functions can be inside of each other. If several call each other in a circle, every one of them counts, in whatever order they are written down. Whoever only leads to a circle does not.
+
+A function belongs to the step that calls it, so it cannot wait.
 
 ## 8. Statements
 
@@ -539,7 +541,7 @@ A message says who, where and why, as in "Wolf.update stopped at line 12: This d
 | An item that is not in the list, or a place that is not a whole number from 0 on | |
 | A list that is to have a negative length, a broken one, or more than 16,777,216 items | |
 | A time that is not a number, or 1,000,000 seconds and more | In `wait`, `start`, `add` and `slide` |
-| More than 64 calls inside of each other | |
+| More than 64 calls inside of each other | Only of functions that call themselves, directly or over others. No other calls can go on for ever |
 | A step with more than 1,000,000 turns, or a tick with more than 4,000,000 | See below |
 | A step that changes fields of objects about 11 million times | The old values have to be kept until it is over, and there are 256 MB for them. What it changes in lists does not count |
 | Too many tasks or objects | 1024 and 65,536, unless the world outside asks for other numbers |
@@ -549,7 +551,7 @@ A message says who, where and why, as in "Wolf.update stopped at line 12: This d
 
 | What counts | Turns |
 | --- | --- |
-| Every turn of a loop, and every call of a function that calls itself | 1 |
+| Every turn of a loop, and every call of a function that calls itself, directly or over others | 1 |
 | `has`, `remove`, `dogs.count` for a list of objects, and the copy that a loop makes of a list that it can change | 1 for every 8 items in the list |
 | `resize` | 1 for every 8 items that the list is to have |
 | `add` and `hold` of a Boost or a Flag, and `amount` | 1 for each effect on it that is not over |

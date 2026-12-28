@@ -11,7 +11,7 @@ All of `compiler/` and `runtime/` was read for it: `main` at `75ed5a2`, with the
 **Five things have to come before modules.** With several files and other people's code, each of them would make a game break for reasons that nobody can see:
 
 1. An object that has nothing to do with it can break code that was fine, because the checker goes by the bare names of functions.
-2. The order in which functions are written down decides which of them count towards the limit of nested calls.
+2. The order in which functions are written down decides which of them count towards the limit of nested calls. **Done since then.**
 3. A part is only checked where an object has it, so a library cannot be checked by itself.
 4. A position is a line and a column. No file is in there.
 5. Names have no owner.
@@ -85,6 +85,8 @@ It happens with a part that several objects share as well, and through a functio
 At most 64 calls can be inside of each other, and only functions that call themselves count, over others or not. `that_call_themselves` looks for them in the order of their numbers, and misses some. The same three functions stop after 95 calls if they are written down as `a`, `b`, `c`, and after 63 as `b`, `c`, `a`.
 
 Nobody notices that in a real game. But with several files, the order of the files would decide it. **Everybody in a circle should count.** That is about 25 lines, and gives the same answer for every order. It changes where a few programs stop, so the version of the numbers in #35 has to go up with it, or it goes in before anything is recorded with them.
+
+**This is done.** Everybody in a circle counts, and `tests/circles.rs` tries every order.
 
 ### 3. Nested loops are checked again and again
 
@@ -221,7 +223,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | --- | --- | --- | --- | --- |
 | **Before modules** | | | | |
 | 1 | **Effects by object and function,** the first step of 1 above | 30 lines, tried | Low | |
-| 2 | **Everybody in a circle of calls counts** | 25 lines | Low, but a few programs stop at another place | Your decision, with #35 |
+| 2 | **Everybody in a circle of calls counts** | Done | | |
 | 3 | **Loops remember what they take away, and chains of functions have a limit** | 20 lines, most of it tried | Low | |
 | 4 | **Sizes and numbers of the runtime are checked** | 30 lines | None | |
 | 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Medium | Low, if nothing else is open | All open pull requests merged |
@@ -253,8 +255,8 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 
 ## What only you can decide
 
-1. **Does the line count for the number of a program?** #35 has the question. It is best decided before anything is recorded with these numbers.
-2. **Does everybody in a circle of calls count?** This is number 2 above, and changes the same numbers.
+1. **Does the line count for the number of a program?** Decided on 28 December: no. #35 does that.
+2. **Does everybody in a circle of calls count?** Decided on 28 December: yes. This is number 2 above.
 3. **Who acts first if there are several files?** I would say: the order in which the main file names them, and never the order of files on a disk.
 4. **Should the runtime set the host's floating-point settings aside?** It keeps the promise that a game goes the same way everywhere. A host that wants its own settings would not get them inside of a tick.
 
