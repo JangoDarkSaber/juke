@@ -186,13 +186,13 @@ compiler/c.rs, many::everybody_who_passes_has_a_turn_and_nobody_else
 
 And is or
 compiler/c.rs, many::every_number_of_rows
--            Expr::And(a, b) if self.asks.is_some() || self.is_smooth => format!("({} & {})", e!(a), e!(b)),
-+            Expr::And(a, b) if self.asks.is_some() || self.is_smooth => format!("({} | {})", e!(a), e!(b)),
+-            Expr::And(a, b) if self.has_no_jumps() => format!("({} & {})", e!(a), e!(b)),
++            Expr::And(a, b) if self.has_no_jumps() => format!("({} | {})", e!(a), e!(b)),
 
 Or is and
 compiler/c.rs, many::random_questions
--            Expr::Or(a, b) if self.asks.is_some() || self.is_smooth => format!("({} | {})", e!(a), e!(b)),
-+            Expr::Or(a, b) if self.asks.is_some() || self.is_smooth => format!("({} & {})", e!(a), e!(b)),
+-            Expr::Or(a, b) if self.has_no_jumps() => format!("({} | {})", e!(a), e!(b)),
++            Expr::Or(a, b) if self.has_no_jumps() => format!("({} & {})", e!(a), e!(b)),
 
 A list that got shorter is as long as before
 compiler/c.rs, many::the_parts_in_a_list
@@ -211,8 +211,8 @@ compiler/c.rs, many::rows_behind_the_last_one
 
 Everybody has the fields of the first one
 compiler/c.rs, many::everybody_who_passes_has_a_turn_and_nobody_else
--                format!("{}[k_]", self.known(t, format!("&{it}"), true))
-+                format!("{}[0]", self.known(t, format!("&{it}"), true))
+-                format!("{}[k_]", self.known(t, at, true))
++                format!("{}[0]", self.known(t, at, true))
 
 A loop from the second item on goes behind the list
 compiler/c.rs, many::the_parts_in_a_list

@@ -24,6 +24,8 @@ struct C<'a> {
     out_of: Vec<Option<u32>>,
     /// Inside of a loop that does many objects at once, where the start of every column is already at hand.
     many: bool,
+    /// While that is done in groups, which is only for GCC.
+    in_groups: bool,
     /// Lists of the object whose turn it is that stay as long as they are around here, and what they are called in C.
     held: Vec<((usize, usize), String)>,
     /// Which functions are called in a loop.
@@ -114,6 +116,7 @@ pub fn write(p: &Program, file: &str) -> String {
         states: 0,
         out_of: vec![],
         many: false,
+        in_groups: false,
         held: vec![],
         in_loop: vec![false; p.funs.len()],
         lent: vec![Some(BTreeSet::new()); p.funs.len()],
@@ -279,6 +282,23 @@ impl C<'_> {
     fn fun(&self) -> &Fun {
         &self.p.funs[self.f]
     }
+    /// Whether what is written now may not have a jump, so that a processor can do it for several at once. Then both sides
+    /// of every choice are worked out, and shortcuts.rs has made sure that nothing in there can fail or be noticed.
+    fn has_no_jumps(&self) -> bool {
+        self.in_groups || self.is_smooth || self.asks.is_some()
+    }
+    /// What C takes a value in memory for there, and how it asks for it. juke_rt.h says what a `VYes` is. In groups, every
+    /// yes or no has been asked for at the beginning of the turn.
+    fn kept(&self, s: Store) -> &'static str {
+        if s == Store::Bool && self.has_no_jumps() { "VYes" } else { stored(s) }
+    }
+    fn seen(&self, s: Store, it: String) -> String {
+        if s == Store::Bool && self.has_no_jumps() && !self.in_groups { format!("V_YES({it})") } else { it }
+    }
+    /// Something that the runtime works out, in the way that fits here.
+    fn way(&self, name: &str) -> String {
+        format!("v_{}{name}", if self.has_no_jumps() { "smooth_" } else { "" })
+    }
     fn name(&self, i: usize) -> String {
         format!("{}{}", self.usual_name(i), if self.is_smooth || self.asks.is_some() { "s" } else { "" })
     }
@@ -299,7 +319,7 @@ impl C<'_> {
             s += ", const VHeld *l_"
         }
         for c in self.lent_to(i) {
-            let _ = write!(s, ", {} *const f{c}_", stored(self.p.kinds[f.kind.expect("kind")].columns[c].store));
+            let _ = write!(s, ", {} *const f{c}_", self.kept(self.p.kinds[f.kind.expect("kind")].columns[c].store));
         }
         for l in 0..f.params {
             let _ = write!(s, ", {} {}", c_type(f.locals[l].1), local(f, l));
@@ -364,25 +384,54 @@ impl C<'_> {
         let f = &p.funs[self.f];
         self.line(f.line, &format!("static void update{k}(VWorld *w, const VBound *b, int from) {{\nconst int n = w->kinds[b->rows[{k}]].acting;"));
         if p.at_once.contains(&self.f) {
-            for (_, c) in &f.facts.uses {
-                let t = stored(p.kinds[k].columns[*c].store);
-                self.put(&format!("{t} *restrict const c{c}_ = V_AT({t}, {k}, {c});"))
-            }
-            self.put("const float dt_ = w->dt; (void)dt_;\nV_MANY_AT_ONCE\nfor (V_EVERY_ROW(row_, from, n)) {");
-            for l in 0..f.locals.len() {
-                self.put(&format!("{} {} = {};", c_type(f.locals[l].1), local(f, l), zero(f.locals[l].1)))
-            }
-            (self.many, self.states) = (true, 0);
-            self.choices(&f.body, "1");
-            self.many = false
+            self.put("#ifdef V_IN_GROUPS\n{");
+            self.at_once(k, true);
+            self.put("}\n#endif");
+            self.at_once(k, false)
         } else {
             let begin = if f.facts.can_fail { "v_begin(w, row_); " } else { "" };
             self.put(&format!(
-                "for (int row_ = from; row_ < n; row_++) {{\n{begin}if (v_left(w, b, {k}, row_)) continue;\n{}(w, b, row_);",
+                "for (int row_ = from; row_ < n; row_++) {{\n{begin}if (v_left(w, b, {k}, row_)) continue;\n{}(w, b, row_);\n}}",
                 self.name(self.f)
             ))
         }
-        self.put("}\n}")
+        self.put("}")
+    }
+    /// Everybody has this turn at once. GCC only does that if it is written for it, so it first gets as many whole groups as
+    /// there are, and then whoever is left over in the usual way.
+    fn at_once(&mut self, k: usize, in_groups: bool) {
+        let p = self.p;
+        let f = &p.funs[self.f];
+        (self.many, self.in_groups, self.states) = (true, in_groups, 0);
+        for (_, c) in &f.facts.uses {
+            let t = self.kept(p.kinds[k].columns[*c].store);
+            self.put(&format!("{t} *restrict const c{c}_ = V_AT({t}, {k}, {c});"))
+        }
+        self.put("const float dt_ = w->dt; (void)dt_;");
+        // GCC stops at a yes or no that changes and is asked for again. So each of them is looked at once, and written down once
+        let yes_or_no = |all: &Columns| -> Vec<usize> {
+            all.iter().map(|c| c.1).filter(|c| in_groups && p.kinds[k].columns[*c].store == Store::Bool).collect()
+        };
+        let (looked_at, changed) = (yes_or_no(&f.facts.uses), yes_or_no(&f.facts.changes));
+        if in_groups {
+            // so many fit into 16 bytes, which is as much as a processor does at once
+            let group = if looked_at.is_empty() { 4 } else { 16 };
+            self.put(&format!("const int whole_ = from + ((n - from) & -{group});\nV_IN_GROUPS\nfor (int row_ = from; row_ < whole_; row_++) {{"))
+        } else {
+            self.put("V_MANY_AT_ONCE\nfor (V_EVERY_ROW(row_, from, n)) {")
+        }
+        for c in looked_at {
+            self.put(&format!("_Bool y{c}_ = V_YES(c{c}_[row_]);"))
+        }
+        for l in 0..f.locals.len() {
+            self.put(&format!("{} {} = {};", c_type(f.locals[l].1), local(f, l), zero(f.locals[l].1)))
+        }
+        self.choices(&f.body, "1");
+        for c in changed {
+            self.put(&format!("c{c}_[row_] = y{c}_;"))
+        }
+        self.put(if in_groups { "}\nfrom = whole_;" } else { "}" });
+        (self.many, self.in_groups) = (false, false)
     }
     /// For code of a part that a list keeps: which list that is.
     fn list_of(&self, i: usize) -> Option<(usize, usize)> {
@@ -784,10 +833,10 @@ impl C<'_> {
                     let one = |i: usize| match &mut c.fields {
                         Some(known) if row == "row_" => {
                             known.insert(i);
-                            c.names.insert(format!("f{i}_"), format!("{} *", stored(c.p.kinds[k].columns[i].store)));
+                            c.names.insert(format!("f{i}_"), format!("{} *", c.kept(c.p.kinds[k].columns[i].store)));
                             format!(", f{i}_")
                         }
-                        _ => format!(", &V_AT({}, {k}, {i})[{row}]", stored(c.p.kinds[k].columns[i].store)),
+                        _ => format!(", &V_AT({}, {k}, {i})[{row}]", c.kept(c.p.kinds[k].columns[i].store)),
                     };
                     all.into_iter().map(one).collect()
                 };
@@ -1305,7 +1354,7 @@ impl C<'_> {
     fn item_at(&mut self, i: &Item, axis: usize, line: u32) -> String {
         let store = self.p.kinds[i.list.at[0].0].columns[i.list.at[0].1].store;
         let (list, field) = (self.list(&i.list, line).0, i.field.unwrap_or(0) + axis);
-        let (t, all, at) = (stored(self.item_store(i)), format!("((float *){list}.at)"), self.expr(&i.at, line));
+        let (t, all, at) = (self.kept(self.item_store(i)), format!("((float *){list}.at)"), self.expr(&i.at, line));
         let (t, all) = match store {
             Store::Parts(r) => (t, format!("V_FIELD({t}, &{list}, {})", self.p.rows[r].offset(field))),
             _ => ("float", all),
@@ -1317,25 +1366,30 @@ impl C<'_> {
         };
         match store {
             Store::Vecs => format!("{all}[{at} * 3 + {field}]"),
-            _ => format!("{all}[{at}]"),
+            _ => self.seen(self.item_store(i), format!("{all}[{at}]")),
         }
     }
     /// One single value, or one of the three of a vector.
     fn place(&mut self, p: &Place, axis: usize, line: u32) -> String {
         if let Some(asks) = self.asks.take() {
             // nothing changes while a question is worked out
-            let (it, t) = (self.place(p, axis, line), stored(self.p.kinds[p.at[0].0].columns[p.at[0].1].store));
+            let (it, store) = (self.place(p, axis, line), self.p.kinds[p.at[0].0].columns[p.at[0].1].store);
             let is_all = matches!(p.who, Who::Row(i) if i == asks.item);
             self.asks = Some(asks);
             return if is_all {
-                format!("{}[k_]", self.known(t, format!("&{it}"), true))
+                let t = self.kept(store);
+                let at = if t == stored(store) { format!("&{it}") } else { format!("(const {t} *)&{it}") };
+                format!("{}[k_]", self.known(t, at, true))
             } else {
-                self.known(t, it, false)
+                self.known(stored(store), it, false)
             };
         }
         match &p.who {
             Who::Me => {
                 let (k, c) = p.at[0];
+                if self.in_groups && self.p.kinds[k].columns[c].store == Store::Bool {
+                    return format!("y{c}_");
+                }
                 if self.many {
                     return format!("c{}_[row_]", c + axis);
                 }
@@ -1425,7 +1479,10 @@ impl C<'_> {
             Expr::Dt if self.many => "dt_".into(),
             Expr::Dt => "w->dt".into(),
             Expr::Local(i) => self.local(*i),
-            Expr::Get(p) => self.place(p, 0, line),
+            Expr::Get(p) => {
+                let it = self.place(p, 0, line);
+                self.seen(self.p.kinds[p.at[0].0].columns[p.at[0].1].store, it)
+            }
             Expr::GetVec(p) => match &p.who {
                 Who::Link(l) => {
                     let l = e!(l);
@@ -1475,25 +1532,24 @@ impl C<'_> {
                 format!("(({kind} == {}) & ({row} + k_ == row_))", self.fun().kind.expect("kind"))
             }
             Expr::Same(t, a, b) => match t {
-                Ty::Vec => format!("v_vec_same({}, {})", e!(a), e!(b)),
+                Ty::Vec => format!("{}({}, {})", self.way("vec_same"), e!(a), e!(b)),
                 Ty::Text => format!("(strcmp({}, {}) == 0)", e!(a), e!(b)),
                 Ty::Link => format!("v_same(w, {}, {})", e!(a), e!(b)),
                 _ => format!("({} == {})", e!(a), e!(b)),
             },
-            // without a jump, so that a processor can do many at once. Neither side can fail or be noticed
-            Expr::And(a, b) if self.asks.is_some() || self.is_smooth => format!("({} & {})", e!(a), e!(b)),
-            Expr::Or(a, b) if self.asks.is_some() || self.is_smooth => format!("({} | {})", e!(a), e!(b)),
+            Expr::And(a, b) if self.has_no_jumps() => format!("({} & {})", e!(a), e!(b)),
+            Expr::Or(a, b) if self.has_no_jumps() => format!("({} | {})", e!(a), e!(b)),
             Expr::And(a, b) => format!("({} && {})", e!(a), e!(b)),
             Expr::Or(a, b) => format!("({} || {})", e!(a), e!(b)),
             Expr::Not(a) => format!("(!{})", e!(a)),
             Expr::Neg(a) => format!("(-{})", e!(a)),
             Expr::NegVec(a) => format!("v_neg({})", e!(a)),
-            Expr::Min(a, b) => format!("v_min({}, {})", e!(a), e!(b)),
-            Expr::Max(a, b) => format!("v_max({}, {})", e!(a), e!(b)),
+            Expr::Min(a, b) => format!("{}({}, {})", self.way("min"), e!(a), e!(b)),
+            Expr::Max(a, b) => format!("{}({}, {})", self.way("max"), e!(a), e!(b)),
             Expr::Lerp(v) => format!("v_lerp({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),
             Expr::LerpVec(v) => format!("v_lerp_vec({}, {}, {})", e!(&v[0]), e!(&v[1]), e!(&v[2])),
-            Expr::IsZero(v) => format!("v_is_zero({})", e!(v)),
-            Expr::Normalized(v) => format!("v_normalized({})", e!(v)),
+            Expr::IsZero(v) => format!("{}({})", self.way("is_zero"), e!(v)),
+            Expr::Normalized(v) => format!("{}({})", self.way("normalized"), e!(v)),
             Expr::Far(v) => format!("v_length({})", e!(v)),
             Expr::Near(_, v, than) => format!("v_near({}, {})", e!(v), e!(than)),
             Expr::Exists(l, kinds) => {
@@ -1514,7 +1570,8 @@ impl C<'_> {
                 let (p, x) = (self.place(p, 0, line), e!(x));
                 format!("w->rt->has(w, &{p}, (const {t}[]){{ {x} }}, {kind})")
             }
-            Expr::Within(p, d) => format!("v_within(w, {}, {})", self.place(p, 0, line), e!(d)),
+            Expr::Within(p, d) => format!("{}(w, {}, {})", self.way("within"), self.place(p, 0, line), e!(d)),
+            Expr::Finished(p) if self.has_no_jumps() => format!("v_smooth_finished(w, {})", self.place(p, 0, line)),
             Expr::Finished(p) => format!("(w->tick >= {})", self.place(p, 0, line)),
             Expr::IsOn(p) => format!("v_is_on(w, &{})", self.place(p, 0, line)),
             Expr::Amount(p) => format!("w->rt->amount(w, &{})", self.place(p, 0, line)),

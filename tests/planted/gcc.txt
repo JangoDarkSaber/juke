@@ -1,0 +1,114 @@
+# What GCC needs so that it does several objects at once (compiler/shortcuts.md). Without the first ones, everything stays right
+# and only takes longer, so only a test that asks GCC itself can notice. They all need `JUKE_CC=gcc` with GCC 13 or newer, and
+# are left out otherwise. tests/planted.rs says how to read and to run them.
+
+GCC is not asked to look at the marks
+compiler/toolchain.rs, at_once::several_at_once
+-        run.args(["-fopenmp-simd", "-fno-math-errno"]);
++        run.args(["-fno-math-errno"]);
+
+GCC gets its own word for it
+runtime/juke_rt.h, at_once::several_at_once
+-#define V_IN_GROUPS _Pragma("omp simd")
++#define V_IN_GROUPS _Pragma("GCC ivdep")
+
+Yes and no are `_Bool` in memory
+runtime/juke_rt.h, at_once::several_at_once
+-#define VYes uint8_t
++#define VYes _Bool
+
+The usual min is good enough
+runtime/juke_rt.h, at_once::several_at_once
+-static inline float v_smooth_min(float a, float c) { return v_pick((a < c) | (a != a), a, c); }
++static inline float v_smooth_min(float a, float c) { return v_min(a, c); }
+
+Whether a vector is zero is asked one number after the other
+runtime/juke_rt.h, at_once::several_at_once
+-static inline int v_smooth_is_zero(VVec a) { return (a.x == 0) & (a.y == 0) & (a.z == 0); }
++static inline int v_smooth_is_zero(VVec a) { return v_is_zero(a); }
+
+A direction is only worked out if there is one
+runtime/juke_rt.h, at_once::several_at_once
+-    const _Bool none = !((float)n > 0); /* only 0 becomes 0. And older ones cannot go by a `double` and pick a `float` */
++    if (!(n > 0)) return v_vec(0, 0, 0);
++    const _Bool none = 0;
+
+The second half of a question is only worked out if the first one holds
+compiler/c.rs, at_once::several_at_once
+-            Expr::And(a, b) if self.has_no_jumps() => format!("({} & {})", e!(a), e!(b)),
++            Expr::And(a, b) if self.has_no_jumps() => format!("({} && {})", e!(a), e!(b)),
+
+Countdowns are compared in 64 bits
+runtime/juke_rt.h, at_once::several_at_once
+-return (int32_t)((uint64_t)v >> 32) >= 0; }
++return v >= 0; }
+
+How long ago something was is turned into a fraction as usual
+runtime/juke_rt.h, at_once::several_at_once
+-return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
++return v_not_less(at) & ((double)(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
+
+Whoever is in a whole group has a second turn
+compiler/c.rs, at_once::random_updates
+-        self.put(if in_groups { "}\nfrom = whole_;" } else { "}" });
++        self.put("}");
+
+A group too much
+compiler/c.rs, at_once::random_updates
+-            self.put(&format!("const int whole_ = from + ((n - from) & -{group});
++            self.put(&format!("const int whole_ = from + ((n - from + {group} - 1) & -{group});
+
+A yes or no that changed is forgotten
+compiler/c.rs, at_once::random_updates
+-            self.put(&format!("c{c}_[row_] = y{c}_;"))
++            self.put(&format!("(void)c{c}_;"))
+
+No is yes in memory
+runtime/juke_rt.h, at_once::random_updates
+-#define V_YES(x) ((x) != 0)
++#define V_YES(x) ((x) == 0)
+
+No number at all is as good as any other
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-static inline float v_smooth_min(float a, float c) { return v_pick((a < c) | (a != a), a, c); }
++static inline float v_smooth_min(float a, float c) { return v_pick(a < c, a, c); }
+
+Of two zeros it takes the other one
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-static inline float v_smooth_max(float a, float c) { return v_pick((a > c) | (a != a), a, c); }
++static inline float v_smooth_max(float a, float c) { return v_pick((a >= c) | (a != a), a, c); }
+
+Two vectors are the same if two of their numbers are
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (a.x == c.x) & (a.y == c.y) & (a.z == c.z); }
++return (a.x == c.x) & (a.y == c.y); }
+
+A vector is zero if two of its numbers are
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (a.x == 0) & (a.y == 0) & (a.z == 0); }
++return (a.x == 0) & (a.y == 0); }
+
+The direction of nothing is not nothing
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-    const _Bool none = !((float)n > 0); /* only 0 becomes 0. And older ones cannot go by a `double` and pick a `float` */
++    const _Bool none = n == 0;
+
+A countdown is over one half of 64 bits too late
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (int32_t)((uint64_t)v >> 32) >= 0; }
++return (int32_t)((uint64_t)v >> 32) > 0; }
+
+A countdown is only looked at in 32 bits
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return (int32_t)((uint64_t)v >> 32) >= 0; }
++return (int32_t)(uint64_t)v >= 0; }
+
+A stopwatch that does not run was started just now
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
++return v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5; }
+
+Half a tick is missing
+runtime/juke_rt.h, at_once::without_jumps_the_same_comes_out
+-return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz + 0.5); }
++return v_not_less(at) & (v_fraction(w->tick - at) <= (double)d * (double)w->hz); }

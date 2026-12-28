@@ -7,9 +7,11 @@ mod model;
 use InTurn::*;
 use juke::ir::{Facts, Program, St, Stmt};
 use juke::shortcuts::{self, InTurn};
+use juke::toolchain::{Folder, Library, compile, compile_and_ask, is_gcc};
 use juke::{Options, Speed, Value, World, check::check, facts};
 use model::pair::Pair;
 use model::{Cell, Model};
+use std::ffi::c_void;
 
 fn program(src: &str) -> Program {
     check(src).unwrap_or_else(|e| {
@@ -28,6 +30,7 @@ object Wolf {
     prey: Sheep?
     life: Life
     rested: Countdown
+    since: Stopwatch
     xs: list of number
     on update {
         CODE
@@ -79,7 +82,7 @@ fn who_has_a_turn_at_once() {
     ] {
         let mut p = field(code);
         let updates = shortcuts::updates(&p);
-        assert_eq!((updates.len(), &*updates[0].function, updates[0].line), (1, "Wolf.update", 13), "{code}");
+        assert_eq!((updates.len(), &*updates[0].function, updates[0].line), (1, "Wolf.update", 14), "{code}");
         assert_eq!(updates[0].at_once, want, "{code}");
         // nobody goes by it before the shortcuts are taken, and it does not make another program of it
         let id = p.id();
@@ -154,6 +157,233 @@ object Leaf {
         let want = g.world.hash();
         for (w, how) in worlds.iter().zip(ways) {
             assert_eq!(w.hash(), want, "tick {t}, {how:?}")
+        }
+    }
+}
+
+/// Whether the C compiler does as it is told, whichever one it is: each of these loops has to become one that does several
+/// objects with one instruction. Both compilers say so if they are asked. One word less in what they are told, and nobody
+/// would notice, because everything stays right and only takes longer.
+#[test]
+fn several_at_once() {
+    let loops = |p: &Program| -> usize {
+        let folder = Folder::new().unwrap();
+        let ask = if is_gcc() { "-fopt-info-vec-optimized" } else { "-Rpass=loop-vectorize" };
+        let (_, said) = compile_and_ask(&folder.0, "game", &juke::c::write(p, "game.jk"), Speed::Play, &[ask]).unwrap();
+        said.lines().filter(|l| l.contains("loop vectorized using") || l.contains("remark: vectorized loop")).count()
+    };
+    let everywhere = [
+        "n += 1",
+        "at += way * 2m/s * dt\nif at.y < 0m { at.y = -at.y\nway.y = -way.y }",
+        "n = max(n - dt / 1s, 0)\nif n == 0 { awake = false }",
+        "n = min(n, life.hp) + 1",
+        "if awake and life.hp > 0 { life.hp = min(life.hp + dt / 1s, 3) }",
+        "if n > 3 { n = 0 } else { if awake or n < 1 { n += 2 } }\nawake = not awake",
+        "awake = way.x == way.y or not awake",
+        "if rested.finished() { n += 1\nawake = true }",
+        "awake = not since.within(n * 1s)",
+        "n += 1\nif n > 5 { prey = none }",
+    ];
+    // clang passes these over, at least on some systems
+    let with_gcc = [
+        "way = way.normalized()",
+        "if way.is_zero() { if way.is_zero() { awake = not awake } else { n += 1 } }",
+        "at += way.normalized() * dt * 1m/s\nawake = way.length() < 1",
+    ];
+    for code in everywhere.iter().chain(with_gcc.iter().filter(|_| is_gcc())) {
+        let mut p = field(code);
+        shortcuts::take(&mut p, 32);
+        assert!(p.at_once.len() == 1 && loops(&p) > 0, "{code}")
+    }
+    // the questions that many are asked. Clang and GCC know them as functions of their own
+    for ask in [
+        "(w.at - at).length() < 2m",
+        "w.awake",
+        "w.awake and (w.at - at).length() < 2m",
+        "max(w.n, -w.n) < 3",
+        "w.n > n and not w.awake",
+    ] {
+        let mut p = field(&format!("for each w in all(Wolf) {{ if {ask} {{ n += 1\nsay(\"a\") }} }}"));
+        assert!(matches!(shortcuts::take(&mut p, 32)[0].at_once, Ok(_)), "{ask}");
+        assert!(p.at_once.is_empty() && loops(&p) > 0, "{ask}. Before GCC 11, that is to be expected")
+    }
+}
+
+/// What the runtime works out without jumps is what it works out with them, whatever goes in.
+#[test]
+fn without_jumps_the_same_comes_out() {
+    for speed in [Speed::Play, Speed::Edit] {
+        let folder = Folder::new().unwrap();
+        let library = Library::open(&compile(&folder.0, "even", include_str!("at_once.c"), speed).unwrap()).unwrap();
+        // SAFETY: the type is the one in at_once.c.
+        let wrong =
+            unsafe { std::mem::transmute::<*mut c_void, extern "C" fn(i32) -> i64>(library.find("without_jumps")) };
+        assert_eq!(wrong(200), 0, "{speed:?}")
+    }
+}
+
+struct Rng(u64);
+impl Rng {
+    fn below(&mut self, n: usize) -> usize {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        (self.0 >> 11) as usize % n
+    }
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+    fn pick(&mut self, all: &[&str]) -> String {
+        all[self.below(all.len())].to_string()
+    }
+}
+fn number(r: &mut Rng, deep: usize) -> String {
+    if deep == 0 || r.one_in(4) {
+        return r.pick(&[
+            "a",
+            "b",
+            "c",
+            "life.hp",
+            "way.x",
+            "way.y",
+            "old",
+            "a",
+            "0",
+            "1",
+            "0.5",
+            "-2",
+            "(dt / 1s)",
+            "limit",
+        ]);
+    }
+    let (x, y) = (number(r, deep - 1), number(r, deep - 1));
+    match r.below(9) {
+        0 | 1 => format!("({x} + {y})"),
+        2 => format!("({x} - {y})"),
+        3 => format!("({x} * {y})"),
+        4 => format!("({x} / {y})"),
+        5 => format!("min({x}, {y})"),
+        6 => format!("max({x}, {y})"),
+        7 => format!("lerp({x}, {y}, {})", number(r, deep - 1)),
+        _ => format!("{}.length()", way(r, deep - 1)),
+    }
+}
+fn way(r: &mut Rng, deep: usize) -> String {
+    if deep == 0 || r.one_in(4) {
+        return "way".into();
+    }
+    match r.below(5) {
+        0 => format!("vec({}, {}, {})", number(r, deep - 1), number(r, deep - 1), number(r, deep - 1)),
+        1 => format!("({} + {})", way(r, deep - 1), way(r, deep - 1)),
+        2 => format!("({} * {})", way(r, deep - 1), number(r, deep - 1)),
+        3 => format!("lerp({}, {}, {})", way(r, deep - 1), way(r, deep - 1), number(r, deep - 1)),
+        _ => format!("{}.normalized()", way(r, deep - 1)),
+    }
+}
+fn yes_or_no(r: &mut Rng, deep: usize) -> String {
+    if deep == 0 || r.one_in(4) {
+        return r.pick(&["on", "off", "life.sick", "rest.finished()", "since.within(0.07s)", "since.within(b * 0.1s)"]);
+    }
+    match r.below(6) {
+        0 => format!("({} and {})", yes_or_no(r, deep - 1), yes_or_no(r, deep - 1)),
+        1 => format!("({} or {})", yes_or_no(r, deep - 1), yes_or_no(r, deep - 1)),
+        2 => format!("(not {})", yes_or_no(r, deep - 1)),
+        _ => format!("({} {} {})", number(r, 1), r.pick(&["<", "<=", ">", ">=", "==", "!="]), number(r, 1)),
+    }
+}
+/// Everything that can be in an update that everybody has at once.
+fn update(r: &mut Rng, deep: usize) -> String {
+    let mut out = String::new();
+    for _ in 0..1 + r.below(4) {
+        out += &match r.below(if deep == 0 { 7 } else { 10 }) {
+            0..3 => format!("{} = {}", r.pick(&["a", "b", "c", "life.hp", "old"]), number(r, 2)),
+            3 => format!("way = {}", way(r, 2)),
+            4 | 5 => format!("{} = {}", r.pick(&["on", "off", "life.sick"]), yes_or_no(r, 2)),
+            6 => r.pick(&["one = two", "two = none", "way.y += a", "one = one"]),
+            _ if r.one_in(2) => format!("if {} {{\n{}}}", yes_or_no(r, 2), update(r, deep - 1)),
+            _ => format!("if {} {{\n{}}} else {{\n{}}}", yes_or_no(r, 2), update(r, deep - 1), update(r, deep - 1)),
+        };
+        out.push('\n')
+    }
+    out
+}
+/// Random updates that everybody has at once, for few objects and for many. However they are done, everything is the same
+/// after every tick, bit for bit. Whoever has been made in the same tick is there already, but has no turn yet.
+#[test]
+fn random_updates() {
+    let number = |name: &str, usual: u64| std::env::var(name).ok().and_then(|n| n.parse().ok()).unwrap_or(usual);
+    let odd = [0.0, -0.0, f32::NAN, f32::INFINITY, f32::NEG_INFINITY, 1e-42, -3e38, 1e30];
+    let (from, games) = (number("FROM", 0), number("GAMES", 24));
+    // the compiled runtime stays for as long as there is a world, so with these it is only compiled once
+    let _keep = [Speed::Play, Speed::Edit, Speed::Check].map(|speed| {
+        let how = Options { speed, ..Default::default() };
+        World::new("object Nobody { n = 0 }", how).unwrap_or_else(|e| panic!("{}", e.message))
+    });
+    for seed in from..from + games {
+        let mut r = Rng((seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let src = format!(
+            "part Life {{ hp = 3\nsick = false }}
+object Boss {{
+made = 0
+on update {{
+made += 1\nif made < 6 {{ make A(a: made) }}
+for each x in all(A) {{ if x.a > 1 and x.rest.finished() {{ x.rest.start(0.05s) }}\nif x.b > 2 {{ x.since.restart() }} }}
+}}
+}}
+object A {{
+tuning {{ limit = 1.5 }}
+a = 1\nb = 2\nc = 0.5\non = true\noff = false
+way: Direction\nrest: Countdown\nsince: Stopwatch\nlife: Life\none: A?\ntwo: A?
+on update {{\nlet old = a\n{}}}
+}}",
+            update(&mut r, 3)
+        );
+        let mut p = program(&src);
+        shortcuts::take(&mut p, 32);
+        assert_eq!(p.at_once.len(), 1, "game {seed}\n{src}");
+        let make = |speed, shortcuts| {
+            let how = Options { speed, shortcuts, ..Default::default() };
+            World::new(&src, how).unwrap_or_else(|e| panic!("game {seed}, line {}: {}\n{src}", e.line, e.message))
+        };
+        let mut g = Pair { model: Model::new(p, 60), world: make(Speed::Play, true) };
+        let mut others = [make(Speed::Play, false), make(Speed::Edit, true), make(Speed::Check, true)];
+        g.model.spawn("Boss", "boss");
+        g.world.spawn("Boss", "boss", 0).unwrap();
+        others.iter_mut().for_each(|w| _ = w.spawn("Boss", "boss", 0).unwrap());
+        // whoever is left over after 4, 8 or 16 at a time has a turn as well
+        let n = [1, 2, 3, 4, 5, 7, 8, 9, 13, 16, 17, 23, 31, 33, 50][seed as usize % 15];
+        let all: Vec<_> = (0..n)
+            .map(|_| {
+                let id = g.model.spawn("A", "a");
+                (id, g.world.spawn("A", "a", 0).unwrap(), others.each_mut().map(|w| w.spawn("A", "a", 0).unwrap()))
+            })
+            .collect();
+        let kind = g.model.kind("A");
+        for t in 0..12 {
+            for (id, link, links) in &all {
+                let friend = &all[r.below(n)];
+                let c = g.model.column(kind, "two");
+                g.model.obj_mut(*id).cells[c] = Cell::Link(friend.0);
+                assert!(g.world.set(*link, "two", Value::Link(friend.1)));
+                for (i, w) in others.iter_mut().enumerate() {
+                    assert!(w.set(links[i], "two", Value::Link(friend.2[i])))
+                }
+                for field in ["a", "b", "c", "way.x", "way.y", "way.z", "life.hp"] {
+                    if t > 0 && !r.one_in(4) {
+                        continue;
+                    }
+                    let v = if r.one_in(5) { odd[r.below(odd.len())] } else { r.below(4000) as f32 / 500.0 - 4.0 };
+                    let c = g.model.column(kind, field);
+                    g.model.obj_mut(*id).cells[c] = Cell::Num(v);
+                    assert!(g.world.set(*link, field, Value::Num(v)));
+                    others.iter_mut().zip(links).for_each(|(w, l)| assert!(w.set(*l, field, Value::Num(v))))
+                }
+            }
+            g.model.tick();
+            assert!(g.world.tick(&[]) && others.iter_mut().all(|w| w.tick(&[])));
+            g.compare().unwrap_or_else(|e| panic!("game {seed}, {n} objects, tick {t}: {e}\n{src}"));
+            let same = others.iter().map(|w| w.hash() == g.world.hash()).collect::<Vec<_>>();
+            assert_eq!(same, [true; 3], "game {seed}, {n} objects, tick {t}\n{src}")
         }
     }
 }
@@ -271,14 +501,14 @@ fn a_wrong_word_about_a_loop_is_noticed() {
         play(code, &nothing).unwrap();
         play(code, &lists_stay).unwrap();
         let why = play(code, &makes_nobody).unwrap_err();
-        assert_eq!(why, "wrong facts: the loop in line 14 can make a new Sheep, and they do not say so", "{code}")
+        assert_eq!(why, "wrong facts: the loop in line 15 can make a new Sheep, and they do not say so", "{code}")
     }
     for code in ["for each i in 1 to 2 { xs.add(1) }", "while xs.count < 3 { grow() }"] {
         play(code, &nothing).unwrap();
         play(code, &makes_nobody).unwrap();
         let why = play(code, &lists_stay).unwrap_err();
         assert_eq!(
-            why, "wrong facts: the loop in line 14 can make Wolf.xs longer or shorter, and they do not say so",
+            why, "wrong facts: the loop in line 15 can make Wolf.xs longer or shorter, and they do not say so",
             "{code}"
         )
     }

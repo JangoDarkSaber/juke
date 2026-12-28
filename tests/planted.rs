@@ -107,7 +107,9 @@ fn fails(copy: &Path, (file, test): (&str, &str)) -> Option<String> {
 #[ignore = "compiles the compiler again for every mistake, and that takes ten minutes for all of them"]
 fn every_mistake_is_noticed() {
     let words = std::env::var("PLANT").unwrap_or_default();
-    let is_wanted = |m: &Mistake| [m.list, m.what, m.test.1].iter().any(|t| t.contains(&words));
+    // some are only about GCC
+    let fits = |m: &Mistake| m.list != "gcc" || juke::toolchain::is_gcc();
+    let is_wanted = |m: &Mistake| fits(m) && [m.list, m.what, m.test.1].iter().any(|t| t.contains(&words));
     let place = PathBuf::from(env!("CARGO_TARGET_TMPDIR")).join("planted");
     // what has been built there before may stay
     for old in std::fs::read_dir(&place).into_iter().flatten().map(Result::unwrap).filter(|e| e.file_name() != "target")

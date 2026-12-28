@@ -94,12 +94,22 @@ impl Drop for Library {
 
 /// The C compiler: what JUKE_CC says, or clang, or else whatever is called cc or gcc.
 pub fn compiler() -> Result<&'static str, String> {
-    static FOUND: OnceLock<Option<String>> = OnceLock::new();
-    let works = |c: &String| Command::new(c).arg("--version").output().is_ok_and(|o| o.status.success());
-    let find = || std::env::var("JUKE_CC").ok().into_iter().chain(["clang", "cc", "gcc"].map(String::from)).find(works);
+    found().map(|c| &*c.0)
+}
+/// Whether that is GCC, whatever it is called.
+pub fn is_gcc() -> bool {
+    found().is_ok_and(|c| c.1)
+}
+fn found() -> Result<&'static (String, bool), String> {
+    static FOUND: OnceLock<Option<(String, bool)>> = OnceLock::new();
+    let ask = |c: String| {
+        let it = Command::new(&c).arg("--version").output().ok().filter(|o| o.status.success())?;
+        Some((c, String::from_utf8_lossy(&it.stdout).contains("Free Software Foundation")))
+    };
+    let all = || std::env::var("JUKE_CC").ok().into_iter().chain(["clang", "cc", "gcc"].map(String::from));
     FOUND
-        .get_or_init(find)
-        .as_deref()
+        .get_or_init(|| all().find_map(ask))
+        .as_ref()
         .ok_or_else(|| "no C compiler was found. Install clang, or say where one is in the variable JUKE_CC".into())
 }
 
@@ -121,6 +131,16 @@ impl Drop for Folder {
 }
 /// Compiles one C file into a library that can be loaded.
 pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathBuf, String> {
+    compile_and_ask(folder, name, c, speed, &[]).map(|it| it.0)
+}
+/// The same with more options, and with what the C compiler says about it. That is for tests, which ask it what it has done.
+pub fn compile_and_ask(
+    folder: &Path,
+    name: &str,
+    c: &str,
+    speed: Speed,
+    more: &[&str],
+) -> Result<(PathBuf, String), String> {
     let (from, to) = (folder.join(format!("{name}.c")), folder.join(format!("{name}{}", std::env::consts::DLL_SUFFIX)));
     let write = |p: &Path, s: &str| std::fs::write(p, s).map_err(|e| format!("cannot write {}: {e}", p.display()));
     write(&folder.join("juke_rt.h"), c::HEADER)?;
@@ -133,16 +153,19 @@ pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathB
     if cfg!(unix) {
         run.args(["-fPIC", "-fvisibility=hidden"]);
     }
-    run.arg("-I").arg(folder).arg(&from).arg("-o").arg(&to);
+    if is_gcc() && speed == Speed::Play {
+        // The first makes GCC look at `V_IN_GROUPS` and `V_TOGETHER` in juke_rt.h. The second says that nobody asks `errno`
+        // whether a root went well, because older ones stop at that. With both, every calculation comes out as without.
+        run.args(["-fopenmp-simd", "-fno-math-errno"]);
+    }
+    run.args(more).arg("-I").arg(folder).arg(&from).arg("-o").arg(&to);
     if cfg!(target_os = "linux") {
         run.arg("-lm");
     }
     let out = run.output().map_err(|e| format!("cannot run {}: {e}", compiler().unwrap_or("clang")))?;
+    let said = String::from_utf8_lossy(&out.stderr);
     if !out.status.success() {
-        return Err(format!(
-            "the C compiler refused what Juke made. That is a mistake in Juke:\n{}",
-            String::from_utf8_lossy(&out.stderr)
-        ));
+        return Err(format!("the C compiler refused what Juke made. That is a mistake in Juke:\n{said}"));
     }
-    Ok(to)
+    Ok((to, said.into_owned()))
 }
