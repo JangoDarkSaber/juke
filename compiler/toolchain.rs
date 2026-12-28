@@ -129,6 +129,12 @@ impl Drop for Folder {
         let _ = std::fs::remove_dir_all(&self.0);
     }
 }
+/// A library that `compile` has made before, as it was read from its file. In a new folder it can be loaded again.
+pub fn put_back(folder: &Path, name: &str, compiled: &[u8]) -> Result<PathBuf, String> {
+    let to = folder.join(format!("{name}{}", std::env::consts::DLL_SUFFIX));
+    std::fs::write(&to, compiled).map_err(|e| format!("cannot write {}: {e}", to.display()))?;
+    Ok(to)
+}
 /// Compiles one C file into a library that can be loaded.
 pub fn compile(folder: &Path, name: &str, c: &str, speed: Speed) -> Result<PathBuf, String> {
     let (from, to) = (folder.join(format!("{name}.c")), folder.join(format!("{name}{}", std::env::consts::DLL_SUFFIX)));
