@@ -1,0 +1,18 @@
+# Mistakes in how the compiled runtime is kept (`runtime` in compiler/world.rs). tests/planted.rs says how to read and to run
+# them.
+
+It is compiled again for every world
+compiler/world.rs, runtime::the_next_world_does_not_have_it_compiled_again
+-        *compiled = std::fs::read(&file).unwrap_or_default()
++        *compiled = vec![]
+
+It stays loaded after the last world
+compiler/world.rs, runtime::the_next_world_does_not_have_it_compiled_again
+-    *runs = Arc::downgrade(&r);
++    *runs = Arc::downgrade(&r);
++    std::mem::forget(r.clone());
+
+Every world gets one of its own
+compiler/world.rs, runtime::everybody_shares_it
+-    if let Some(r) = runs.upgrade() {
++    if let Some(r) = runs.upgrade().filter(|_| false) {

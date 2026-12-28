@@ -1,8 +1,8 @@
 //! A running game: the native world, and the versions of the code that it has been given.
-use crate::toolchain::{Folder, Library, Speed, compile};
+use crate::toolchain::{Folder, Library, Speed, compile, put_back};
 use crate::{c, check, facts, ir, shortcuts};
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, Weak};
 
 /// Someone in the level. Stays valid as a question after that one is gone.
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
@@ -136,17 +136,30 @@ runtime! {
 unsafe impl Send for Runtime {}
 unsafe impl Sync for Runtime {}
 
-/// The runtime is compiled once, and shared by every world of this process while there is one.
+/// The runtime is compiled once in this process, and shared by all worlds. The last one takes the library and its folder
+/// with it, so a process without a world has nothing on the disk. What the C compiler has made stays in memory, and the
+/// next world only has to put it into a folder again.
 fn runtime() -> Result<Arc<Runtime>, String> {
-    static NOW: Mutex<std::sync::Weak<Runtime>> = Mutex::new(std::sync::Weak::new());
+    static NOW: Mutex<(Weak<Runtime>, Vec<u8>)> = Mutex::new((Weak::new(), vec![]));
     let mut now = NOW.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(r) = now.upgrade() {
+    let (runs, compiled) = &mut *now;
+    if let Some(r) = runs.upgrade() {
         return Ok(r);
     }
     let folder = Folder::new()?;
-    let library = Library::open(&compile(&folder.0, "juke_rt", c::RUNTIME, Speed::Play)?)?;
+    let is_new = compiled.is_empty();
+    let file = if is_new {
+        compile(&folder.0, "juke_rt", c::RUNTIME, Speed::Play)?
+    } else {
+        put_back(&folder.0, "juke_rt", compiled)?
+    };
+    let library = Library::open(&file)?;
+    if is_new {
+        // if it cannot be read, it is compiled again next time
+        *compiled = std::fs::read(&file).unwrap_or_default()
+    }
     let r = Arc::new(Runtime::load(library, folder));
-    *now = Arc::downgrade(&r);
+    *runs = Arc::downgrade(&r);
     Ok(r)
 }
 /// A value that can be changed while the game runs, as it stands in the source.
