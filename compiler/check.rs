@@ -139,14 +139,14 @@ struct Checker<'a> {
     out: ir::Program,
     done: BTreeMap<(Seat, Name), (usize, Option<Ty>)>,
     busy: Vec<(Seat, Name)>,
-    /// The names of all fields that a call to something with this name can change, through whatever else it calls.
-    sets: BTreeMap<Name, Names>,
+    /// Link fields that a call can change, by the function number that goes into the call.
+    sets: BTreeMap<usize, Names>,
 }
 type Names = BTreeSet<Name>;
-/// Which functions some code calls by name, and which fields it sets.
-fn look(all: &[Stmt], calls: &mut Names, sets: &mut Names) {
+/// Only a call back into a function still being checked needs to look ahead in the syntax tree.
+fn look<'a>(all: &'a [Stmt], calls: &mut Vec<&'a Expr>, sets: &mut Names) {
     for s in all {
-        let mut x = |x: &Expr| look_expr(x, calls);
+        let mut x = |x: &'a Expr| look_expr(x, calls);
         match &s.kind {
             St::Let(_, a) | St::Wait(a) | St::Start(a) | St::Stop(a) | St::Needs(a) | St::Destroy(a) | St::Do(a) => {
                 x(a)
@@ -183,7 +183,7 @@ fn look(all: &[Stmt], calls: &mut Names, sets: &mut Names) {
         }
     }
 }
-fn look_expr(x: &Expr, calls: &mut Names) {
+fn look_expr<'a>(x: &'a Expr, calls: &mut Vec<&'a Expr>) {
     match &x.kind {
         Ex::Num(..) | Ex::Text(_) | Ex::Name(_) => {}
         Ex::Dot(a, _) | Ex::Neg(a) | Ex::Not(a) => look_expr(a, calls),
@@ -192,9 +192,7 @@ fn look_expr(x: &Expr, calls: &mut Names) {
             look_expr(c, calls)
         }
         Ex::Call(f, args) => {
-            if let Ex::Name(n) | Ex::Dot(_, n) = &f.kind {
-                calls.insert(n.clone());
-            }
+            calls.push(f);
             look_expr(f, calls);
             args.iter().for_each(|a| look_expr(a, calls))
         }
@@ -209,24 +207,58 @@ fn look_expr(x: &Expr, calls: &mut Names) {
         Ex::New(_, given) => given.iter().for_each(|g| look_expr(&g.1, calls)),
     }
 }
-/// The same for calls inside of calls, by name. Two functions with the same name count as one, which is on the safe side.
-fn all_sets(tree: &[Thing]) -> BTreeMap<Name, Names> {
-    let mut out: BTreeMap<Name, (Names, Names)> = BTreeMap::new();
-    for f in tree.iter().flat_map(|t| &t.funs) {
-        let (calls, sets) = out.entry(f.name.clone()).or_default();
-        look(&f.body, calls, sets)
-    }
-    loop {
-        let before = out.clone();
-        for (calls, sets) in out.values_mut() {
-            for (_, more) in calls.iter().filter_map(|c| before.get(c)) {
-                sets.extend(more.iter().cloned())
+/// Even before checking a body, we know the declared types of its fields and parameters.
+fn receiver<'a>(things: &BTreeMap<Name, &'a Thing>, t: &'a Thing, f: &'a Fun, on: &Expr) -> Option<&'a Name> {
+    let (owner, field) = match &on.kind {
+        Ex::Name(n) if &**n == "self" => return Some(&t.name),
+        Ex::Name(n) => {
+            if let Some((_, ty)) = f.params.iter().find(|p| p.0 == *n) {
+                return Some(&ty.name);
+            }
+            (t, n)
+        }
+        Ex::Dot(base, n) => (*things.get(receiver(things, t, f, base)?)?, n),
+        _ => return None,
+    };
+    owner.fields.iter().find(|p| p.name == *field)?.ty.as_ref().map(|ty| &ty.name)
+}
+/// A recursive call can reach a write further down. Look ahead from the actual declaration, following each
+/// object or part's own functions. Only an as yet untyped receiver needs every possible target.
+fn all_sets<'a>(things: &BTreeMap<Name, &'a Thing>, owner: &'a Thing, first: &'a Fun, back: &Expr) -> Names {
+    let mut sets = Names::new();
+    let mut seen = BTreeSet::new();
+    let mut todo = vec![(owner, first)];
+    while let Some((t, f)) = todo.pop() {
+        if !seen.insert((&t.name, &f.name)) {
+            continue;
+        }
+        let mut calls = vec![];
+        look(&f.body, &mut calls, &mut sets);
+        for call in calls {
+            // We know this exact call goes back to first, even through a local. Its arguments are in calls too.
+            if std::ptr::eq(call, back) {
+                continue;
+            }
+            let (owner, name) = match &call.kind {
+                Ex::Name(n) => (Some(&t.name), n),
+                Ex::Dot(on, n) => (receiver(things, t, f, on), n),
+                _ => continue,
+            };
+            let mut follow = |target: &'a Thing| {
+                if let Some(g) = target.funs.iter().find(|g| g.kind == FunKind::Function && g.name == *name) {
+                    todo.push((target, g))
+                }
+            };
+            if let Some(owner) = owner {
+                if let Some(&target) = things.get(owner) {
+                    follow(target)
+                }
+            } else {
+                things.values().copied().for_each(follow)
             }
         }
-        if out == before {
-            return out.into_iter().map(|(n, x)| (n, x.1)).collect();
-        }
     }
+    sets
 }
 /// A function that is being checked.
 #[derive(Clone)]
@@ -240,6 +272,8 @@ struct Body<'a> {
     /// Links that are certain to lead to someone, and those that a `needs` keeps that way.
     here: BTreeSet<String>,
     needed: BTreeSet<String>,
+    /// What this function can change, including calls in either branch.
+    sets: Names,
     /// What it gives back, once a `return` has said so.
     gives: Option<Option<Ty>>,
     returned: bool,
@@ -295,7 +329,7 @@ pub fn check(src: &str) -> Res<ir::Program> {
         out: ir::Program { id: identity::id(&tree), ..Default::default() },
         done: BTreeMap::new(),
         busy: vec![],
-        sets: all_sets(&tree),
+        sets: BTreeMap::new(),
     };
     for t in &tree {
         if named(&t.name).is_some() || LIB.contains(&&*t.name) || c.things.insert(t.name.clone(), t).is_some() {
@@ -709,6 +743,7 @@ impl<'a> Checker<'a> {
             lent: BTreeMap::new(),
             here: BTreeSet::new(),
             needed: BTreeSet::new(),
+            sets: Names::new(),
             gives: None,
             returned: false,
             loops: vec![],
@@ -756,6 +791,7 @@ impl<'a> Checker<'a> {
         if b.names_part {
             self.out.names_parts.insert(id);
         }
+        self.sets.insert(id, b.sets);
         self.done.insert(key, (id, gives.clone()));
         Ok((id, gives))
     }
@@ -895,11 +931,11 @@ impl<'a> Checker<'a> {
                     v = self.arithmetic(op, t.clone(), v, s.at)?;
                 }
                 self.fits(&t.ty, &v.ty, x.at, &name)?;
+                // A field of the same object can be known under another name.
+                if t.place.is_some() && t.ty.who().is_some() {
+                    b.forget(&name.rsplit('.').next().map(Name::from).into_iter().collect())
+                }
                 if let Some(p) = &t.path {
-                    // a field of the same object can be known under another name
-                    if t.place.is_some() && t.ty.who().is_some() {
-                        b.forget(&p.rsplit('.').next().map(Name::from).into_iter().collect())
-                    }
                     b.here.remove(p);
                     b.needed.remove(p);
                     if matches!(v.ty, Ty::Link(_)) {
@@ -1559,22 +1595,16 @@ impl<'a> Checker<'a> {
                 let and = *op == "and";
                 let (mut a, (is, is_not)) = self.condition(b, l, out)?;
                 let before = b.here.clone();
-                b.here.extend(if and { is.clone() } else { is_not.clone() });
+                let mut left = if and { is } else { is_not };
+                b.here.extend(left.iter().cloned());
                 let mut inner = vec![];
                 let (c, (is2, is_not2)) = self.condition(b, r, &mut inner)?;
-                b.here = before;
-                let (mut is, mut is_not) = (is, is_not);
-                if !inner.is_empty() {
-                    // what the right side calls may have changed a field that the left side looked at
-                    let mut calls = Names::new();
-                    look_expr(r, &mut calls);
-                    let sets = calls.iter().filter_map(|c| self.sets.get(c)).flatten().cloned().collect();
-                    b.forget(&sets);
-                    is.retain(|h| !leads_through(h, &sets));
-                    is_not.retain(|h| !leads_through(h, &sets))
-                }
-                let both = |a: Vec<String>, b: Vec<String>| [a, b].concat();
-                let facts = if and { (both(is, is2), vec![]) } else { (vec![], both(is_not, is_not2)) };
+                // The right side has already forgotten what its resolved calls can change. Keep only the
+                // surviving checks from the left, and remove the temporary assumptions outside the condition.
+                left.retain(|h| b.here.contains(h));
+                b.here.retain(|h| before.contains(h));
+                left.extend(if and { is2 } else { is_not2 });
+                let facts = if and { (left, vec![]) } else { (vec![], left) };
                 if !inner.is_empty() {
                     // the right side calls something, and may only do so if the left side leaves it open
                     let i = b.local("both", ir::Ty::Bool);
@@ -1672,7 +1702,10 @@ impl<'a> Checker<'a> {
     }
     fn member(&mut self, b: &mut Body<'a>, on: &Expr, g: Got, f: &Name, at: At) -> Res<Got> {
         use ir::Expr as I;
-        let path = g.path.clone().map(|p| format!("{p}.{f}")).unwrap_or_default();
+        let path = match &on.kind {
+            Ex::Name(n) if &**n == "self" => format!("self.{}{f}", b.seat.prefix),
+            _ => g.path.as_ref().map(|p| format!("{p}.{f}")).unwrap_or_default(),
+        };
         match &g.ty {
             Ty::Vec(m, s) => {
                 let Some(i) = ["x", "y", "z"].iter().position(|a| *a == &**f) else {
@@ -2021,7 +2054,8 @@ impl<'a> Checker<'a> {
                 params = g.params.iter().map(|p| self.ty(&p.1)).collect::<Res<_>>()?
             }
             if self.busy.iter().any(|x| x.0 == *seat && x.1 == n) {
-                if wanted && self.done[&(seat.clone(), n.clone())].1.is_none() {
+                let (id, gives) = &self.done[&(seat.clone(), n.clone())];
+                if wanted && gives.is_none() {
                     return fail(
                         format!(
                             "{n} calls itself before a line has said what it gives back. Put the return that ends it first"
@@ -2029,6 +2063,7 @@ impl<'a> Checker<'a> {
                         at,
                     );
                 }
+                self.sets.entry(*id).or_insert_with(|| all_sets(&self.things, self.things[&seat.thing], g, f));
             }
             let (id, ty) = self.function(seat, g, f.at)?;
             funs.push((Some(seat.kind), id));
@@ -2036,9 +2071,9 @@ impl<'a> Checker<'a> {
         }
         let args = self.args(b, &n, args, &params, at, out)?;
         let args = item.into_iter().chain(args).collect();
-        // a field that it changes may lead to someone else now
-        if let Some(sets) = self.sets.get(&n) {
-            b.forget(sets)
+        // A link to a part can lead to more than one implementation.
+        for (_, id) in &funs {
+            b.forget(&self.sets[id])
         }
         let into = gives.as_ref().filter(|_| wanted).map(|t| b.local("got", t.ir()));
         out.push(ir::Stmt { line, kind: ir::St::Call(into, ir::Call { who, funs, args }) });
@@ -2104,6 +2139,10 @@ impl<'a> Body<'a> {
     }
     /// Fields with these names may have changed, whoever has them.
     fn forget(&mut self, names: &Names) {
+        if names.is_empty() {
+            return;
+        }
+        self.sets.extend(names.iter().cloned());
         self.here.retain(|h| !leads_through(h, names))
     }
     /// Something that was worked out first keeps the value that it had, even if what comes later changes it.
