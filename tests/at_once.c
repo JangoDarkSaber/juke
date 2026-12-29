@@ -81,8 +81,8 @@ V_EXPORT int64_t without_jumps(int rounds) {
 
 /* What the processor has found worth a note: that something was not a number, was divided by 0, or was too large. If the host
  * wants to be stopped by that, a single one is the end of it. */
-V_EXPORT void forget_notes(void) { feclearexcept(FE_ALL_EXCEPT); }
-V_EXPORT int notes(void) { return fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW); }
+static void forget_notes(void) { feclearexcept(FE_ALL_EXCEPT); }
+static int notes(void) { return fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW); }
 /* So that no compiler moves or drops what nobody but the processor sees. */
 static void seen(void) {
     void *volatile all[] = { a, b, c, x, y, z, at, yes };

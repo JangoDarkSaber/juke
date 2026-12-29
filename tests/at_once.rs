@@ -215,8 +215,6 @@ fn several_at_once() {
 struct Even {
     without_jumps: extern "C" fn(i32) -> i64,
     in_vain: extern "C" fn() -> i64,
-    forget_notes: extern "C" fn(),
-    notes: extern "C" fn() -> i32,
     // they are in there, so it goes last
     _library: Library,
     _folder: Folder,
@@ -229,8 +227,6 @@ fn even(speed: Speed) -> Even {
         Even {
             without_jumps: std::mem::transmute::<*mut c_void, extern "C" fn(i32) -> i64>(library.find("without_jumps")),
             in_vain: std::mem::transmute::<*mut c_void, extern "C" fn() -> i64>(library.find("in_vain")),
-            forget_notes: std::mem::transmute::<*mut c_void, extern "C" fn()>(library.find("forget_notes")),
-            notes: std::mem::transmute::<*mut c_void, extern "C" fn() -> i32>(library.find("notes")),
             _library: library,
             _folder: folder,
         }
@@ -247,15 +243,13 @@ fn without_jumps_the_same_comes_out() {
         assert!(!is_gcc() || (even.in_vain)() == 0, "{speed:?}")
     }
 }
-/// A host can have itself stopped by such a note, so whoever does more than a game asks for must not cause one. GCC does so
-/// for whole groups. They are played against a single object that is the same as each of them, and is done exactly as it is
-/// written, because GCC may leave out a note when it makes something faster.
+/// Read the flags inside the tick, before Juke restores the host's flags. A group should raise no flag that the same
+/// update on a single object does not. GCC may leave out a flag when it makes something faster.
 #[test]
 fn nothing_is_noted_in_vain() {
     if !is_gcc() {
         return;
     }
-    let even = even(Speed::Play);
     let _keep = keep_runtimes();
     // the notes for one of them, and for 48
     let play = |src: &str, kind: &str, ticks: &mut dyn FnMut() -> Vec<(&'static str, f32)>| -> Vec<(i32, i32)> {
@@ -272,9 +266,9 @@ fn nothing_is_noted_in_vain() {
                     for a in all {
                         fields.iter().for_each(|(f, v)| assert!(w.set(*a, f, Value::Num(*v)), "{f}"))
                     }
-                    (even.forget_notes)();
-                    assert!(w.tick(&[]));
-                    (even.notes)()
+                    let mut notes = 0;
+                    assert!(w.tick_noting(&[], Some(&mut notes)));
+                    notes
                 });
                 (one, many)
             })
