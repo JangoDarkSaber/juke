@@ -9,7 +9,7 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 | Text to tree | `syntax.rs` | No |
 | Several files to one list of objects and parts. After that, nobody knows about files any more. Lines go on counting from one file to the next, and `Lines` says which file a line is in | `files.rs` | No |
 | What the program is called, for recorded games. [identity.md](identity.md) says what makes another program of it | `identity.rs` | No |
-| Names, types, units, who may have left | `check.rs` | No |
+| Names, types, units, who may have left. [The checker](#the-checker) says which file knows what | `check.rs` and the folder `check/` | No |
 | The form in between: every name found, every step in order | `ir.rs` | No |
 | What is certain about each function: what it reads and changes, whether it can fail. [facts.md](facts.md) says who goes by it, and how something new gets in | `facts.rs` | No |
 | Making that form faster, where it is certain that nobody can notice. [shortcuts.md](shortcuts.md) says how it becomes certain | `shortcuts.rs` | No |
@@ -29,6 +29,19 @@ All worlds share the compiled runtime. When the last one closes, the library is 
 
 Inside of the C that is generated, names still begin with `v` or `V`, as in `v_keep`, from when Juke was called Volley. Nobody who writes a game or a host sees them.
 
+## The checker
+
+`check.rs` has the way through a game: first a look at all objects and parts, and then one function after the other, for everybody who has it. What it keeps in mind while it does that is there as well, for all files to use. The rest is in the folder `check/`:
+
+| File | What it knows |
+| --- | --- |
+| `types.rs` | What a value is, with its unit. What a message calls it, and what fits where |
+| `places.rs` | Where the values of an object and its parts are kept, and what is in there first |
+| `library.rs` | What Juke brings with it: the fields and functions of `Body` and the others, what vectors and lists can do, and functions such as `min` |
+| `here.rs` | Who is certain to be there, and what a call or another turn of a loop takes away |
+| `statements.rs` | One statement after the other to the form |
+| `expressions.rs` | Expressions to the form, and calls of the functions that a game has written |
+
 ## What it makes of a game
 
 - **Memory.** Every field has an array of its own, for all objects of a kind, the oldest first. A list of parts is laid out in the same way: one piece of memory, with an array for each field.
@@ -45,7 +58,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 
 ## Where the library is
 
-`Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag` are part of the compiler and the runtime, about 350 lines together. `check.rs` knows their fields (`library`) and their functions (in `call`), `c.rs` writes them down, and `juke_rt.c` has effects (`add_effect`, `amount`) and movement (`move_bodies`).
+`Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag` are part of the compiler and the runtime, about 350 lines together. `check/library.rs` knows their fields and their functions, `c.rs` writes them down, and `juke_rt.c` has effects (`add_effect`, `amount`) and movement (`move_bodies`).
 
 Once Juke has modules, a standard library can be written in Juke. It would get a folder `library/` next to this one, and the compiler would contain its text, as it contains the runtime now. Then only what needs C stays here.
 
