@@ -3,6 +3,7 @@
  * docs/specification.md says what it has to do. The runtime from before Juke, history/runtime, is what it is held
  * against, except for what an error leaves behind: here a step that fails has changed nothing. */
 #include "juke_rt.h"
+#include <fenv.h>
 #include <setjmp.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -751,11 +752,22 @@ static V_NEVER_BACK void no_item(VWorld *v, int line, int64_t at, int count) {
     else snprintf(w->why_text, sizeof w->why_text, "There is no item %d in this list. It is empty", (int)at);
     fault(v, line, w->why_text);
 }
+/* Outside a tick, a host may treat a subnormal number as zero, or trap on comparing a signalling NaN.
+ * Read the representation when copying defaults and when recording a world. */
+static uint32_t number_bits(float f) {
+    uint32_t bits;
+    memcpy(&bits, &f, sizeof bits);
+    return bits;
+}
 /* What these items begin with. */
 static void begin_with(const VItems *l, const VFieldInfo *f, int from, int to) {
     char *at = array_of(l, f);
-    if (f->store == V_NUM && f->first != 0) for (int i = from; i < to; i++) ((float *)(void *)at)[i] = f->first;
-    else if (f->store == V_BOOL) memset(at + from, f->first != 0, (size_t)(to - from));
+    /* LLVM 19 can turn the bit test back into a float comparison. With the host's settings that can
+     * raise the denormal flag or turn a tiny default into zero. Materialize the magnitude once per field. */
+    volatile uint32_t magnitude = number_bits(f->first) & 0x7fffffffU;
+    int nonzero = magnitude != 0;
+    if (f->store == V_NUM && nonzero) for (int i = from; i < to; i++) ((float *)(void *)at)[i] = f->first;
+    else if (f->store == V_BOOL) memset(at + from, nonzero, (size_t)(to - from));
     else memset(at + (size_t)from * wide(f->store), 0, (size_t)(to - from) * wide(f->store));
 }
 static int one_more(VWorld *v, VItems *l, const VRows *r, int line) {
@@ -769,10 +781,11 @@ static int one_more(VWorld *v, VItems *l, const VRows *r, int line) {
     if (v_is_old(v, l)) keep_count(w, l);
     return l->count++;
 }
-static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
+/* The host already has a checked integer length. A round trip through float can change its exception
+ * flags when the compiler converts several lanes at once. Only game code needs the numeric check. */
+static void resize_to(VWorld *v, VItems *l, int count, const VRows *r) {
     World *w = (World *)v;
-    if (!(want >= 0 && want <= V_MOST_ITEMS) || (float)(int32_t)want != want) fault(v, line, "A list cannot be this long");
-    const int count = (int32_t)want, before = l->count;
+    const int before = l->count;
     v->budget -= count >> 3;
     if (count > l->room) {
         const int half_more = l->room / 2 < (int)V_MOST_ITEMS - l->room ? l->room + l->room / 2 : (int)V_MOST_ITEMS;
@@ -783,6 +796,10 @@ static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
     }
     l->count = count;
     for (int i = 0; i < r->count && count > before; i++) begin_with(l, &r->fields[i], before, count);
+}
+static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
+    if (!(want >= 0 && want <= V_MOST_ITEMS) || (float)(int32_t)want != want) fault(v, line, "A list cannot be this long");
+    resize_to(v, l, (int32_t)want, r);
 }
 
 static const VRt RT = { fault, keep_more, finish_step, holds, add_effect, amount, start, stop, need, say,
@@ -972,7 +989,7 @@ static void touch(World *w) {
 }
 static void own_events(World *w);
 static void let_go(World *w);
-V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
+static int tick(World *w, const VInput *in, size_t count) {
     VWorld *v = &w->v;
     for (size_t i = 0; i < count; i++) if (!v_exists(v, in[i].object)) return 0;
     for (int k = 0; k < v->kind_count; k++) {
@@ -1014,6 +1031,67 @@ V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
     if (w->spare_count) drop_spare(w, v->tick - 2 * v->hz);
     if (w->versions->next) own_events(w), let_go(w);
     return 1;
+}
+
+/* The engine can round down, turn small numbers into zero or stop on a division by zero.
+ * Keep its settings and flags on this thread, outside everything that a fault can jump over. */
+#if defined(__x86_64__) && (defined(__GNUC__) || defined(__clang__)) && !defined(V_PORTABLE_FENV)
+typedef struct {
+    uint16_t control, status;
+    uint32_t mxcsr;
+    unsigned char x87[28]; /* 28-byte FNSTENV image, only needed for existing x87 exceptions */
+} HostFP;
+
+/* MXCSR holds both SSE controls and flags. For x87 we can cheaply save just its controls if the
+ * low byte of the status word is clear. The flags can be cleared together but not restored one by one.
+ * Use the non-waiting stores before installing nearest rounding, masked traps and gradual underflow. */
+static int game_settings(HostFP *host) {
+    static const uint16_t x87 = 0x037f;
+    static const uint32_t sse = 0x1f80;
+    __asm__ volatile("fnstcw %0\n\tfnstsw %1\n\tstmxcsr %2"
+                     : "=m"(host->control), "=m"(host->status), "=m"(host->mxcsr) :: "memory");
+    if (host->status & 0xff)
+        __asm__ volatile("fnstenv %0\n\tfnclex" : "=m"(host->x87) :: "memory");
+    __asm__ volatile("fldcw %0\n\tldmxcsr %1" :: "m"(x87), "m"(sse) : "memory");
+    return 1;
+}
+static int host_settings(const HostFP *host) {
+    if (host->status & 0xff) {
+        __asm__ volatile("fldenv %0\n\tldmxcsr %1" :: "m"(host->x87), "m"(host->mxcsr) : "memory");
+    } else {
+        /* Clear any x87 exception raised in this tick before putting the host's masks back. */
+        uint16_t status;
+        __asm__ volatile("fnstsw %0" : "=m"(status) :: "memory");
+        if (status & 0xff) __asm__ volatile("fnclex" ::: "memory");
+        __asm__ volatile("fldcw %0\n\tldmxcsr %1" :: "m"(host->control), "m"(host->mxcsr) : "memory");
+    }
+    return 1;
+}
+#else
+typedef fenv_t HostFP;
+static int game_settings(HostFP *host) {
+    if (fegetenv(host)) return 0;
+    if (!fesetenv(FE_DFL_ENV)) return 1;
+    fesetenv(host);
+    return 0;
+}
+static int host_settings(const HostFP *host) { return !fesetenv(host); }
+#endif
+V_EXPORT int vr_tick_noting(World *w, const VInput *in, size_t count, int *notes) {
+    HostFP host;
+    if (!game_settings(&host)) {
+        note(w, 1, "Cannot prepare the floating-point environment for a tick");
+        return 0;
+    }
+    int done = tick(w, in, count);
+    /* The GCC tests compare single and grouped updates. Only they ask for these flags. */
+    if (notes) *notes = fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW);
+    /* If the system refuses the saved settings, the host must hear of it. A finished tick must not be retried. */
+    if (!host_settings(&host)) note(w, 1, "Cannot restore the host's floating-point settings after a tick");
+    return done;
+}
+V_EXPORT int vr_tick(World *w, const VInput *in, size_t count) {
+    return vr_tick_noting(w, in, count, NULL);
 }
 
 /* --- live edits ----------------------------------------------------------------------------------------------- */
@@ -1351,10 +1429,16 @@ V_EXPORT void vr_kept(const World *w, int out[3]) {
 
 /* --- everything else ------------------------------------------------------------------------------------------ */
 V_EXPORT World *vr_new(int hz, int max_tasks, int max_objects, int undo) {
+    /* Even the length of a tick has to be rounded here. Keep both ends of the calculation inside. */
+    HostFP host;
+    if (!game_settings(&host)) return NULL;
+    volatile int rate = hz;
+    volatile float dt = (float)(1.0 / (double)rate);
+    if (!host_settings(&host)) return NULL;
     World *w = get(sizeof *w);
     w->v.rt = &RT;
     w->v.hz = hz;
-    w->v.dt = (float)(1.0 / (double)hz);
+    w->v.dt = dt;
     w->max_tasks = max_tasks;
     w->max_objects = max_objects;
     w->undo = undo;
@@ -1442,7 +1526,7 @@ V_EXPORT int vr_set_list(World *w, VLink who, const char *name, const float *fro
     if (!l) l = field_of(w, who, name, &c, &f);
     if (!l || f->store != V_NUM || count > (size_t)V_MOST_ITEMS) return 0;
     w->v.budget = 0; /* nobody counts what the world outside does */
-    resize(&w->v, l, (float)count, c->store == V_NUMS ? &V_ROWS_OF_NUMBERS : &c->rows, 0);
+    resize_to(&w->v, l, (int)count, c->store == V_NUMS ? &V_ROWS_OF_NUMBERS : &c->rows);
     if (count) memcpy(array_of(l, f), from, count * sizeof(float));
     return 1;
 }
@@ -1511,9 +1595,8 @@ static uint64_t mix(uint64_t h, const void *at, size_t n) {
 static uint64_t mix_whole(uint64_t h, int64_t n) { return mix(h, &n, 8); }
 static uint64_t mix_text(uint64_t h, const char *text) { return mix(h, text, strlen(text) + 1); }
 static uint64_t mix_float(uint64_t h, float f) {
-    uint32_t bits;
-    memcpy(&bits, &f, 4);
-    if (f != f) bits = 0x7fc00000; /* there are many ways to say "not a number", and they all mean the same */
+    uint32_t bits = number_bits(f);
+    if ((bits & 0x7fffffffU) > 0x7f800000U) bits = 0x7fc00000; /* all NaNs mean the same */
     return mix(h, &bits, 4);
 }
 /* Somebody is known by kind and age. All who are gone are the same nobody. */

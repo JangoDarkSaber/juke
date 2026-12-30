@@ -115,7 +115,7 @@ runtime! {
     vr_kept(Raw, *mut [c_int; 3]);
     vr_spawn(Raw, *const c_char, *const c_char, u64) -> Link;
     vr_despawn(Raw, Link) -> c_int;
-    vr_tick(Raw, *const Input, usize) -> c_int;
+    vr_tick_noting(Raw, *const Input, usize, *mut c_int) -> c_int;
     vr_moves(Raw, *mut usize) -> *const Move;
     vr_events(Raw, *mut usize) -> *const RawEvent;
     vr_message(Raw, c_int, *mut RawMessage) -> c_int;
@@ -330,6 +330,9 @@ impl World {
         let raw = unsafe {
             (rt.vr_new)(how.hz as c_int, how.max_tasks as c_int, how.max_objects as c_int, how.undo as c_int)
         };
+        if raw.is_null() {
+            return Err(wrong("cannot prepare the floating-point environment for a game"));
+        }
         let mut w = World { raw, code: vec![], spare: None, rt, how };
         w.adopt(code.game)?;
         w.code.push(code);
@@ -402,9 +405,15 @@ impl World {
     pub fn despawn(&mut self, who: Link) -> bool {
         unsafe { (self.rt.vr_despawn)(self.raw, who) != 0 }
     }
-    /// One fixed step. False, with nothing changed, if one of the inputs is for someone who is gone.
+    /// One fixed step. False if an input is for a missing object or the system cannot prepare the tick.
     pub fn tick(&mut self, inputs: &[Input]) -> bool {
-        let done = unsafe { (self.rt.vr_tick)(self.raw, inputs.as_ptr(), inputs.len()) != 0 };
+        self.tick_noting(inputs, None)
+    }
+    /// For the GCC tests, which need the flags before the host gets its own back.
+    #[doc(hidden)]
+    pub fn tick_noting(&mut self, inputs: &[Input], notes: Option<&mut i32>) -> bool {
+        let notes = notes.map_or(std::ptr::null_mut(), |p| p as *mut c_int);
+        let done = unsafe { (self.rt.vr_tick_noting)(self.raw, inputs.as_ptr(), inputs.len(), notes) != 0 };
         if self.code.len() > 1 {
             self.let_go()
         }

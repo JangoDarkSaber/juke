@@ -588,6 +588,8 @@ The same code, inputs and edits give the same game, to the last bit: on Linux, m
 
 The compiler does not reorder or merge calculations with numbers. Where something is kept in memory decides nothing.
 
+When the runtime works out the length of a tick and when it runs a tick, it rounds to the nearest value, with ties to even. It keeps subnormal numbers and masks floating-point traps. It restores the host thread's settings and exception flags on return, including after a refused input or a gameplay error. If the system cannot set up the calculation, the game cannot start or the tick is refused. If it cannot restore the settings after a tick, the host gets a fault message. A completed tick still counts.
+
 A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits, whatever they have been through before. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
 
 For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines and the line in which something stands do not. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
