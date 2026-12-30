@@ -174,6 +174,10 @@ pub fn compile_and_ask(
         // whether a root went well, because older ones stop at that. With both, every calculation comes out as without.
         run.args(["-fopenmp-simd", "-fno-math-errno"]);
     }
+    if !is_gcc() {
+        // clang stops at 256 brackets inside of each other, and a program can have more
+        run.arg("-fbracket-depth=4096");
+    }
     run.args(more).arg("-I").arg(folder).arg(&from).arg("-o").arg(&to);
     if cfg!(target_os = "linux") {
         run.arg("-lm");

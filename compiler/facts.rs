@@ -26,9 +26,14 @@ struct Does {
     /// Can it end the task that is running?
     end: bool,
 }
+/// What the compiler takes for granted about the runtime: where that stops. juke_rt.h has the same numbers, and the C compiler
+/// looks whether they are still the same.
+pub const MOST_TURNS: i64 = 1_000_000;
+pub const MOST_SECONDS: f32 = 1e6;
+
 /// A time that is written down can be seen to be short enough. Every other one is looked at while the game runs.
 fn can_be_too_long(time: &Expr) -> bool {
-    !matches!(time, Expr::Num(v) if *v < 1e6)
+    !matches!(time, Expr::Num(v) if *v < MOST_SECONDS)
 }
 impl St {
     fn does(&self) -> Does {

@@ -84,7 +84,7 @@ compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
 
 A loop can begin at half an item
 compiler/shortcuts.rs, many::which_questions_can_be_asked_of_many
--        let whole = *from >= 0.0 && *from < 1e6 && from.fract() == 0.0;
+-        let whole = *from >= 0.0 && *from < facts::MOST_TURNS as f32 && from.fract() == 0.0;
 +        let whole = *from >= 0.0 && *from < 1e6;
 
 Any item is there

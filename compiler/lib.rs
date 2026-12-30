@@ -11,6 +11,7 @@ pub mod facts;
 pub mod files;
 pub mod identity;
 pub mod ir;
+pub mod room;
 pub mod shortcuts;
 pub mod syntax;
 pub mod toolchain;

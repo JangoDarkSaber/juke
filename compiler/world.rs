@@ -2,7 +2,9 @@
 use crate::files::{Files, Lines, together};
 use crate::toolchain::{Folder, Library, Speed, compile, put_back};
 use crate::{c, check, facts, identity, ir, shortcuts};
+use std::arch::asm;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
+use std::mem::{offset_of, size_of};
 use std::sync::{Arc, Mutex, Weak};
 
 /// Someone in the level. Stays valid as a question after that one is gone.
@@ -140,6 +142,45 @@ runtime! {
 unsafe impl Send for Runtime {}
 unsafe impl Sync for Runtime {}
 
+macro_rules! numbers {
+    ($($name:ident: $ty:ty = $n:literal, $there:literal;)*) => {
+        $(const $name: $ty = $n;)*
+        const NUMBERS: &[(&str, usize)] = &[$(($there, $n)),*];
+    };
+}
+// what the runtime says that a field or a list holds, and what has happened
+numbers! {
+    NUM: c_int = 0, "V_NUM";
+    BOOL: c_int = 1, "V_BOOL";
+    LINK: c_int = 2, "V_LINK";
+    NUMS: c_int = 5, "V_NUMS";
+    VECS: c_int = 6, "V_VECS";
+    LINKS: c_int = 7, "V_LINKS";
+    MADE: u32 = 0, "V_MADE";
+    GONE: u32 = 1, "V_GONE_NOW";
+}
+/// Everything that is written down here and in the runtime as well. The C compiler looks whether it is the same there. So a
+/// mistake has a message, instead of reading somewhere else in memory.
+fn the_same() -> String {
+    macro_rules! places {
+        ($($there:literal is $here:ty, with $($field:ident)*;)*) => { vec![$(
+            (format!("sizeof({})", $there), size_of::<$here>()),
+            $((format!("offsetof({}, {})", $there, stringify!($field)), offset_of!($here, $field)),)*
+        )*] };
+    }
+    let mut all = places! {
+        "VLink" is Link, with;
+        "VInput" is Input, with object x y flags;
+        "VMove" is Move, with object host_id d;
+        "VEvent" is RawEvent, with what object host_id text;
+        "VMessage" is RawMessage, with is_fault was_undone tick text;
+        "VRefusal" is RawRefusal, with line message field task owner;
+    };
+    let limits = [("V_BUDGET", facts::MOST_TURNS as usize), ("V_MOST_SECONDS", facts::MOST_SECONDS as usize)];
+    all.extend(NUMBERS.iter().chain(&limits).map(|(name, n)| (name.to_string(), *n)));
+    all.iter().map(|(c, n)| format!("_Static_assert({c} == {n}, \"Juke takes {c} for {n}\");\n")).collect()
+}
+
 /// The runtime is compiled once in this process, and shared by all worlds. The last one takes the library and its folder
 /// with it, so a process without a world has nothing on the disk. What the C compiler has made stays in memory, and the
 /// next world only has to put it into a folder again.
@@ -153,7 +194,7 @@ fn runtime() -> Result<Arc<Runtime>, String> {
     let folder = Folder::new()?;
     let is_new = compiled.is_empty();
     let file = if is_new {
-        compile(&folder.0, "juke_rt", c::RUNTIME, Speed::Play)?
+        compile(&folder.0, "juke_rt", &(c::RUNTIME.to_string() + &the_same()), Speed::Play)?
     } else {
         put_back(&folder.0, "juke_rt", compiled)?
     };
@@ -204,7 +245,42 @@ pub struct Kept {
     pub kinds: usize,
     pub texts: usize,
 }
+/// What the host has set for calculating on this thread, until this goes out of scope and the host gets it back.
+/// Meanwhile everything is rounded to the nearest number, and tiny numbers stay what they are. The runtime does the same
+/// for a tick. Without it here, 0.1 would be another number in a game that is loaded while the host rounds down.
+struct SetAside([u64; 2]);
+impl SetAside {
+    fn new() -> SetAside {
+        let mut host = [0; 2];
+        // SAFETY: these are the settings that Rust relies on.
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            asm!("stmxcsr [{}]", in(reg) &mut host, options(nostack, preserves_flags));
+            asm!("ldmxcsr [{}]", in(reg) &0x1f80u32, options(nostack, preserves_flags, readonly))
+        }
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            asm!("mrs {}, fpcr", "mrs {}, fpsr", out(reg) host[0], out(reg) host[1], options(nostack, preserves_flags));
+            asm!("msr fpcr, xzr", options(nostack, preserves_flags))
+        }
+        SetAside(host)
+    }
+}
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        // SAFETY: this is what was there before.
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            asm!("ldmxcsr [{}]", in(reg) &self.0, options(nostack, preserves_flags, readonly))
+        }
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            asm!("msr fpcr, {}", "msr fpsr, {}", in(reg) self.0[0], in(reg) self.0[1], options(nostack, preserves_flags))
+        }
+    }
+}
 fn build(files: Files, how: &Options) -> Result<Code, Refusal> {
+    let _host = SetAside::new();
     let mut p = check::check(&files).map_err(|e| Refusal {
         code: true,
         file: e.file,
@@ -446,8 +522,8 @@ impl World {
         let one = |e: &RawEvent| {
             let text = || unsafe { CStr::from_ptr(e.text) }.to_string_lossy().into_owned();
             match e.what {
-                0 => Event::Made { object: e.object, kind: text() },
-                1 => Event::Gone { object: e.object, host_id: e.host_id },
+                MADE => Event::Made { object: e.object, kind: text() },
+                GONE => Event::Gone { object: e.object, host_id: e.host_id },
                 _ => Event::Cue { object: e.object, host_id: e.host_id, name: text() },
             }
         };
@@ -483,8 +559,8 @@ impl World {
         // SAFETY: the runtime says what is kept there.
         (!at.is_null()).then(|| unsafe {
             match store {
-                0 => Value::Num(*at.cast()),
-                1 => Value::Bool(*at.cast()),
+                NUM => Value::Num(*at.cast()),
+                BOOL => Value::Bool(*at.cast()),
                 _ => Value::Link(*at.cast()),
             }
         })
@@ -497,9 +573,9 @@ impl World {
         unsafe {
             match (v, store) {
                 _ if at.is_null() => return false,
-                (Value::Num(v), 0) => *at.cast() = v,
-                (Value::Bool(v), 1) => *at.cast() = v,
-                (Value::Link(v), 2) => *at.cast() = v,
+                (Value::Num(v), NUM) => *at.cast() = v,
+                (Value::Bool(v), BOOL) => *at.cast() = v,
+                (Value::Link(v), LINK) => *at.cast() = v,
                 _ => return false,
             }
         }
@@ -513,21 +589,21 @@ impl World {
         // SAFETY: the runtime says what is kept there, and how many of them.
         let one = |i| unsafe {
             match store {
-                0 | 5 => Value::Num(*at.cast::<f32>().add(i)),
-                1 => Value::Bool(*at.cast::<bool>().add(i)),
-                6 => Value::Vec(*at.cast::<[f32; 3]>().add(i)),
+                NUM | NUMS => Value::Num(*at.cast::<f32>().add(i)),
+                BOOL => Value::Bool(*at.cast::<bool>().add(i)),
+                VECS => Value::Vec(*at.cast::<[f32; 3]>().add(i)),
                 _ => Value::Link(*at.cast::<Link>().add(i)),
             }
         };
-        let is_there = |v: &Value| if let (Value::Link(l), 7) = (v, store) { self.exists(*l) } else { true };
-        (0..8).contains(&store).then(|| (0..n).map(one).filter(is_there).collect())
+        let is_there = |v: &Value| if let (Value::Link(l), LINKS) = (v, store) { self.exists(*l) } else { true };
+        (NUM..=LINKS).contains(&store).then(|| (0..n).map(one).filter(is_there).collect())
     }
     /// The numbers in a list, or in one field of a list of parts, without copying anything.
     pub fn numbers_in(&self, who: Link, field: &str) -> Option<&[f32]> {
         let (mut store, mut n) = (0, 0);
         let at = unsafe { (self.rt.vr_list)(self.raw, who, c_text(field).as_ptr(), &mut store, &mut n) };
         // SAFETY: as in `numbers`. An empty list has no address.
-        matches!(store, 0 | 5)
+        matches!(store, NUM | NUMS)
             .then(|| if n == 0 { &[][..] } else { unsafe { std::slice::from_raw_parts(at.cast(), n) } })
     }
     /// Gives such a list these numbers, and with them its length. In a list of parts, what is new begins with the first

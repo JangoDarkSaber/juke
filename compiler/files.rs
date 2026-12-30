@@ -1,5 +1,6 @@
 //! A game can be written in several files. Here they become one list of objects and parts again, so nothing that comes after
 //! this has to know about files. Lines go on counting from one file to the next, and `Lines` knows where each of them begins.
+use crate::room::with_room;
 use crate::syntax::{At, Error, Name, Res, Text, Thing, Top, fail, file};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -93,6 +94,9 @@ impl Lines {
 
 /// Everything in the game, in the order in which it counts, and where each file begins.
 pub fn together(files: &Files) -> Res<(Vec<Thing>, Lines)> {
+    with_room(|| in_order(files))
+}
+pub(crate) fn in_order(files: &Files) -> Res<(Vec<Thing>, Lines)> {
     let mut lines = Lines::default();
     match gather(files, &mut lines) {
         Ok(tree) => Ok((tree, lines)),

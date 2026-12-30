@@ -80,6 +80,8 @@ It happens with a part that several objects share as well, and through a functio
 - **By object and function.** A call asks everybody whom it can lead to: the parts or objects behind the link, and all of them if there are several. A part that many objects share counts once, because its code is the same for all of them. This is about 30 lines. I tried it: all tests pass, 478 programs come out the same, and what really can be lost is still refused. It does not help if a called function calls somebody through a link. There, everybody with that name still counts.
 - **By what a function really changes.** When the checker comes to a call, it has checked that function already, and knows its types. So it can go by the fields themselves. Only a function that is still being checked, because it calls itself, needs the first way. This belongs to checking a part by itself.
 
+**This is done, both steps at once.** A call asks the functions that it really reaches. Only a call back into a function that is still being checked looks ahead in the text, from there on and through everything it calls. A link that was not known to be there was also taken for certain in two cases, and is not any more: if another field of `self` had been checked, and if it was reached through what a call gives back.
+
 ### 2. The order of functions decides which calls count
 
 At most 64 calls can be inside of each other, and only functions that call themselves count, over others or not. `that_call_themselves` looks for them in the order of their numbers, and misses some. The same three functions stop after 95 calls if they are written down as `a`, `b`, `c`, and after 63 as `b`, `c`, `a`.
@@ -105,9 +107,13 @@ What is certain at the beginning of a loop has to be certain in every turn. So i
 
 The way out is short: remember for each loop what it took away, and begin without that when it is checked again. That is safe, because a loop that begins with less can never keep more. I tried it with 14 lines: 21 loops take 1.9 ms, and 49 take 16. All tests pass, and 478 programs come out the same.
 
+**This is done.** A test counts how often a loop is checked, instead of measuring time.
+
 ### 4. A long chain of functions makes the compiler crash
 
 The checker goes into a function when it comes to a call of it, and into the next one from there. If 300 functions call each other in a row, a thread with 2 MB of memory for this is full. Then the program ends without a message, and the host with it. In the main thread, which has 8 MB, it takes 1,200. Blocks inside of each other have a limit of 100 and a message. Functions need the same.
+
+**This is done, and it was closer than written here.** A compiler that is not optimized, as in a debug build of an engine, needs ten times as much. In a thread with 1 MB, which is all that the main thread has on Windows, 6 functions in a row were too many if they call from inside of an `if`. So a limit is not enough, and the compiler has a stack of its own now. `tests/deep.rs` also has the other ways to go deep.
 
 ### 5. A part is only checked where an object has it
 
@@ -142,6 +148,8 @@ It is right today, because no other word looks like these. If one were missing, 
 
 `c.rs` writes the kinds of values and the roles of fields as numbers, and `juke_rt.h` has the same numbers as names. `world.rs` repeats 5 structures and 25 functions of the runtime. Nothing checks that they are the same. This was recommended last time, and is still open. A few lines are enough: the C that is generated checks the numbers, and the runtime hands over its sizes when it is loaded.
 
+**This is done, and shorter.** The C that is generated has the names now, so there are no numbers left to agree on. When the runtime is compiled, the C compiler also gets a line for each structure, field, number and limit that Rust takes for granted, and stops if one of them is not the same. Only the types of the functions are still written down twice.
+
 One more of this kind: a kind's name has room for 63 letters in the runtime, and a longer one is cut off without a word. Names have 40 at most, so that is enough today. With the name of a module in front, it would not be.
 
 ### 10. The host can change how a game goes
@@ -156,11 +164,13 @@ The same game is promised on every machine. But a processor can be told to round
 
 **The runtime should set the host's settings aside for each tick, and put them back.** That costs less than 0.1 microseconds in each tick, where the gem game takes 0.6. It would also make Juke safe for hosts that stop at floating-point exceptions, which #32 can only do for its own part.
 
+**This is done.** The compiler does the same while it loads or edits a game, because it works on the thread of the host as well. While that rounded down, 0.1 in the code became another number. The recorded evenings of the gem game come out in every setting.
+
 ### What else is there twice
 
 | What | Judgment |
 | --- | --- |
-| What a function changes: `all_sets` on the tree, by name, and `facts.rs` on the form | One of them should go. That is the second step of 1 |
+| What a function changes: in the checker, and `facts.rs` on the form | The checker needs it before there is a form, and only for links. `all_sets` on the tree is left for functions that call themselves |
 | A million seconds, 16,777,216 items and four needs, in the compiler and in the runtime | Fine if something compares them, see 9 |
 | Walks through the whole form: one in `facts.rs`, one in `shortcuts.rs`, and small ones in `c.rs` | Fine. One only reads and one rewrites, and all of them have to name every statement |
 | Five of the eleven settings in `Options` are only for tests and measurements | Better in a struct of their own, when it is decided what the crate promises |
@@ -222,16 +232,16 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | | What | Size | Risk | Needs |
 | --- | --- | --- | --- | --- |
 | **Before modules** | | | | |
-| 1 | **Effects by object and function,** the first step of 1 above | 30 lines, tried | Low | |
+| 1 | **Effects by object and function,** both steps of 1 above | Done | | |
 | 2 | **Everybody in a circle of calls counts** | Done | | |
-| 3 | **Loops remember what they take away, and chains of functions have a limit** | 20 lines, most of it tried | Low | |
+| 3 | **Chains of functions have a limit.** Loops remember what they take away, which is done | 10 lines | Low | |
 | 4 | **Sizes and numbers of the runtime are checked** | 30 lines | None | |
 | 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Medium | Low, if nothing else is open | All open pull requests merged |
 | 6 | **Check a part by itself** | Medium | Medium: messages must not get worse | 1, better after 5 |
 | 7 | **Positions with a file** | Done | | |
 | 8 | **Names with an owner** | Large, and the first part of modules | Medium | 5, 6, 7 |
 | **Any time** | | | | |
-| 9 | **The runtime sets the host's floating-point settings aside** | 20 lines | Low | Your decision |
+| 9 | **The runtime sets the host's floating-point settings aside** | Done | | |
 | 10 | **The copy of a list is in the form, and the list of a part is a field.** And `names_parts` goes, which was only kept for the old numbers | 40 lines | Low: the C has to stay the same | #35 |
 | **With modules** | | | | |
 | 11 | **The library in files of its own,** and what is possible in Juke | Medium | Low | 8 |
@@ -258,7 +268,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 1. **Does the line count for the number of a program?** Decided on 28 December: no. #35 does that.
 2. **Does everybody in a circle of calls count?** Decided on 28 December: yes. This is number 2 above.
 3. **Who acts first if there are several files?** Decided on 30 December: the order in which the main file names them, and never the order of files on a disk. Files that only others name follow [breadth-first](specification.md#files-that-only-others-name).
-4. **Should the runtime set the host's floating-point settings aside?** It keeps the promise that a game goes the same way everywhere. A host that wants its own settings would not get them inside of a tick.
+4. **Should the runtime set the host's floating-point settings aside?** Decided on 29 December: yes. This is number 9 above. A host that wants its own settings does not get them inside of a tick.
 
 ## What became of the last review
 
