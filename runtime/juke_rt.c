@@ -33,7 +33,7 @@ typedef struct Version { struct Version *next; VBound b; } Version;
 typedef struct VMessage { uint32_t is_fault, was_undone; uint64_t tick; char text[256]; } VMessage;
 typedef struct Ring { VMessage *at; int first, count; } Ring;
 typedef struct VInput { VLink object; float x, y; uint32_t flags, reserved; } VInput;
-typedef struct VMove { VLink object; uint64_t host_id; float dx, dy, dz; uint32_t reserved; } VMove;
+typedef struct VMove { VLink object; uint64_t host_id; float d[3]; uint32_t reserved; } VMove;
 /* What the world outside has to know, in the order in which it happened. */
 enum { V_MADE, V_GONE_NOW, V_CUE };
 typedef struct VEvent { uint32_t what, reserved; VLink object; uint64_t host_id; const char *text; } VEvent;

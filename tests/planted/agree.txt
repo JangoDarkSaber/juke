@@ -1,0 +1,35 @@
+# What the compiler and the runtime both have written down (`the_same` in compiler/world.rs), and no longer in the same way. The C
+# compiler notices it, so no game can be opened. tests/planted.rs says how to read and to run them.
+
+The runtime has two fields of an event in another order
+runtime/juke_rt.c, runtime::everybody_shares_it
+-typedef struct VEvent { uint32_t what, reserved; VLink object; uint64_t host_id; const char *text; } VEvent;
++typedef struct VEvent { uint32_t what, reserved; uint64_t host_id; VLink object; const char *text; } VEvent;
+
+A message has more room in the runtime
+runtime/juke_rt.c, runtime::everybody_shares_it
+-typedef struct VMessage { uint32_t is_fault, was_undone; uint64_t tick; char text[256]; } VMessage;
++typedef struct VMessage { uint32_t is_fault, was_undone; uint64_t tick; char text[512]; } VMessage;
+
+Rust has a field that the runtime does not know
+compiler/world.rs, runtime::everybody_shares_it
+-struct RawRefusal {
+-    line: i32,
++struct RawRefusal {
++    line: i32,
++    col: i32,
+
+Lists of numbers and of vectors have each other's number
+runtime/juke_rt.h, runtime::everybody_shares_it
+-enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST, V_NUMS, V_VECS, V_LINKS, V_PARTS };
++enum { V_NUM, V_BOOL, V_LINK, V_TICK, V_LIST, V_VECS, V_NUMS, V_LINKS, V_PARTS };
+
+Loops can have more turns than the compiler takes for granted
+runtime/juke_rt.h, runtime::everybody_shares_it
+-V_BUDGET = 1000000,
++V_BUDGET = 1000001,
+
+The runtime stops at shorter times than the compiler believes
+compiler/facts.rs, runtime::everybody_shares_it
+-pub const MOST_SECONDS: f32 = 1e6;
++pub const MOST_SECONDS: f32 = 2e6;

@@ -48,6 +48,7 @@ enum { V_DONE, V_LATER, V_OVER };
  * every machine. Only what a game can see is counted. How much room a list has, who is gone from it, and effects that are
  * over may cost time, but never a turn: they are not part of the state, so they must not decide anything. */
 enum { V_NEEDS = 4, V_DEPTH = 64, V_BUDGET = 1000000, V_TICK_BUDGET = 4000000 };
+enum { V_MOST_SECONDS = 1000000 }; /* for a wait, a countdown and the like */
 
 /* One value that every object of a kind has. All of them stand next to each other. */
 typedef struct VColumn {
@@ -426,7 +427,7 @@ static inline int v_one_more(VWorld *w, VItems *l, const VRows *r, int line) {
 /* Before anyone counts the links in a list, or goes through them. Nobody leaves within a step, so once is enough in each. */
 static inline void v_tidy(VWorld *w, VItems *l) { if (l->at && V_BLOCK(l)->all_here != w->departures) w->rt->tidy(w, l); }
 static inline int64_t v_ticks(VWorld *w, float d, int line) {
-    if (!(d < 1e6f)) w->rt->fault(w, line, "This duration is too long");
+    if (!(d < (float)V_MOST_SECONDS)) w->rt->fault(w, line, "This duration is too long");
     double t = ceil((double)d * (double)w->hz - 1e-3);
     return t < 1 ? 1 : (int64_t)t;
 }
