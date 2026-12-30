@@ -193,7 +193,7 @@ game.jk ─▶ compiler ─▶ C ─┐
 
 ## Roadmap
 
-1. **Modules and libraries**: several files, imports, public and private, C libraries, a standard library in Juke, packages
+1. **Modules and libraries**: files with names of their own, public and private, libraries for several games, C libraries, a standard library in Juke, packages
 2. **More compiler optimization**, beginning with the layout of data
 3. **Finer control over memory and hardware**, step by step
 
