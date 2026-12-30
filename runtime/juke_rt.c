@@ -763,9 +763,9 @@ static uint32_t number_bits(float f) {
 static void begin_with(const VItems *l, const VFieldInfo *f, int from, int to) {
     char *at = array_of(l, f);
     /* LLVM 19 can turn the bit test back into a float comparison. With the host's settings that can
-     * raise the denormal flag or turn a tiny default into zero. Materialize the magnitude once per field. */
-    volatile uint32_t magnitude = number_bits(f->first) & 0x7fffffffU;
-    int nonzero = magnitude != 0;
+     * raise the denormal flag or turn a tiny default into zero. Read the bits once per field. -0 is not all zeroes. */
+    volatile uint32_t bits = number_bits(f->first);
+    int nonzero = bits != 0;
     if (f->store == V_NUM && nonzero) for (int i = from; i < to; i++) ((float *)(void *)at)[i] = f->first;
     else if (f->store == V_BOOL) memset(at + from, nonzero, (size_t)(to - from));
     else memset(at + (size_t)from * wide(f->store), 0, (size_t)(to - from) * wide(f->store));

@@ -126,3 +126,20 @@ V_EXPORT int check_rounding(void) {
     }
     return fesetenv(&original) ? __LINE__ : failed;
 }
+
+/* What the host does on this thread from now on. 0 is the usual, and 4 more turns tiny numbers into zero. */
+V_EXPORT int host_does(int which) {
+    const int modes[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+    if (fesetenv(FE_DFL_ENV) || fesetround(modes[which & 3])) return 0;
+#if defined(__x86_64__) || defined(_M_X64)
+    if (which & 4) _mm_setcsr(_mm_getcsr() | 0x8040u);
+#endif
+    return 1;
+}
+V_EXPORT int host_still_does(int which) {
+    const int modes[] = {FE_TONEAREST, FE_DOWNWARD, FE_UPWARD, FE_TOWARDZERO};
+#if defined(__x86_64__) || defined(_M_X64)
+    if (((_mm_getcsr() & 0x8040u) != 0) != ((which & 4) != 0)) return 0;
+#endif
+    return fegetround() == modes[which & 3] && !fetestexcept(FE_ALL_EXCEPT);
+}

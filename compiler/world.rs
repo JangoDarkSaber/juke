@@ -2,6 +2,7 @@
 use crate::syntax::parse;
 use crate::toolchain::{Folder, Library, Speed, compile, put_back};
 use crate::{c, check, facts, identity, ir, shortcuts};
+use std::arch::asm;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::sync::{Arc, Mutex, Weak};
 
@@ -201,7 +202,42 @@ pub struct Kept {
     pub kinds: usize,
     pub texts: usize,
 }
+/// What the host has set for calculating on this thread, until this goes out of scope and the host gets it back.
+/// Meanwhile everything is rounded to the nearest number, and tiny numbers stay what they are. The runtime does the same
+/// for a tick. Without it here, 0.1 would be another number in a game that is loaded while the host rounds down.
+struct SetAside([u64; 2]);
+impl SetAside {
+    fn new() -> SetAside {
+        let mut host = [0; 2];
+        // SAFETY: these are the settings that Rust relies on.
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            asm!("stmxcsr [{}]", in(reg) &mut host, options(nostack, preserves_flags));
+            asm!("ldmxcsr [{}]", in(reg) &0x1f80u32, options(nostack, preserves_flags, readonly))
+        }
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            asm!("mrs {}, fpcr", "mrs {}, fpsr", out(reg) host[0], out(reg) host[1], options(nostack, preserves_flags));
+            asm!("msr fpcr, xzr", options(nostack, preserves_flags))
+        }
+        SetAside(host)
+    }
+}
+impl Drop for SetAside {
+    fn drop(&mut self) {
+        // SAFETY: this is what was there before.
+        #[cfg(target_arch = "x86_64")]
+        unsafe {
+            asm!("ldmxcsr [{}]", in(reg) &self.0, options(nostack, preserves_flags, readonly))
+        }
+        #[cfg(target_arch = "aarch64")]
+        unsafe {
+            asm!("msr fpcr, {}", "msr fpsr, {}", in(reg) self.0[0], in(reg) self.0[1], options(nostack, preserves_flags))
+        }
+    }
+}
 fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
+    let _host = SetAside::new();
     let mut p = check::check(src).map_err(|e| Refusal {
         code: true,
         line: e.at.line,
