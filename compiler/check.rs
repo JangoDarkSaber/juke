@@ -244,6 +244,8 @@ struct Body<'a> {
     gives: Option<Option<Ty>>,
     returned: bool,
     loops: Vec<Loop>,
+    /// What each loop in this function already lost on the way to its next turn, by line and column.
+    lost: BTreeMap<(u32, u32), Sure>,
     /// It says `goal = foe.health`. See `ir::Program::names_parts`.
     names_part: bool,
 }
@@ -712,6 +714,7 @@ impl<'a> Checker<'a> {
             gives: None,
             returned: false,
             loops: vec![],
+            lost: BTreeMap::new(),
             names_part: false,
         };
         if f.kind == FunKind::On {
@@ -1083,7 +1086,7 @@ impl<'a> Checker<'a> {
                     b.lent.clear()
                 }
                 let (mut is_not, mut after) = (vec![], Sure::default());
-                let ((pre, x, body), leaves) = self.again(b, |c2, b| {
+                let ((pre, x, body), leaves) = self.again(b, s.at, |c2, b| {
                     let mut pre = vec![];
                     let (x, (is, not)) = c2.condition(b, c, &mut pre)?;
                     is_not = not;
@@ -1106,7 +1109,7 @@ impl<'a> Checker<'a> {
                 if has(body, &|s| matches!(s, St::Wait(_))) {
                     b.lent.clear()
                 }
-                let ((item, body), _) = self.again(b, |c, b| {
+                let ((item, body), _) = self.again(b, s.at, |c, b| {
                     let item = b.declare(c, n, Ty::Num(0, 0), s.at)?;
                     let body = c.block(b, body)?;
                     b.vars.pop();
@@ -1137,7 +1140,7 @@ impl<'a> Checker<'a> {
                         if let Ty::Part(t) = *t {
                             let (list, names) = b.lend(g, out, line);
                             let (item, body) = self
-                                .again(b, |c, b| {
+                                .again(b, s.at, |c, b| {
                                     let item = b.declare(c, n, Ty::Item(t.clone()), s.at)?;
                                     b.lent.insert(item, (list.clone(), names.clone()));
                                     let body = c.block(b, body)?;
@@ -1159,7 +1162,7 @@ impl<'a> Checker<'a> {
                     self.asks(&ty, s.at)?
                 }
                 let kinds = self.kinds_of(&ty);
-                let ((item, body), _) = self.again(b, |c, b| {
+                let ((item, body), _) = self.again(b, s.at, |c, b| {
                     let item = b.declare(c, n, ty.clone(), s.at)?;
                     if let Ty::Link(_) = ty {
                         b.here.insert(n.to_string());
@@ -1284,11 +1287,28 @@ impl<'a> Checker<'a> {
     fn again<T>(
         &mut self,
         b: &mut Body<'a>,
+        at: At,
         mut one: impl FnMut(&mut Self, &mut Body<'a>) -> Res<T>,
     ) -> Res<(T, bool)> {
+        // An outer loop can only take certainties away. Start without what this loop has already lost,
+        // but check the body again: it may lose more now. A break affects only the way out.
+        let key = (at.line, at.col);
+        #[cfg(test)]
+        if loop_tests::FROM_SCRATCH.get() {
+            b.lost.clear();
+        }
+        if let Some((here, needed)) = b.lost.get(&key) {
+            b.here.retain(|h| !here.contains(h));
+            b.needed.retain(|h| !needed.contains(h));
+        }
         loop {
+            // The notes for inner loops survive a retry. Keep them out of the copy we roll back to.
+            let lost = std::mem::take(&mut b.lost);
             let mut start = b.clone();
+            b.lost = lost;
             b.loops.push(Loop::default());
+            #[cfg(test)]
+            loop_tests::PASSES.set(loop_tests::PASSES.get() + 1);
             let done = one(self, b)?;
             let mut l = b.loops.pop().expect("loop");
             if !b.returned {
@@ -1300,6 +1320,12 @@ impl<'a> Checker<'a> {
                 start.needed.retain(|h| needed.contains(h))
             }
             if (&was.0, &was.1) != (&start.here, &start.needed) {
+                if !b.loops.is_empty() {
+                    let (here, needed) = b.lost.entry(key).or_default();
+                    here.extend(was.0.difference(&start.here).cloned());
+                    needed.extend(was.1.difference(&start.needed).cloned());
+                }
+                start.lost = std::mem::take(&mut b.lost);
                 *b = start;
                 continue;
             }
@@ -1307,6 +1333,9 @@ impl<'a> Checker<'a> {
             for (here, needed) in &l.left {
                 b.here.retain(|h| here.contains(h));
                 b.needed.retain(|h| needed.contains(h))
+            }
+            if b.loops.is_empty() {
+                b.lost.clear();
             }
             b.returned = false;
             return Ok((done, !l.left.is_empty()));
@@ -2208,4 +2237,100 @@ fn constant(x: &Expr, tuning: &[(Name, Ty, ir::Expr)]) -> Res<(Ty, ir::Expr)> {
         return fail("this is not a number", x.at);
     }
     Ok(r)
+}
+
+#[cfg(test)]
+mod loop_tests {
+    use super::{Res, check};
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static FROM_SCRATCH: Cell<bool> = const { Cell::new(false) };
+        pub(super) static PASSES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    fn run(src: &str, fresh: bool) -> (Res<String>, usize) {
+        PASSES.set(0);
+        FROM_SCRATCH.set(fresh);
+        let result = check(src).map(|p| crate::c::write(&p, "loops.jk"));
+        FROM_SCRATCH.set(false);
+        (result, PASSES.get())
+    }
+
+    #[test]
+    fn losing_a_link_at_each_depth_does_not_double_the_work() {
+        // Start small so even a regression fails promptly. Count checks instead of timing the machine.
+        for n in [5, 10, 21, 49] {
+            let enter = "if peer { while peer {\n".repeat(n);
+            let leave = "peer = none\n} }\n".repeat(n);
+            let src = format!("object A {{\n peer: A?\n on update {{\n{enter}{leave} }}\n}}");
+            let (got, passes) = run(&src, false);
+            assert!(got.is_ok(), "{n}: {got:?}");
+            assert!((n..=n * (n + 3) / 2).contains(&passes), "{n} loops took {passes} passes");
+            if n <= 10 {
+                let (old, before) = run(&src, true);
+                assert_eq!(before, (2 << n) - 2);
+                assert_eq!(got, old);
+            }
+        }
+    }
+
+    #[test]
+    fn retrying_an_outer_loop_gives_the_same_code_or_the_same_error() {
+        let game = "part P { x = 0 }
+object A {
+    a: A?
+    b: A?
+    n = 0
+    xs: list of A
+    ps: list of P
+    on update {
+        if a and b {
+            for each i in 1 to 2 {
+                if a { LOOP { BODY } }
+                b = none
+            }
+        }
+    }
+}";
+        let heads = ["while a", "for each j in 1 to 2", "for each j in all(A)", "for each j in xs", "for each j in ps"];
+        for head in heads {
+            for (body, ok) in [
+                ("a = none", true),
+                ("a = none\n continue", true),
+                ("a.n += 1\n a = none\n break", true),
+                ("b.n += 1\n a = none", false),
+            ] {
+                let src = game.replace("LOOP", head).replace("BODY", body);
+                let (got, _) = run(&src, false);
+                assert_eq!(got.is_ok(), ok, "{src}: {got:?}");
+                assert_eq!(got, run(&src, true).0, "{src}");
+            }
+        }
+    }
+
+    #[test]
+    fn replacing_a_needed_link_loses_the_guarantee_after_a_wait() {
+        let game = "object A {
+    a: A?
+    n = 0
+    task watch() {
+        let peer = a
+        needs a
+        for each i in 1 to 2 {
+            needs peer
+            for each j in 1 to 2 { peer = make A }
+            CHECK
+            wait 1s
+            peer.n += 1
+        }
+    }
+}";
+        for instruction in ["", "needs peer"] {
+            let src = game.replace("CHECK", instruction);
+            let (got, _) = run(&src, false);
+            assert_eq!(got.is_ok(), !instruction.is_empty(), "{src}: {got:?}");
+            assert_eq!(got, run(&src, true).0);
+        }
+    }
 }
