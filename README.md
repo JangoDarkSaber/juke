@@ -193,10 +193,9 @@ game.jk ─▶ compiler ─▶ C ─┐
 
 ## Roadmap
 
-1. **Benchmarks** against C++ and Rust, in an everyday version and in one that is laid out for the job
-2. **Compiler optimization**, beginning with the layout of data
-3. **Modules and libraries**: several files, imports, public and private, C libraries, a standard library in Juke, packages
-4. **Finer control over memory and hardware**, step by step
+1. **Modules and libraries**: several files, imports, public and private, C libraries, a standard library in Juke, packages
+2. **More compiler optimization**, beginning with the layout of data
+3. **Finer control over memory and hardware**, step by step
 
 None of this exists yet. The aim is a language that a whole game engine can be written in, and that is still approachable enough for everyday gameplay. [docs/roadmap.md](docs/roadmap.md) has the details.
 

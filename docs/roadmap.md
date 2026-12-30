@@ -12,6 +12,8 @@
 
 ## Modules and libraries
 
+**Decided:** a module is one `.jk` file. There are no header files, and nothing is written down twice to declare it. What a file keeps to itself, it says in the file itself.
+
 In this order. Each step is at least one change of its own, and [the architecture review](architecture-review.md) has the reasons.
 
 | Step | What it brings | What has to be settled first |
