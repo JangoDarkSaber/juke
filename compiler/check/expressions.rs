@@ -1,10 +1,10 @@
 //! Expressions to the form: what they are, where that is kept, and what has to be done before.
 use super::here::all_sets;
-use super::library::{how_to_use, use_list};
+use super::library::{BUILT, how_to_use, use_list};
 use super::places::once;
 use super::types::{Ty, one};
-use super::{BUILT, Body, Checker, FIXED, Got, ITEM, Lent, Pre, Seat};
-use crate::ir::{self, Act, First, Op, Place, Role, Who};
+use super::{Body, Call, Checker, FIXED, Got, ITEM, Lent, Pre, Seat};
+use crate::ir::{self, First, Op, Place, Role, Who};
 use crate::syntax::{At, Ex, Expr, FunKind, Name, Res, Type, fail, worth};
 
 impl<'a> Checker<'a> {
@@ -488,172 +488,24 @@ impl<'a> Checker<'a> {
         use ir::Expr as I;
         let Ex::Call(f, args) = &x.kind else { unreachable!() };
         let (line, at) = (x.at.line, x.at);
-        let act = |out: &mut Pre, a| out.push(ir::Stmt { line, kind: ir::St::Do(a) });
-        const PLAIN: Ty = Ty::Num(0, 0);
-        const TIME: Ty = Ty::Num(0, 1);
         if let Ex::Name(n) = &f.kind
             && BUILT.contains(&&**n)
         {
-            let one = |c: &mut Self, b: &mut Body<'a>, out: &mut Pre| -> Res<Vec<Got>> {
-                let mut got: Vec<Got> = vec![];
-                for x in args {
-                    let n = out.len();
-                    let g = c.value(b, x, out)?;
-                    got.iter_mut().for_each(|o| b.keep_order(o, out, n, line));
-                    got.push(g)
-                }
-                Ok(got)
-            };
-            let got = one(self, b, out)?;
-            let same = |i: usize, j: usize| got[i].ty == got[j].ty;
-            let bx = |i: usize| Box::new(got[i].x.clone());
-            let num = |t: &Ty| matches!(t, Ty::Num(..));
-            let all: Vec<I> = got.iter().map(|g| g.x.clone()).collect();
-            return Ok(Some(match (&**n, got.len()) {
-                ("min", 2) if num(&got[0].ty) && same(0, 1) => Got::new(got[0].ty.clone(), I::Min(bx(0), bx(1))),
-                ("max", 2) if num(&got[0].ty) && same(0, 1) => Got::new(got[0].ty.clone(), I::Max(bx(0), bx(1))),
-                ("lerp", 3) if same(0, 1) && got[2].ty == PLAIN && num(&got[0].ty) => {
-                    Got::new(got[0].ty.clone(), I::Lerp(Box::new(all.try_into().expect("three"))))
-                }
-                ("lerp", 3) if same(0, 1) && got[2].ty == PLAIN && matches!(got[0].ty, Ty::Vec(..)) => {
-                    Got::new(got[0].ty.clone(), I::LerpVec(Box::new(all.try_into().expect("three"))))
-                }
-                ("vec", 3) if same(0, 1) && same(1, 2) && num(&got[0].ty) => {
-                    let Ty::Num(m, s) = got[0].ty else { unreachable!() };
-                    Got::new(Ty::Vec(m, s), I::Vec(Box::new(all.try_into().expect("three"))))
-                }
-                ("say", 1) if got[0].ty == Ty::Text => {
-                    act(out, Act::Say(all[0].clone()));
-                    return Ok(None);
-                }
-                ("cue", 1) if got[0].ty == Ty::Text => {
-                    act(out, Act::Cue(all[0].clone()));
-                    return Ok(None);
-                }
-                _ => {
-                    let how = match &**n {
-                        "min" | "max" => "two numbers of the same kind",
-                        "lerp" => "two values of the same kind and a plain number",
-                        "vec" => "three numbers of the same kind",
-                        "say" | "cue" => "a text",
-                        "all" => return fail("write all(Gem).count, or go through them with for each", at),
-                        _ => return fail(format!("{n} cannot be called"), at),
-                    };
-                    return fail(format!("{n} takes {how}"), at);
-                }
-            }));
+            return self.built_in(b, &Call { n, args, at, wanted }, out);
         }
         let mut on_got = None;
         if let Ex::Dot(on, n) = &f.kind {
-            // what the library can do
             let mut g = self.expr(b, on, out)?;
-            if let Ty::Vec(..) = g.ty {
-                b.settle(&mut g, out, on.at.line);
-                self.args(b, n, args, &[], at, out)?;
-                return Ok(Some(match &**n {
-                    "is_zero" => Got::new(Ty::Bool, I::IsZero(Box::new(g.x))),
-                    "normalized" => Got::new(Ty::Vec(0, 0), I::Normalized(Box::new(g.x))),
-                    "length" => {
-                        let Ty::Vec(m, s) = g.ty else { unreachable!() };
-                        Got::new(Ty::Num(m, s), I::Far(Box::new(g.x)))
-                    }
-                    _ => return fail(format!("{} has no function called {n}", g.ty.show()), at),
-                }));
+            let call = Call { n, args, at, wanted };
+            match g.ty.clone() {
+                Ty::Vec(..) => {
+                    b.settle(&mut g, out, on.at.line);
+                    return self.on_vector(b, g, &call, out);
+                }
+                Ty::List(of) => return self.on_list(b, (g, of), &call, out),
+                Ty::Lib(l) => return self.on_library(b, (g, l), &call, out),
+                _ => on_got = Some(g),
             }
-            if let Ty::List(of) = g.ty.clone() {
-                let is_part = matches!(*of, Ty::Part(_));
-                let how = use_list(&g.ty);
-                let want: &[Ty] = match &**n {
-                    "add" if is_part => {
-                        let (Ty::Part(t), [x]) = (&*of, &args[..]) else {
-                            return fail(format!("add takes 1 value, not {}", args.len()), at);
-                        };
-                        if wanted {
-                            return fail("add gives nothing back", at);
-                        }
-                        let (list, _) = b.lend(g, out, line);
-                        let values = self.whole(b, t, x, out)?;
-                        out.push(ir::Stmt { line, kind: ir::St::PutItem { list, at: None, values } });
-                        return Ok(None);
-                    }
-                    "remove" | "has" if is_part => {
-                        return fail(format!("a list of parts has no function called {n}. {how}"), at);
-                    }
-                    "add" | "remove" | "has" => &[*of],
-                    "clear" => &[],
-                    "resize" if !matches!(*of, Ty::Link(_)) => &[PLAIN],
-                    _ => return fail(format!("a list has no function called {n}. {how}"), at),
-                };
-                let place = g.place.expect("place");
-                let mut args = self.args(b, n, args, want, at, out)?;
-                if &**n == "has" {
-                    return Ok(Some(Got::new(Ty::Bool, I::Has(place, Box::new(args.remove(0))))));
-                }
-                if wanted {
-                    return fail(format!("{n} gives nothing back"), at);
-                }
-                act(
-                    out,
-                    match &**n {
-                        "add" => Act::Add(place, args.remove(0)),
-                        "remove" => Act::Remove(place, args.remove(0)),
-                        "resize" => Act::Resize(place, args.remove(0)),
-                        _ => Act::Empty(place),
-                    },
-                );
-                return Ok(None);
-            }
-            if let Ty::Lib(l) = g.ty {
-                let place = g.place.expect("place");
-                let want: &[Ty] = match (l, &**n) {
-                    ("Stopwatch", "restart" | "clear") | ("Countdown", "finished") | ("Flag", "hold" | "is_on") => &[],
-                    ("Boost", "amount") => &[],
-                    ("Stopwatch", "within") | ("Countdown", "start") => &[TIME],
-                    ("Boost", "add") => &[Ty::Text, PLAIN, TIME],
-                    ("Boost", "hold") => &[Ty::Text, PLAIN],
-                    ("Body", "run") => &[Ty::Vec(1, -1)],
-                    ("Body", "slide") => return fail("slide takes time. Write \"wait\" in front of it", at),
-                    _ => {
-                        return fail(
-                            format!("{} has no function called {n}. Use it with {}", one(l), how_to_use(l)),
-                            at,
-                        );
-                    }
-                };
-                let args = self.args(b, n, args, want, at, out)?;
-                if &**n == "hold" && b.fun.kind != FunKind::Task {
-                    return fail("hold lasts until the task ends, so it only works in a task", at);
-                }
-                let mut a = args.into_iter();
-                let mut arg = || a.next().expect("argument");
-                let read = |x| Ok(Some(Got::new(if &**n == "amount" { PLAIN } else { Ty::Bool }, x)));
-                let name = |x: I| match x {
-                    I::Text(t) => Ok(t),
-                    _ => fail("the name of an effect has to be written here", at),
-                };
-                let a = match &**n {
-                    "within" => return read(I::Within(place, Box::new(arg()))),
-                    "finished" => return read(I::Finished(place)),
-                    "is_on" => return read(I::IsOn(place)),
-                    "amount" => return read(I::Amount(place)),
-                    "restart" => Act::Restart(place),
-                    "clear" => Act::Clear(place),
-                    "start" => Act::Countdown(place, arg()),
-                    "add" => Act::AddBoost(place, name(arg())?, arg(), arg()),
-                    "hold" if l == "Boost" => Act::HoldBoost(place, name(arg())?, arg()),
-                    "hold" => Act::Hold(place),
-                    _ => {
-                        self.moves(&place, out, line);
-                        Act::Run(place, arg())
-                    }
-                };
-                if wanted {
-                    return fail(format!("{n} gives nothing back"), at);
-                }
-                act(out, a);
-                return Ok(None);
-            }
-            on_got = Some(g)
         }
         let (who, seats, n, item) = self.target(b, f, on_got, out)?;
         let (mut funs, mut params, mut gives) = (vec![], vec![], None);

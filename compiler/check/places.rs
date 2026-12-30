@@ -1,6 +1,6 @@
 //! Where values are kept: a column for every field of an object and of its parts, and the fields of parts in lists. And what
 //! is in there first.
-use super::types::{Ty, one};
+use super::types::Ty;
 use super::{Checker, ITEM, Known};
 use crate::ir::{self, First, Role, Store};
 use crate::syntax::{At, Ex, Expr, FunKind, Name, Res, Thing, fail, worth};
@@ -65,30 +65,7 @@ impl<'a> Checker<'a> {
                 continue;
             }
             if let Ty::Lib(l) = ty {
-                if let Some(v) = &f.value {
-                    return fail(format!("{} starts by itself, so it needs no value", one(l)), v.at);
-                }
-                if matches!(l, "Body" | "Input") && self.fields.iter().any(|(k2, f)| k2.0 == k && f.ty == ty) {
-                    return fail(format!("{} already has {}", self.kinds[k], one(l)), f.at);
-                }
-                self.library(k, &full, l, f.at)?;
-                for (n, x) in &f.given {
-                    let (got, v) = constant(x, &tuning)?;
-                    let ir::Expr::Num(first) = v else { return fail("a number is needed here", x.at) };
-                    let (role, want) = match &**n {
-                        "radius" => (Role::Radius, Ty::Num(1, 0)),
-                        "gravity" => (Role::Gravity, Ty::Num(1, -2)),
-                        _ => return fail(format!("a Body can be given its radius and its gravity, but not {n}"), x.at),
-                    };
-                    if got != want {
-                        return fail(format!("{n} is {}, but this is {}", want.show(), got.show()), x.at);
-                    }
-                    for c in self.out.kinds[k].columns.iter_mut() {
-                        if c.role == role || role == Role::Gravity && c.role == Role::Moves {
-                            c.first = if c.role == Role::Moves { First::Bool(true) } else { First::Num(first) }
-                        }
-                    }
-                }
+                self.library_field(k, f, &full, l, &tuning)?;
                 continue;
             }
             let first = match &f.value {
@@ -241,7 +218,7 @@ pub(super) fn once(given: &[(Name, Expr)]) -> Res<()> {
     Ok(())
 }
 /// A value that is known while compiling. Tuning values further up may be used.
-fn constant(x: &Expr, tuning: &[(Name, Ty, ir::Expr)]) -> Res<(Ty, ir::Expr)> {
+pub(super) fn constant(x: &Expr, tuning: &[(Name, Ty, ir::Expr)]) -> Res<(Ty, ir::Expr)> {
     use ir::Expr as I;
     let num = |x: &Expr| match constant(x, tuning)? {
         (Ty::Num(m, s), I::Num(v)) => Ok((m, s, v)),

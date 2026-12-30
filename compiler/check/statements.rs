@@ -2,7 +2,7 @@
 use super::expressions::text;
 use super::library::{how_to_use, use_list};
 use super::types::{Ty, one};
-use super::{Body, Checker, Got, Pre, Sure, key_name};
+use super::{Body, Call, Checker, Got, Pre, Sure, key_name};
 use crate::ir::{self, Act, Op, Place, Role, Who};
 use crate::syntax::{Ex, Expr, FunKind, Name, Over, Res, St, Stmt, fail};
 
@@ -196,19 +196,9 @@ impl<'a> Checker<'a> {
                     && let Ex::Dot(on, name) = &f.kind
                     && &**name == "slide"
                 {
-                    let body = self.expr(b, on, out)?;
-                    let (Ty::Lib("Body"), Some(place)) = (&body.ty, &body.place) else {
-                        return fail("only a Body can slide", x.at);
-                    };
-                    if !matches!(place.who, Who::Me) {
-                        return fail("a task can only slide the body of its own object", x.at);
-                    }
-                    let first = place.at[0].1;
-                    let args = self.args(b, name, args, &[Ty::Vec(1, 0), Ty::Num(0, 1)], x.at, out)?;
-                    let [distance, time]: [ir::Expr; 2] = args.try_into().expect("two");
-                    let state = [ir::Ty::Count, ir::Ty::Count, ir::Ty::Vec, ir::Ty::Num, ir::Ty::Num]
-                        .map(|t| b.local("slide", t));
-                    put(out, ir::St::Slide { distance, time, body: first, state })
+                    let call = Call { n: name, args, at: x.at, wanted: false };
+                    let slide = self.slide(b, on, &call, out)?;
+                    put(out, slide)
                 } else {
                     let v = self.value(b, x, out)?;
                     self.fits(&Ty::Num(0, 1), &v.ty, x.at, "wait")?;

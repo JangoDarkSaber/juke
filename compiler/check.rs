@@ -7,7 +7,7 @@
 use crate::files::{Files, in_order};
 use crate::ir::{self, First, Place, Role};
 use crate::room::{DEEPEST, with_room};
-use crate::syntax::{At, Fun, FunKind, Name, Res, Thing, fail};
+use crate::syntax::{At, Expr, Fun, FunKind, Name, Res, Thing, fail};
 use crate::{facts, identity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -17,7 +17,7 @@ mod library;
 mod places;
 mod statements;
 mod types;
-use library::LIB;
+use library::{BUILT, LIB};
 use types::{Ty, named, one};
 
 /// Where the code is: an object, a part that some object has, or a part in a list that some object has.
@@ -122,6 +122,15 @@ impl Got {
     }
 }
 type Pre = Vec<ir::Stmt>;
+/// A call of something that Juke brings with it, as the code has it.
+#[derive(Clone, Copy)]
+struct Call<'c> {
+    n: &'c Name,
+    args: &'c [Expr],
+    at: At,
+    /// Whether somebody asks for what it gives back.
+    wanted: bool,
+}
 
 /// A game in one file, or in several.
 pub fn check(files: impl Into<Files>) -> Res<ir::Program> {
@@ -235,9 +244,8 @@ fn look_through(tree: &[Thing], all: &str) -> Res<ir::Program> {
     facts::find(&mut out);
     Ok(out)
 }
-/// Names that always mean the same. The functions are only taken as functions: a field can be called `max`.
+/// Names that always mean the same.
 const FIXED: [&str; 6] = ["self", "owner", "true", "false", "none", "dt"];
-const BUILT: [&str; 7] = ["min", "max", "lerp", "vec", "say", "cue", "all"];
 
 impl<'a> Checker<'a> {
     /// Checks a function for one object, the first time that something asks for it.
