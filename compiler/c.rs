@@ -248,17 +248,32 @@ fn stored(s: Store) -> &'static str {
     }
 }
 /// What the runtime calls it.
-fn code(s: Store) -> u8 {
+fn code(s: Store) -> &'static str {
     match s {
-        Store::Num => 0,
-        Store::Bool => 1,
-        Store::Link => 2,
-        Store::Tick => 3,
-        Store::Effects => 4,
-        Store::Nums => 5,
-        Store::Vecs => 6,
-        Store::Links => 7,
-        Store::Parts(_) => 8,
+        Store::Num => "V_NUM",
+        Store::Bool => "V_BOOL",
+        Store::Link => "V_LINK",
+        Store::Tick => "V_TICK",
+        Store::Effects => "V_LIST",
+        Store::Nums => "V_NUMS",
+        Store::Vecs => "V_VECS",
+        Store::Links => "V_LINKS",
+        Store::Parts(_) => "V_PARTS",
+    }
+}
+fn role(r: Role) -> &'static str {
+    match r {
+        Role::Own => "V_OWN",
+        Role::Velocity => "V_VELOCITY",
+        Role::Gravity => "V_GRAVITY",
+        Role::Ground => "V_GROUND",
+        Role::Push => "V_PUSH",
+        Role::Moves => "V_MOVES",
+        Role::Place => "V_PLACE",
+        Role::Radius => "V_RADIUS",
+        Role::Direction => "V_DIRECTION",
+        Role::Jump => "V_JUMP",
+        Role::Dash => "V_DASH",
     }
 }
 /// Up to here, every whole number is a number of its own.
@@ -926,10 +941,11 @@ impl C<'_> {
             St::Count { from, to, state, body } => {
                 if let (Expr::Num(v), 0) = (from, set_in(body, state[0]))
                     && v.fract() == 0.0
-                    && v.abs() < 1e6
+                    && v.abs() < facts::MOST_TURNS as f32
                 {
-                    // no step has more turns than this, and most loops say themselves how far they go
-                    let most = if let Expr::Num(to) = to { to.abs().min(1e6) as i64 + 1 } else { 1_000_000 };
+                    // most loops say themselves how far they go
+                    let most = facts::MOST_TURNS;
+                    let most = if let Expr::Num(to) = to { to.abs().min(most as f32) as i64 + 1 } else { most };
                     let how = format!("({} + {})", *v as i64, self.local(state[3]));
                     self.whole.insert(state[0], (how, v.abs() as i64 + most));
                 }
@@ -1645,7 +1661,7 @@ impl C<'_> {
                     o,
                     "    {{ {name}, {shown}, {}, {}, {}, {}, {first}, {tick}{} }},",
                     code(c.store),
-                    c.role as u8,
+                    role(c.role),
                     c.tuning as u8,
                     c.line,
                     if let Store::Parts(r) = c.store { format!(", &rows{r}") } else { String::new() }

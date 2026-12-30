@@ -142,6 +142,8 @@ It is right today, because no other word looks like these. If one were missing, 
 
 `c.rs` writes the kinds of values and the roles of fields as numbers, and `juke_rt.h` has the same numbers as names. `world.rs` repeats 5 structures and 25 functions of the runtime. Nothing checks that they are the same. This was recommended last time, and is still open. A few lines are enough: the C that is generated checks the numbers, and the runtime hands over its sizes when it is loaded.
 
+**This is done, and shorter.** The C that is generated has the names now, so there are no numbers left to agree on. When the runtime is compiled, the C compiler also gets a line for each structure, field, number and limit that Rust takes for granted, and stops if one of them is not the same. Only the types of the functions are still written down twice.
+
 One more of this kind: a kind's name has room for 63 letters in the runtime, and a longer one is cut off without a word. Names have 40 at most, so that is enough today. With the name of a module in front, it would not be.
 
 ### 10. The host can change how a game goes

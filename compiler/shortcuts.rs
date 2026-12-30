@@ -327,7 +327,7 @@ impl Sifter<'_> {
     fn whole_list<'s>(&self, s: &'s St) -> Option<(&'s Place, usize)> {
         let St::Count { from: Expr::Num(from), to: Expr::Bin(Op::Sub, all, one), state, .. } = s else { return None };
         let (Expr::Length(list), Expr::Num(1.0)) = (&**all, &**one) else { return None };
-        let whole = *from >= 0.0 && *from < 1e6 && from.fract() == 0.0;
+        let whole = *from >= 0.0 && *from < facts::MOST_TURNS as f32 && from.fract() == 0.0;
         let is_mine = matches!(list.who, Who::Me)
             && matches!(self.p.kinds[list.at[0].0].columns[list.at[0].1].store, Store::Parts(_) | Store::Nums);
         (whole && is_mine).then_some((list, state[0]))
