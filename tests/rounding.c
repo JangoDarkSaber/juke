@@ -74,12 +74,18 @@ static int clock_case(int hz, int mode, uint32_t expected, uint64_t *hash) {
     CHECK_CLOCK(vr_tick(w, NULL, 0) && HOST_OK);
     CHECK_CLOCK(vr_message(w, 0, &message) && message.is_fault && strstr(message.text, "fault on purpose"));
     CHECK_CLOCK(vr_tick_noting(w, NULL, 0, &raised) && raised == FE_DIVBYZERO && HOST_OK);
-    CHECK_CLOCK(vr_set_list(w, who, "items.x", xs, 1) && vr_adopt(w, &next, &why));
+    CHECK_CLOCK(vr_set_list(w, who, "items.x", xs, 1));
+    CHECK_CLOCK(HOST_OK);
+    CHECK_CLOCK(vr_adopt(w, &next, &why));
+    CHECK_CLOCK(HOST_OK);
     CHECK_CLOCK(vr_set_list(w, who, "items.x", xs, 2));
+    CHECK_CLOCK(HOST_OK);
     const void *items = vr_list(w, who, "items.tiny", &store, &n);
     CHECK_CLOCK(items && store == V_NUM && n == 2);
     memcpy(bits, items, sizeof bits);
-    CHECK_CLOCK(bits[0] == 1 && bits[1] == 1 && HOST_OK);
+    CHECK_CLOCK(bits[0] == 1); /* item migrated during the edit */
+    CHECK_CLOCK(bits[1] == 1); /* item added after the edit */
+    CHECK_CLOCK(HOST_OK);
     *hash = vr_hash(w);
     /* A signalling NaN in host data has the same hash as a quiet one and must not raise a host exception. */
     elapsed = vr_field(w, who, "elapsed", &store);
