@@ -1,7 +1,8 @@
 //! Text to a syntax tree. Nothing here knows about types, and nothing about C.
-use std::rc::Rc;
+use crate::room::with_room;
+use std::sync::Arc;
 
-pub type Name = Rc<str>;
+pub type Name = Arc<str>;
 #[derive(Clone, Copy, Default, PartialEq, Debug)]
 pub struct At {
     pub line: u32,
@@ -196,11 +197,17 @@ struct Parser {
     toks: Vec<(Tok, At)>,
     i: usize,
     depth: u32,
+    /// How many things have been strung together since the last statement or field, with `+`, a dot or anything else.
+    terms: u32,
 }
 const MAX_DEPTH: u32 = 100;
+const MAX_TERMS: u32 = 1000;
 
 pub fn parse(src: &str) -> Res<Vec<Thing>> {
-    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0 };
+    with_room(|| tree(src))
+}
+pub(crate) fn tree(src: &str) -> Res<Vec<Thing>> {
+    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0, terms: 0 };
     let mut out = vec![];
     loop {
         p.lines();
@@ -373,6 +380,7 @@ impl Parser {
         })
     }
     fn end_of_line(&mut self) -> Res<()> {
+        self.terms = 0;
         if matches!(self.tok(), Tok::Line | Tok::End) || self.is("}") {
             Ok(())
         } else {
@@ -396,6 +404,11 @@ impl Parser {
     fn deeper(&mut self) -> Res<()> {
         self.depth += 1;
         if self.depth > MAX_DEPTH { fail("this is nested too deeply", self.at()) } else { Ok(()) }
+    }
+    /// Each one is inside of the next: `a.b.c` is a dot behind another dot.
+    fn term(&mut self, at: At) -> Res<()> {
+        self.terms += 1;
+        if self.terms > MAX_TERMS { fail("this has too many terms", at) } else { Ok(()) }
     }
     fn stmt(&mut self) -> Res<Stmt> {
         let at = self.at();
@@ -505,6 +518,7 @@ impl Parser {
             if terms > 100 {
                 return fail("this has too many terms", at);
             }
+            self.term(at)?;
             let b = self.binary(level + 1)?;
             a = Expr { at, kind: Ex::Bin(op, Box::new(a), Box::new(b)) }
         }
@@ -550,6 +564,7 @@ impl Parser {
                 self.depth -= 1;
                 return Ok(x);
             }
+            self.term(at)?
         }
     }
 }

@@ -1,6 +1,7 @@
 //! The syntax tree to the intermediate form: names, types, units, and who may be gone.
 use crate::ir::{self, Act, First, Op, Place, Role, Store, Who};
-use crate::syntax::{At, Ex, Expr, Fun, FunKind, Name, Over, Res, St, Stmt, Thing, Type, fail, parse, worth};
+use crate::room::{DEEPEST, with_room};
+use crate::syntax::{At, Ex, Expr, Fun, FunKind, Name, Over, Res, St, Stmt, Thing, Type, fail, tree, worth};
 use crate::{facts, identity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -139,6 +140,12 @@ struct Checker<'a> {
     out: ir::Program,
     done: BTreeMap<(Seat, Name), (usize, Option<Ty>)>,
     busy: Vec<(Seat, Name)>,
+    /// How many blocks and brackets we are in, with those of everybody who has called.
+    deep: u32,
+    /// The most that this has been in the function that we are in, with everything that it calls.
+    deepest: u32,
+    /// How deep each function goes, by its number. That is known once we have been through it.
+    depth_of: Vec<u32>,
     /// Link fields that a call can change, by the function number that goes into the call.
     sets: BTreeMap<usize, Names>,
 }
@@ -316,7 +323,10 @@ impl Got {
 type Pre = Vec<ir::Stmt>;
 
 pub fn check(src: &str) -> Res<ir::Program> {
-    let tree = parse(src)?;
+    with_room(|| look_at(src))
+}
+fn look_at(src: &str) -> Res<ir::Program> {
+    let tree = tree(src)?;
     if tree.iter().all(|t| t.is_part) {
         // half-saved files look like this, and taking one would empty the level
         return fail("there is no object in this file", At { line: 1, col: 1 });
@@ -331,6 +341,9 @@ pub fn check(src: &str) -> Res<ir::Program> {
         out: ir::Program { id: identity::id(&tree), ..Default::default() },
         done: BTreeMap::new(),
         busy: vec![],
+        deep: 0,
+        deepest: 0,
+        depth_of: vec![],
         sets: BTreeMap::new(),
     };
     for t in &tree {
@@ -717,10 +730,13 @@ impl<'a> Checker<'a> {
     /// Checks a function for one object, the first time that something asks for it.
     fn function(&mut self, seat: &Seat, f: &'a Fun, at: At) -> Res<(usize, Option<Ty>)> {
         let key = (seat.clone(), key_name(f));
-        if let Some((id, gives)) = self.done.get(&key) {
-            return Ok((*id, gives.clone()));
+        if let Some((id, gives)) = self.done.get(&key).cloned() {
+            self.goes_to(self.deep + self.depth_of[id], at)?;
+            return Ok((id, gives));
         }
         let id = self.out.funs.len();
+        self.depth_of.push(0);
+        let (from, before) = (self.deep, std::mem::replace(&mut self.deepest, self.deep));
         let name = format!("{}.{}{}", self.kinds[seat.kind], seat.prefix, f.name);
         let is_task = f.kind == FunKind::Task;
         self.out.funs.push(ir::Fun {
@@ -787,6 +803,8 @@ impl<'a> Checker<'a> {
             return fail(format!("{} gives something back in one place, so it has to in every other", f.name), at);
         }
         self.busy.pop();
+        self.depth_of[id] = self.deepest - from;
+        self.deepest = self.deepest.max(before);
         let fun = &mut self.out.funs[id];
         fun.gives = gives.as_ref().map(Ty::ir);
         fun.locals = b.locals;
@@ -832,10 +850,25 @@ impl<'a> Checker<'a> {
         }
     }
 
+    /// One more is inside of all the others. This does not have to be taken back if something is wrong, because then it ends.
+    fn deeper(&mut self, at: At) -> Res<()> {
+        self.deep += 1;
+        self.goes_to(self.deep, at)
+    }
+    fn goes_to(&mut self, deep: u32, at: At) -> Res<()> {
+        self.deepest = self.deepest.max(deep);
+        if deep > DEEPEST {
+            let what = "functions that call each other, with their blocks and brackets,";
+            return fail(format!("this is nested too deeply: {what} can go {DEEPEST} deep"), at);
+        }
+        Ok(())
+    }
     fn block(&mut self, b: &mut Body<'a>, all: &[Stmt]) -> Res<Vec<ir::Stmt>> {
         let vars = b.vars.len();
         let mut out = vec![];
         b.returned = false;
+        let Some(first) = all.first() else { return Ok(out) };
+        self.deeper(first.at)?;
         for s in all {
             if b.returned {
                 return fail("this line can never run", s.at);
@@ -843,6 +876,7 @@ impl<'a> Checker<'a> {
             self.stmt(b, s, &mut out)?
         }
         b.vars.truncate(vars);
+        self.deep -= 1;
         Ok(out)
     }
     fn stmt(&mut self, b: &mut Body<'a>, s: &Stmt, out: &mut Pre) -> Res<()> {
@@ -1488,6 +1522,12 @@ impl<'a> Checker<'a> {
         Ok(g)
     }
     fn expr(&mut self, b: &mut Body<'a>, x: &Expr, out: &mut Pre) -> Res<Got> {
+        self.deeper(x.at)?;
+        let got = self.got(b, x, out);
+        self.deep -= 1;
+        got
+    }
+    fn got(&mut self, b: &mut Body<'a>, x: &Expr, out: &mut Pre) -> Res<Got> {
         use ir::Expr as I;
         Ok(match &x.kind {
             Ex::Num(v, unit) => {
@@ -2284,7 +2324,7 @@ fn constant(x: &Expr, tuning: &[(Name, Ty, ir::Expr)]) -> Res<(Ty, ir::Expr)> {
 
 #[cfg(test)]
 mod loop_tests {
-    use super::{Res, check};
+    use super::{Res, look_at};
     use std::cell::Cell;
 
     thread_local! {
@@ -2295,7 +2335,8 @@ mod loop_tests {
     fn run(src: &str, fresh: bool) -> (Res<String>, usize) {
         PASSES.set(0);
         FROM_SCRATCH.set(fresh);
-        let result = check(src).map(|p| crate::c::write(&p, "loops.jk"));
+        // on this thread, because that is where the two above are
+        let result = look_at(src).map(|p| crate::c::write(&p, "loops.jk"));
         FROM_SCRATCH.set(false);
         (result, PASSES.get())
     }

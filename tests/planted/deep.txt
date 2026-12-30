@@ -1,0 +1,70 @@
+# Mistakes with programs that go deep (compiler/room.rs, and whoever counts how deep it goes). tests/planted.rs says how to read and
+# to run them.
+
+There is no limit
+compiler/check.rs, deep::functions_in_a_row_have_a_limit
+-        if deep > DEEPEST {
++        if deep > 2 * DEEPEST {
+
+A function that has been seen before is not deep
+compiler/check.rs, deep::functions_in_a_row_have_a_limit
+-        self.depth_of[id] = self.deepest - from;
++        self.depth_of[id] = from - from;
+
+What a function calls is forgotten when it goes on
+compiler/check.rs, deep::functions_in_a_row_have_a_limit
+-        self.deepest = self.deepest.max(before);
++        self.deepest = before;
+
+Blocks do not count
+compiler/check.rs, deep::functions_in_a_row_have_a_limit
+-        self.deeper(first.at)?;
++        let _ = first;
+
+What comes after is inside of what came before
+compiler/check.rs, deep::functions_in_a_row_have_a_limit
+-        let got = self.got(b, x, out);
+-        self.deep -= 1;
++        let got = self.got(b, x, out);
+
+Dots, calls and brackets behind each other have no limit
+compiler/syntax.rs, deep::nothing_is_too_deep_for_a_message
+-            self.term(at)?
+-        }
++            _ = at
++        }
+
+Terms in brackets are only counted within each of them
+compiler/syntax.rs, deep::nothing_is_too_deep_for_a_message
+-            self.term(at)?;
++            let _ = at;
+
+All terms in a function count together
+compiler/syntax.rs, deep::nothing_is_too_deep_for_a_message
+-        self.terms = 0;
++        self.terms += 0;
+
+The checker takes what the host has left
+compiler/check.rs, deep::functions_in_a_row_have_a_limit
+-    with_room(|| look_at(src))
++    look_at(src)
+
+The C is written with what the host has left
+compiler/c.rs, deep::every_part_of_the_compiler_brings_its_own_room
+-    with_room(|| whole(p, file))
++    whole(p, file)
+
+The text is read with what the host has left
+compiler/syntax.rs, deep::every_part_of_the_compiler_brings_its_own_room
+-    with_room(|| tree(src))
++    tree(src)
+
+The own stack is as small as any other
+compiler/room.rs, deep::functions_in_a_row_have_a_limit
+-        let it = Builder::new().stack_size(STACK).spawn_scoped(s, work).expect("a thread for the compiler");
++        let it = Builder::new().spawn_scoped(s, work).expect("a thread for the compiler");
+
+clang goes by its own limit
+compiler/toolchain.rs, deep::the_deepest_programs_run
+-        run.arg("-fbracket-depth=4096");
++        run.arg("-fbracket-depth=256");

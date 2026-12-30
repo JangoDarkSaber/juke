@@ -657,7 +657,7 @@ text       = '"' { any character but '"' and the end of the line } '"' .
 name       = letter { letter | digit } .        a letter is a to z, A to Z or _
 ```
 
-The last thing in a block needs no `LINE` before `}`. Code can be nested 100 deep, and at most 101 things can stand in a row with `+` and `-`, with `*` and `/`, with `and` or with `or` between them. The whole name of a field, such as `health.left`, has 80 characters at most.
+The last thing in a block needs no `LINE` before `}`. Code can be nested 100 deep, and at most 101 things can stand in a row with `+` and `-`, with `*` and `/`, with `and` or with `or` between them. Functions that call each other, with their blocks and brackets on the way, can go 500 deep. The same limits hold on every machine. The whole name of a field, such as `health.left`, has 80 characters at most.
 
 ## 20. What is not in the language
 
