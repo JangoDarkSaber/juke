@@ -69,8 +69,8 @@ runtime/juke_rt.c, identity::tasks_and_edits_go_by_it
 
 Nobody asks what a program was called before
 compiler/world.rs, replay::a_game_from_before_goes_the_same_way
--    if let Some(before) = how.called {
-+    if let Some(before) = how.called.filter(|_| false) {
+-    if let (Some(before), [(_, src)]) = (how.called, &files.0[..]) {
++    if let (Some(before), [(_, src)]) = (how.called.filter(|_| false), &files.0[..]) {
 
 Every loop over a list goes through a copy
 compiler/c.rs, identity::what_this_version_counts
@@ -95,12 +95,12 @@ runtime/juke_rt.c, lines::a_task_keeps_what_it_remembers
 
 They go over to another program as well
 compiler/world.rs, lines::only_the_same_program_is_the_same
--        self.src == other.src || self.id == other.id && written(self) == written(other)
+-        self.files == other.files || self.id == other.id && written(self) == written(other)
 +        self.id == other.id || written(self) != written(other)
 
 The numbers from before are not asked for
 compiler/world.rs, lines::a_game_from_before_goes_by_the_numbers_from_then
--        self.src == other.src || self.id == other.id && written(self) == written(other)
+-        self.files == other.files || self.id == other.id && written(self) == written(other)
 +        written(self) == written(other)
 
 # What messages and debuggers go by

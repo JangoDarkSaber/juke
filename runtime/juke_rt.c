@@ -811,9 +811,20 @@ static void clear_order(World *w) {
     for (int i = 0; i < w->order_count; i++) if (task(w, w->order[i])) w->order[n++] = w->order[i];
     w->order_count = n;
 }
-static void report(World *w, const char *name) {
+/* "line 9", or "line 9 of enemies.jk" if the game is in several files. */
+typedef struct Where { char text[160]; } Where;
+static Where where(const VGame *g, int line) {
+    Where to;
+    int i = g->file_count - 1;
+    while (i > 0 && g->files[i].before >= line) i--;
+    if (i < 0) snprintf(to.text, sizeof to.text, "line %d", line);
+    else snprintf(to.text, sizeof to.text, "line %d of %s", line - g->files[i].before, g->files[i].name);
+    whole_letters(to.text);
+    return to;
+}
+static void report(World *w, const VGame *g, const char *name) {
     char text[256];
-    snprintf(text, sizeof text, "%s stopped at line %d: %s", name, w->fault_line, w->why);
+    snprintf(text, sizeof text, "%s stopped at %s: %s", name, where(g, w->fault_line).text, w->why);
     whole_letters(text);
     note(w, 1, text);
 }
@@ -840,7 +851,7 @@ static void update(World *w) {
             undo_step(w);
             char name[128];
             snprintf(name, sizeof name, "%s.update", info->name);
-            report(w, name);
+            report(w, b->game, name);
             from = w->v.row + 1;
         }
         step(w, info->update_fails);
@@ -859,9 +870,9 @@ static void run_task(World *w, uint64_t id) {
         w->v.running = w->v.careful = w->in_step = 0;
         t = task(w, id);
         char why[256];
-        snprintf(why, sizeof why, "an error at line %d: %s", w->fault_line, w->why);
+        snprintf(why, sizeof why, "an error at %s: %s", where(t->bound->game, w->fault_line).text, w->why);
         explain(w, t, 1, why);
-        report(w, t->info->name);
+        report(w, t->bound->game, t->info->name);
         t->phase = 2;
         return;
     }
@@ -936,7 +947,7 @@ static void run_touch(World *w, const Touch *t) {
         w->v.careful = w->in_step = 0;
         char name[128];
         snprintf(name, sizeof name, "%s.touch", info->name);
-        report(w, name);
+        report(w, b->game, name);
         return;
     }
     step(w, info->touches[t->which].fails);

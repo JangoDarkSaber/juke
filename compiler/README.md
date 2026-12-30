@@ -7,6 +7,7 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 | Step | File | Knows about C |
 | --- | --- | --- |
 | Text to tree | `syntax.rs` | No |
+| Several files to one list of objects and parts. After that, nobody knows about files any more. Lines go on counting from one file to the next, and `Lines` says which file a line is in | `files.rs` | No |
 | What the program is called, for recorded games. [identity.md](identity.md) says what makes another program of it | `identity.rs` | No |
 | Names, types, units, who may have left | `check.rs` | No |
 | The form in between: every name found, every step in order | `ir.rs` | No |

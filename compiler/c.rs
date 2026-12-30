@@ -5,13 +5,15 @@ use crate::ir::*;
 use crate::shortcuts;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
+use std::path::Path;
 
 pub const HEADER: &str = include_str!("../runtime/juke_rt.h");
 pub const RUNTIME: &str = include_str!("../runtime/juke_rt.c");
 
 struct C<'a> {
     p: &'a Program,
-    file: String,
+    /// How many lines there are before each file, and what a debugger should call it.
+    files: Vec<(u32, String)>,
     /// The first task of each kind, in the list of all of them.
     tasks: Vec<usize>,
     /// Functions that find a value or look at a link, by what they have to do.
@@ -99,7 +101,8 @@ const FEW: usize = 8;
 /// a link. If it is only about where a link leads to, there are no columns.
 type Reach = (Vec<(usize, usize)>, bool, bool);
 
-/// Writes the whole game as one C file. `file` is what a debugger should call the Juke source.
+/// Writes the whole game as one C file. `file` is where a debugger finds the main file. The others are in its folder. If it is
+/// empty, they are called as the game calls them.
 pub fn write(p: &Program, file: &str) -> String {
     let mut tasks = vec![];
     let mut n = 0;
@@ -107,10 +110,14 @@ pub fn write(p: &Program, file: &str) -> String {
         tasks.push(n);
         n += k.tasks.len()
     }
-    let file = format!("{}", Quoted(file));
+    let own = p.lines.0.first().map_or("", |f| f.0.as_str());
+    let main = Path::new([file, own, "game.jk"].into_iter().find(|f| !f.is_empty()).expect("a name"));
+    let mut files = vec![(0, Quoted(&main.to_string_lossy()).to_string())];
+    let others = p.lines.0.iter().skip(1);
+    files.extend(others.map(|f| (f.1, Quoted(&main.with_file_name(&f.0).to_string_lossy()).to_string())));
     let mut c = C {
         p,
-        file,
+        files,
         tasks,
         reach: BTreeMap::new(),
         helpers: String::new(),
@@ -331,7 +338,9 @@ impl C<'_> {
         s + ")"
     }
     fn line(&mut self, line: u32, s: &str) {
-        let _ = writeln!(self.out, "#line {} {}\n{s}", line.max(1), self.file);
+        let (before, file) =
+            self.files.iter().rfind(|f| f.0 < line.max(1)).expect("the first one has no lines before it");
+        let _ = writeln!(self.out, "#line {} {file}\n{s}", line.max(1) - before);
     }
     fn put(&mut self, s: &str) {
         self.out.push_str(s);
@@ -1705,13 +1714,20 @@ impl C<'_> {
         for t in &p.texts {
             let _ = write!(o, "{}, ", Quoted(t));
         }
+        o += "0 };\nstatic const VFile files[] = { ";
+        // whoever has only one file knows which one a message means
+        let files = if p.lines.0.len() > 1 { &p.lines.0[..] } else { &[] };
+        for (name, before) in files {
+            let _ = write!(o, "{{ {}, {before} }}, ", Quoted(name));
+        }
         let count: usize = p.kinds.iter().map(|k| k.tasks.len()).sum();
         let _ = writeln!(
             o,
-            "0 }};\nstatic const VGame game = {{ JUKE_RT_ABI, {}, {count}, {}, {:#x}u, kinds, tasks, texts }};\n\
+            "{{ 0 }} }};\nstatic const VGame game = {{ JUKE_RT_ABI, {}, {count}, {}, {}, {:#x}u, kinds, tasks, texts, files }};\n\
              V_EXPORT const VGame *juke_game(void) {{ return &game; }}",
             p.kinds.len(),
             p.texts.len(),
+            files.len(),
             p.id
         );
         self.out += &o

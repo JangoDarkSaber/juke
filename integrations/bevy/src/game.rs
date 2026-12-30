@@ -4,13 +4,13 @@ use crate::host::{Held, watch};
 use crate::objects::Event;
 use crate::{
     Controls, GameFile, Juke, Note,
-    ffi::{self, Handle},
+    ffi::{self, File, Handle},
 };
 use bevy::prelude::*;
 use std::{collections::BTreeSet, path::PathBuf};
 
 pub struct GamePlugin {
-    /// The file to play, and what to play if there is a mistake in it at the start.
+    /// The main file of the game to play, and what to play if there is a mistake in it at the start.
     pub path: PathBuf,
     pub built_in: &'static str,
     /// The kind of the one object that the game starts with. It gets the player's input.
@@ -45,16 +45,17 @@ struct Kinds(BTreeSet<String>);
 impl Plugin for GamePlugin {
     fn build(&self, app: &mut App) {
         let hz = app.world().resource::<Time<Fixed>>().timestep().as_secs_f64().recip().round() as u32;
-        let (file, text) = GameFile::open(&self.path);
-        let open = |text: &str| {
-            let mut v = Juke::open(text, hz, false).map_err(|e| format!("line {}: {}", e.line, e.message))?;
+        let (file, files) = GameFile::open(&self.path);
+        let open = |files: &[File]| {
+            let mut v = Juke::open_files(files, hz, false).map_err(|e| format!("{}: {}", e.place(), e.message))?;
             let first = v.spawn(self.first, self.first, 0).ok_or(format!("there is no {}", self.first))?;
             Ok::<_, String>((v, first))
         };
-        let ((juke, first), file) = match text.map(|t| open(&t)) {
+        let built_in = [(String::new(), self.built_in.into())];
+        let ((juke, first), file) = match files.map(|f| open(&f)) {
             Some(Ok(v)) => (v, file),
             // without a C compiler, for one, nothing can run
-            _ => (open(self.built_in).unwrap_or_else(|e| panic!("the game cannot start: {e}")), file.retry()),
+            _ => (open(&built_in).unwrap_or_else(|e| panic!("the game cannot start: {e}")), file.retry()),
         };
         app.insert_non_send(juke)
             .insert_resource(file)

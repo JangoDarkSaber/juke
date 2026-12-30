@@ -96,3 +96,47 @@ fn a_full_disk_is_an_error() {
         assert!(out.status.code() == Some(2) && why.starts_with("cannot write what comes out: "), "{what}: {why}");
     }
 }
+
+/// The main file is enough. The others are found from its folder, wherever somebody calls the command, and only those count
+/// that the game names.
+#[test]
+fn a_game_in_several_files_is_found_from_its_main_file() {
+    let folder = std::env::temp_dir().join(format!("juke-files-{}", std::process::id()));
+    std::fs::create_dir_all(folder.join("enemies")).unwrap();
+    let put = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    put("arena.jk", "use hero\nuse enemies/wolf    // a file in a folder\nobject Arena { on update { } }\n");
+    put("hero.jk", "object Hero { left = 3 }\n");
+    put(
+        "enemies/wolf.jk",
+        "use hero\nuse arena\n\nobject Wolf {\n    foe: Hero?\n    on update { if foe { foe.left -= 1 } }\n}\n",
+    );
+    put("enemies/notes.jk", "nobody uses this\n");
+    let (main, wolf) = (folder.join("arena.jk"), folder.join("enemies/wolf.jk"));
+    let (main, wolf) = (main.to_str().unwrap(), wolf.to_str().unwrap());
+    let fine = |n: &str| (0, format!("{main} is fine, with {n}\n"), String::new());
+    assert_eq!(juke(&["check", main]), fine("2 more files"));
+    // from inside of its folder as well, where the file has no folder in front of it
+    let out =
+        Command::new(env!("CARGO_BIN_EXE_juke")).args(["check", "arena.jk"]).current_dir(&folder).output().unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), "arena.jk is fine, with 2 more files\n");
+    let (code, c, _) = juke(&["c", main]);
+    // where a debugger finds them. The message of a running game says it as the game does
+    let at = |line: &str, file: &str| {
+        c.lines().any(|l| l.starts_with(line) && l.contains("juke-files-") && l.ends_with(&format!("{file}\"")))
+    };
+    assert!(code == 0 && at("#line 6 ", "enemies/wolf.jk") && at("#line 3 ", "arena.jk"), "{c}");
+    assert!(c.contains("{ \"arena.jk\", 0 }, { \"hero.jk\", 3 }, { \"enemies/wolf.jk\", 4 },"), "{c}");
+
+    put("enemies/wolf.jk", "use hero\n\nobject Wolf {\n    foe: Heroo?\n}\n");
+    let why = |at: &str, m: &str| (1, String::new(), format!("{at}: {m}\n"));
+    assert_eq!(juke(&["check", main]), why(&format!("{wolf}:4:10"), "there is no type called Heroo"));
+    put("hero.jk", "object Hero {\n");
+    let hero = folder.join("hero.jk");
+    let end = why(&format!("{}:1:1", hero.display()), "expected a name, but found the end of the file");
+    assert_eq!(juke(&["check", main]), end);
+    // small and capital letters differ on every machine, also where the disk does not care
+    std::fs::rename(&hero, folder.join("hero.tmp")).unwrap();
+    std::fs::rename(folder.join("hero.tmp"), folder.join("Hero.jk")).unwrap();
+    assert_eq!(juke(&["check", main]), why(&format!("{main}:1:1"), "there is no file called hero.jk"));
+    std::fs::remove_dir_all(&folder).unwrap();
+}

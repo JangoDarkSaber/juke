@@ -9,7 +9,7 @@
 #include <stdint.h>
 #include <string.h>
 
-#define JUKE_RT_ABI 3
+#define JUKE_RT_ABI 4
 #define V_NEVER_BACK __attribute__((noreturn))
 #ifdef _WIN32
 #define V_EXPORT __declspec(dllexport)
@@ -79,12 +79,19 @@ typedef struct VTaskInfo {
     const int *uses; /* every value that it can touch: kind and column, in pairs, or -1 for the kind as a whole */
     const VLocalInfo *locals;
 } VTaskInfo;
+/* One of several files. Lines go on counting from one file to the next. */
+typedef struct VFile {
+    const char *name;
+    int before; /* how many lines there are in the files before it */
+} VFile;
 typedef struct VGame {
     int abi, kind_count, task_count, text_count;
+    int file_count; /* 0 if there is only one, because then everybody knows which one a message means */
     uint64_t code; /* a different number for every different program */
     const VKindInfo *kinds;
     const VTaskInfo *tasks;
     const char *const *texts;
+    const VFile *files;
 } VGame;
 /* One version of the code, tied to a world. */
 typedef struct VBound {

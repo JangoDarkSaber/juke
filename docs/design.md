@@ -65,6 +65,20 @@ Half of what a step does must not stay behind: a gem that has left one bag has t
 
 **Left out:** stopping the game at the first error, and keeping half of a failed step.
 
+## Why a file is a module
+
+`use hero` at the top of a file, and what is in `hero.jk` is known there. That is all there is to learn.
+
+- **No header files, and nothing to export.** The compiler reads the file itself. Whoever writes the same thing down twice, once to declare it and once to define it, sooner or later changes only one of them.
+- **Every file names what it needs.** The compiler could look through the whole game instead, and nobody would have to write a line. But then a reader has to look through the whole game as well, and a file that is used in two games would take its names from whatever is there.
+- **Files can use each other.** A wolf hunts the hero, and the hero runs from the wolf. In a game that is the usual case and not a sign of bad order, so nobody has to invent a third file for it.
+- **The main file decides who acts first.** Something has to, because rule 6 wants a fixed order. The names of files would change the game whenever somebody renames one, and what files say among themselves can go round in circles. The main file is one place that says it in full.
+- **`use` is not a reserved word.** Doors, levers and potions have a `function use()`. The word only means something between objects and parts, where nothing else could begin with it.
+
+**Cost:** a line at the top for every file that is needed. And as long as every name can be there only once, two files from different people can be in each other's way. Names that belong to a file are planned for that: see [roadmap.md](roadmap.md).
+
+**Left out:** a list of single names to take from a file, other names for them, and files that hand on what they use themselves. A file for a game is short enough to know as a whole. If that turns out to be wrong, each of them can come later without changing what is there.
+
 ## Why through C
 
 C compilers exist for every machine that games run on, they are good at making code fast, and debuggers understand what comes out of them. The part of the compiler that knows about C is kept apart, so another way can take its place. Nobody has to read the C.

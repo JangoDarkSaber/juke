@@ -9,12 +9,14 @@ pub struct At {
 }
 #[derive(Clone, PartialEq, Debug)]
 pub struct Error {
+    /// Nothing if the game is in one file.
+    pub file: String,
     pub at: At,
     pub message: String,
 }
 pub type Res<T> = Result<T, Error>;
 pub fn fail<T>(message: impl Into<String>, at: At) -> Res<T> {
-    Err(Error { at, message: message.into() })
+    Err(Error { file: String::new(), at, message: message.into() })
 }
 
 #[derive(Clone, PartialEq, Debug)]
@@ -39,12 +41,14 @@ const OPS: [&str; 26] = [
     "==", "!=", "<=", ">=", "+=", "-=", "*=", "/=", "+", "-", "*", "/", "<", ">", "=", ".", ",", ":", "?", "(", ")",
     "{", "}", "[", "]", "^",
 ];
-fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
+/// `before` is how many lines there are in the files before this one.
+fn lex(src: &str, before: u32) -> Res<Vec<(Tok, At)>> {
     let mut out = vec![];
     for (n, text) in src.lines().enumerate() {
         let mut i = 0;
         while let Some(c) = text[i..].chars().next() {
-            let (rest, at) = (&text[i..], At { line: n as u32 + 1, col: text[..i].chars().count() as u32 + 1 });
+            let (rest, at) =
+                (&text[i..], At { line: before + n as u32 + 1, col: text[..i].chars().count() as u32 + 1 });
             let word = |s: &str| s.find(|c: char| !c.is_ascii_alphanumeric() && c != '_').unwrap_or(s.len());
             if c.is_whitespace() {
                 i += c.len_utf8()
@@ -90,9 +94,9 @@ fn lex(src: &str) -> Res<Vec<(Tok, At)>> {
                 return fail(format!("{c} does not belong here"), at);
             }
         }
-        out.push((Tok::Line, At { line: n as u32 + 1, col: text.chars().count() as u32 + 1 }))
+        out.push((Tok::Line, At { line: before + n as u32 + 1, col: text.chars().count() as u32 + 1 }))
     }
-    let at = At { line: src.lines().count().max(1) as u32, col: 1 };
+    let at = At { line: before + src.lines().count().max(1) as u32, col: 1 };
     out.push((Tok::End, at));
     Ok(out)
 }
@@ -192,22 +196,42 @@ pub struct Thing {
     pub at: At,
 }
 
+/// What stands in one file.
+pub struct Text {
+    pub all: Vec<Top>,
+    /// Every type that it names, and where. Some of these are in other files.
+    pub named: Vec<(Name, At)>,
+}
+pub enum Top {
+    /// `use enemies`, or `use enemies/wolf`.
+    Use(Name, At),
+    Thing(Thing),
+}
+
 struct Parser {
     toks: Vec<(Tok, At)>,
     i: usize,
     depth: u32,
+    named: Vec<(Name, At)>,
 }
 const MAX_DEPTH: u32 = 100;
 
+/// The objects and parts of a game in one file.
 pub fn parse(src: &str) -> Res<Vec<Thing>> {
-    let mut p = Parser { toks: lex(src)?, i: 0, depth: 0 };
-    let mut out = vec![];
+    crate::files::together(&src.into()).map(|(tree, _)| tree)
+}
+/// One file of a game. Its lines go on counting from the files before it.
+pub fn file(src: &str, before: u32) -> Res<Text> {
+    let mut p = Parser { toks: lex(src, before)?, i: 0, depth: 0, named: vec![] };
+    let mut all = vec![];
     loop {
         p.lines();
         if *p.tok() == Tok::End {
-            return Ok(out);
+            return Ok(Text { all, named: p.named });
         }
-        out.push(p.thing()?)
+        let at = p.at();
+        // it only means something here, so everywhere else it is a name like any other
+        all.push(if p.take("use") { Top::Use(p.path()?, at) } else { Top::Thing(p.thing()?) })
     }
 }
 impl Parser {
@@ -269,6 +293,22 @@ impl Parser {
         }
         self.name()
     }
+    fn path(&mut self) -> Res<Name> {
+        let at = self.at();
+        let how = "a file is named without quotes and without .jk, as in use enemies";
+        if let Tok::Text(_) = self.tok() {
+            return fail(how, at);
+        }
+        let mut path = self.any_name()?.to_string();
+        while self.take("/") {
+            path = format!("{path}/{}", self.any_name()?)
+        }
+        if self.is(".") {
+            return fail(how, at);
+        }
+        self.end_of_line()?;
+        Ok(path.into())
+    }
     /// A comma or a new line between the things in brackets.
     fn list<T>(&mut self, end: &'static str, mut one: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
         let mut out = vec![];
@@ -291,7 +331,9 @@ impl Parser {
         if list {
             self.i += 2
         }
-        Ok(Type { name: self.name()?, maybe: self.take("?"), list, at })
+        let name = self.name()?;
+        self.named.push((name.clone(), at));
+        Ok(Type { name, maybe: self.take("?"), list, at })
     }
     fn thing(&mut self) -> Res<Thing> {
         let at = self.at();
@@ -453,6 +495,7 @@ impl Parser {
                         let [Expr { kind: Ex::Name(n), at }] = &a[..] else {
                             return fail("all takes an object or a part, as in all(Gem)", x.at);
                         };
+                        self.named.push((n.clone(), *at));
                         Over::All(Type { name: n.clone(), maybe: false, list: false, at: *at })
                     }
                     _ => Over::List(x),
@@ -524,7 +567,9 @@ impl Parser {
                 x.kind
             }
             Tok::Name(n) if &*n == "make" => {
+                let of = self.at();
                 let (what, given) = (self.name()?, self.given()?);
+                self.named.push((what.clone(), of));
                 let place = if self.take("at") { Some(Box::new(self.expr()?)) } else { None };
                 self.depth -= 1;
                 return Ok(Expr { at, kind: Ex::Make(what, given, place) });
@@ -543,6 +588,7 @@ impl Parser {
             } else if self.names_values()
                 && let Ex::Name(n) = &x.kind
             {
+                self.named.push((n.clone(), x.at));
                 x = Expr { at: x.at, kind: Ex::New(n.clone(), self.given()?) }
             } else if self.take("(") {
                 x = Expr { at, kind: Ex::Call(Box::new(x), self.list(")", |p| p.expr())?) }

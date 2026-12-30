@@ -421,7 +421,7 @@ fn words(src: &str) -> Vec<String> {
 fn nothing_that_counted_before_is_lost() {
     let as_before = |p: &ir::Program| {
         // every field has a name in here, so that a new one is not forgotten
-        let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once: _, id: _ } = p;
+        let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once: _, id: _, lines: _ } = p;
         without(&format!("{:?}", (kinds, funs, texts, rows, vectors, names_parts)), "line: ")
     };
     let mut r = Rng(0x2545_f491_4f6c_dd1d);

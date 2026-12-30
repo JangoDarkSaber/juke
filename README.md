@@ -141,11 +141,11 @@ An engine opens a game from its text, makes the first object, and lets the game 
 
 | | Works today | Planned |
 | --- | --- | --- |
-| **Language** | Objects, parts, links, functions, loops, lists, units, tasks that wait, making and destroying objects, touching | Handing lists to functions, text that is put together, a type for larger numbers |
-| **Libraries** | `Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag` are built in | More than one file, modules, imports, public and private, libraries of your own, a standard library in Juke, packages |
+| **Language** | Objects, parts, links, functions, loops, lists, units, tasks that wait, making and destroying objects, touching, games in several files | Handing lists to functions, text that is put together, a type for larger numbers |
+| **Libraries** | `Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag` are built in | Files with names of their own, public and private, libraries for several games, a standard library in Juke, packages |
 | **C** | A C program can run Juke, through [juke.h](c_api/include/juke.h) | Juke calls C |
 | **Live edits** | New code, fields, objects and tuning go into the running game | Compiling in the background, renaming a field |
-| **Errors** | A step that fails has changed nothing, and the message names the line | |
+| **Errors** | A step that fails has changed nothing, and the message names the file and the line | |
 | **Engine work** | Lists of plain data, laid out as arrays | Automatic layout, threads, words for memory and hardware |
 | **Hosts** | Bevy 0.20, plain C, Rust | |
 | **Shipping a game** | Players need a C compiler | A packed game that needs none |

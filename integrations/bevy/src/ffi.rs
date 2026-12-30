@@ -17,6 +17,24 @@ pub(crate) struct RawDiagnostic {
     task: [u8; 64],
     owner: [u8; 64],
 }
+/// A file of a game: its name, as in `enemies/wolf.jk`, and its text. The first one is the main file.
+pub type File = (String, String);
+#[repr(C)]
+pub(crate) struct RawFile {
+    name: *const c_char,
+    name_length: usize,
+    source: *const c_char,
+    length: usize,
+}
+pub(crate) fn raw(files: &[File]) -> Vec<RawFile> {
+    let one = |(name, source): &File| RawFile {
+        name: name.as_ptr().cast(),
+        name_length: name.len(),
+        source: source.as_ptr().cast(),
+        length: source.len(),
+    };
+    files.iter().map(one).collect()
+}
 #[repr(C)]
 #[derive(Clone, Copy)]
 pub struct Input {
@@ -98,6 +116,14 @@ unsafe extern "C" {
     fn juke_tick(world: *mut RawWorld, inputs: *const Input, count: usize) -> Status;
     fn juke_moves(world: *mut RawWorld, out: *mut *const Move, count: *mut usize) -> Status;
     fn juke_reload(world: *mut RawWorld, source: *const c_char, length: usize, why: *mut RawDiagnostic) -> Status;
+    fn juke_reload_files(
+        world: *mut RawWorld,
+        files: *const RawFile,
+        count: usize,
+        which: *mut usize,
+        why: *mut RawDiagnostic,
+    ) -> Status;
+    fn juke_use_at(source: *const c_char, length: usize, index: usize, name: *mut c_char, room: usize) -> Status;
     fn juke_tuning_count(world: *const RawWorld) -> usize;
     fn juke_tuning_at(world: *const RawWorld, index: usize, out: *mut RawTuning) -> Status;
     fn juke_get_tuning(
@@ -131,14 +157,40 @@ pub(crate) fn blank() -> RawDiagnostic {
 /// Why a save was turned down. `task` is set when it only has to wait for running code to finish.
 #[derive(Clone, PartialEq, Debug)]
 pub struct Refusal {
+    /// Nothing if the game is in one file.
+    pub file: String,
     pub line: u32,
     pub message: String,
     pub task: String,
 }
 impl From<RawDiagnostic> for Refusal {
     fn from(d: RawDiagnostic) -> Self {
-        Refusal { line: d.line, message: text(&d.message), task: text(&d.task) }
+        Refusal { file: String::new(), line: d.line, message: text(&d.message), task: text(&d.task) }
     }
+}
+impl Refusal {
+    /// `line 5`, or `line 5 of enemies.jk`.
+    pub fn place(&self) -> String {
+        if self.file.is_empty() {
+            format!("line {}", self.line)
+        } else {
+            format!("line {} of {}", self.line, self.file)
+        }
+    }
+    pub(crate) fn of(files: &[File], which: usize, why: RawDiagnostic) -> Refusal {
+        let file = files.get(which).filter(|_| files.len() > 1).map(|f| f.0.clone()).unwrap_or_default();
+        Refusal { file, ..why.into() }
+    }
+}
+/// The files that this one names with `use`, such as `enemies.jk`.
+pub fn uses(source: &str) -> Vec<String> {
+    let one = |i| {
+        let mut name = [0u8; 1024];
+        let status =
+            unsafe { juke_use_at(source.as_ptr().cast(), source.len(), i, name.as_mut_ptr().cast(), name.len()) };
+        (status == OK).then(|| text(&name))
+    };
+    (0..).map_while(one).collect()
 }
 pub struct Tuning {
     pub name: String,
@@ -205,6 +257,12 @@ impl Juke {
         } else {
             Err(why.into())
         }
+    }
+    /// The same for a game in several files.
+    pub fn reload_files(&mut self, files: &[File]) -> Result<(), Refusal> {
+        let (mut which, mut why, from) = (0, blank(), raw(files));
+        let status = unsafe { juke_reload_files(self.raw.as_ptr(), from.as_ptr(), from.len(), &mut which, &mut why) };
+        if status == OK { Ok(()) } else { Err(Refusal::of(files, which, why)) }
     }
     pub fn tuning(&self) -> Vec<Tuning> {
         (0..unsafe { juke_tuning_count(self.raw.as_ptr()) })

@@ -52,18 +52,38 @@ fn anchor(heading: &str) -> String {
     kept.collect::<String>().to_lowercase().replace(' ', "-")
 }
 
-#[test]
-fn every_example_compiles() {
-    let mut found = 0;
-    for (file, text) in documents() {
-        for (line, _, src) in blocks(&text).into_iter().filter(|b| b.1 == "juke") {
-            if let Err(e) = juke::check::check(&src) {
-                panic!("{}:{}: {}", file.display(), line as u32 + e.at.line, e.message)
-            }
-            found += 1
+/// Examples in Juke that belong together: blocks that begin with the name of a file, as in `// hero.jk`, are the files of one
+/// game, if they follow each other. The first one is the main file. Every other block is a game by itself.
+fn examples(text: &str) -> Vec<Vec<(usize, String, String)>> {
+    let mut out: Vec<Vec<(usize, String, String)>> = vec![];
+    for (line, _, src) in blocks(text).into_iter().filter(|b| b.1 == "juke") {
+        let first = src.lines().next().unwrap_or_default();
+        let name = first.strip_prefix("// ").filter(|n| n.ends_with(".jk") && !n.contains(' ')).unwrap_or_default();
+        let is_next =
+            |all: &Vec<(usize, String, String)>| !name.is_empty() && all.iter().all(|f| !f.1.is_empty() && f.1 != name);
+        match out.last_mut().filter(|all| is_next(all)) {
+            Some(all) => all.push((line, name.into(), src)),
+            None => out.push(vec![(line, name.into(), src)]),
         }
     }
-    assert!(found >= 5, "{found} examples")
+    out
+}
+
+#[test]
+fn every_example_compiles() {
+    let (mut found, mut divided) = (0, 0);
+    for (file, text) in documents() {
+        for all in examples(&text) {
+            let files = juke::Files(all.iter().map(|(_, name, src)| (name.clone(), src.clone())).collect());
+            if let Err(e) = juke::check::check(&files) {
+                let line = all.iter().find(|f| f.1 == e.file).unwrap().0;
+                panic!("{}:{}: {}", file.display(), line as u32 + e.at.line, e.message)
+            }
+            found += 1;
+            divided += (all.len() > 1) as u32
+        }
+    }
+    assert!(found >= 5 && divided >= 1, "{found} examples, and {divided} of them in several files")
 }
 
 #[test]

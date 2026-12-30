@@ -1,7 +1,7 @@
 //! For games that make and destroy their own objects: the rest of c_api/include/juke.h.
 use crate::{
     Juke,
-    ffi::{Handle, RawDiagnostic, RawWorld, Refusal, blank},
+    ffi::{File, Handle, RawDiagnostic, RawFile, RawWorld, Refusal, blank, raw},
 };
 use std::ffi::{CStr, c_char};
 
@@ -32,6 +32,14 @@ unsafe extern "C" {
         length: usize,
         how: *const RawOptions,
         out: *mut *mut RawWorld,
+        why: *mut RawDiagnostic,
+    ) -> i32;
+    fn juke_open_files(
+        files: *const RawFile,
+        count: usize,
+        how: *const RawOptions,
+        out: *mut *mut RawWorld,
+        which: *mut usize,
         why: *mut RawDiagnostic,
     ) -> i32;
     fn juke_events(world: *mut RawWorld, out: *mut *const RawEvent, count: *mut usize) -> i32;
@@ -76,6 +84,13 @@ impl Juke {
         let (mut out, mut why) = (std::ptr::null_mut(), blank());
         let status = unsafe { juke_open(source.as_ptr().cast(), source.len(), &how, &mut out, &mut why) };
         if status == 0 { Ok(Juke::from_raw(out)) } else { Err(why.into()) }
+    }
+    /// The same for a game in several files.
+    pub fn open_files(files: &[File], hz: u32, fast: bool) -> Result<Juke, Refusal> {
+        let how = RawOptions { hz, max_tasks: 0, max_objects: 0, fast: fast as u32 };
+        let (mut out, mut which, mut why, from) = (std::ptr::null_mut(), 0, blank(), raw(files));
+        let status = unsafe { juke_open_files(from.as_ptr(), from.len(), &how, &mut out, &mut which, &mut why) };
+        if status == 0 { Ok(Juke::from_raw(out)) } else { Err(Refusal::of(files, which, why)) }
     }
     pub fn events(&mut self) -> Vec<Event> {
         let (mut at, mut n) = (std::ptr::null(), 0);
