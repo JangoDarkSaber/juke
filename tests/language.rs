@@ -558,6 +558,8 @@ object Ball {{ worth = 0 }}"
         ("play()", "ball"),
         ("if play() > 1 { steps = 1 }", "ball"),
         ("ball = none", "ball"),
+        ("self.ball = none", "ball"),
+        ("if self.ball { lose()\n self.ball.worth += 1 }", "self.ball"),
         // the friend can be the dog itself
         ("friend.lose()", "ball"),
         ("friend.ball = none", "ball"),
@@ -567,6 +569,104 @@ object Ball {{ worth = 0 }}"
     ] {
         let Err(e) = check(&game(line)) else { panic!("{line}") };
         assert!(e.message.starts_with(&format!("{who} may be missing")), "{line}: {}", e.message);
+    }
+}
+
+/// An unrelated function with the same name cannot change the link we just checked.
+#[test]
+fn a_call_uses_the_function_on_its_receiver() {
+    let bell = "object Bell {
+    other: Bell?
+    function knock() { other = none }
+}";
+    let door = "object Door {
+    other: Door?
+    knocks = 0
+    on update { TEST }
+    function knock() {
+        CHANGE
+        return true
+    }
+    function twice() { return knock() and self.knock() }
+    function relay(d: Door) { return d.knock() }
+}";
+    for test in [
+        "if other { other.knock()\n other.knocks += 1 }",
+        "if self.other { self.other.knock()\n other.knocks += 1 }",
+        "if other { let d = other\n d.knock()\n other.knocks += 1 }",
+        "if other and other.knock() { other.knocks += 1 }",
+        "if not other or not other.knock() { return }\n other.knocks += 1",
+        "if other { twice()\n other.knocks += 1 }",
+        "if other and relay(other) { other.knocks += 1 }",
+        "if other { if true and twice() { return }\n other.knocks += 1 }",
+    ] {
+        let door = door.replace("TEST", test);
+        for game in [door.clone(), format!("{door}\n{bell}"), format!("{bell}\n{door}")] {
+            check(&game.replace("CHANGE", "knocks += 1")).unwrap_or_else(|e| panic!("{test}: {}", e.message));
+            let e = check(&game.replace("CHANGE", "other = none")).unwrap_err();
+            assert!(e.message.starts_with("other may be missing"), "{test}: {}", e.message);
+        }
+    }
+}
+
+#[test]
+fn the_same_part_can_answer_for_several_kinds() {
+    let game = "part Hinge {
+    other: Door?
+    function knock() { CHANGE }
+}
+object Door {
+    hinge: Hinge
+    knocks = 0
+    function ask(h: Hinge) {
+        if h.other {
+            h.knock()
+            h.other.knocks += 1
+        }
+    }
+}
+object Chest { hinge: Hinge }
+object Bell {
+    other: Bell?
+    function knock() { other = none }
+}";
+    check(&game.replace("CHANGE", "if other { other.knocks += 1 }")).unwrap();
+    let e = check(&game.replace("CHANGE", "other = none")).unwrap_err();
+    assert!(e.message.starts_with("h.other may be missing"), "{}", e.message);
+}
+
+/// A call back into a function still being checked must account for a write further down.
+#[test]
+fn a_recursive_call_sees_later_writes_on_its_own_kind() {
+    let game = "object Door {
+    other: Door?
+    knocks = 0
+    function visit(n: number) {
+        if n > 0 and other {
+            CALL
+            other.knocks += 1
+        }
+        knock()
+    }
+    function again(d: Door, n: number) { d.visit(n) }
+    function knock() { CHANGE }
+}
+object Bell {
+    other: Bell?
+    function knock() { other = none }
+    function visit(n: number) { other = none }
+}";
+    for call in [
+        "visit(n - 1)",
+        "other.visit(n - 1)",
+        "self.other.visit(n - 1)",
+        "let d = other\n d.visit(n - 1)",
+        "again(other, n - 1)",
+    ] {
+        let game = game.replace("CALL", call);
+        check(&game.replace("CHANGE", "knocks += 1")).unwrap();
+        let e = check(&game.replace("CHANGE", "other = none")).unwrap_err();
+        assert!(e.message.starts_with("other may be missing"), "{call}: {}", e.message);
     }
 }
 
