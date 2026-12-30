@@ -41,7 +41,7 @@ Space starts it, the arrow keys run, Shift dashes, and Space spends gems on a bl
 
 | The command | |
 | --- | --- |
-| `juke check FILE` | Says whether the file is fine, or what is wrong and where |
+| `juke check FILE` | Says whether the file is fine, or what is wrong and where. A file with nothing but parts can be checked as well |
 | `juke c FILE` | Prints the C that it becomes |
 | `juke steps FILE` | Prints the form between the language and C |
 

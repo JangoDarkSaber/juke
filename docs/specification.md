@@ -225,8 +225,8 @@ object Mage {
 - A field of a part's type **is** the part. It begins, lives and goes with its object, and cannot be replaced. `Health(most: 60)` gives values to its tuning, and to nothing else.
 - Inside of a part, its own fields are read by name. `self` is the part, and where a link is wanted, a link to whoever has it.
 - A part can have parts, up to 8 inside of each other, but not itself. It cannot have events.
-- Somebody has to have a part with functions or tasks. The compiler refuses one that nobody has, because it cannot say yet what they work with.
-- An object can have the same part twice, under two names. Then no link can lead to one of them, because it would not be clear to which.
+- **Nobody has to have a part.** It is checked all the same, as if an object had it, so a file can have more parts than a game uses. A link to a part that nobody has leads to nobody, and `all(Health)` goes through nobody. An edit can still give it to an object later.
+- An object can have the same part twice, under two names. Then no link can lead to one of them, because it would not be clear to which. The compiler says so where the code asks whether somebody is there.
 - A part in a [list](#lists-of-parts) follows the rules there.
 
 ## 6. Links

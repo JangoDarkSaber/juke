@@ -41,6 +41,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 | `here.rs` | Who is certain to be there, and what a call or another turn of a loop takes away |
 | `statements.rs` | One statement after the other to the form |
 | `expressions.rs` | Expressions to the form, and calls of the functions that a game has written |
+| `alone.rs` | How a part is checked that no object has, and how everything about it is taken out of the form again |
 
 ## What it makes of a game
 

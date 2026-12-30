@@ -14,7 +14,7 @@ Every program has a number of 64 bits. It is in the compiled code, and the runti
 | | Another spelling of the same number: `1` and `1.0`, or `100ms` and `0.1s` |
 | | The name of the file, the machine, the C compiler, and how it optimizes |
 
-Everything that the compiler reads counts, also if it makes no difference to the game. That is easier to rely on than a list of exceptions, which would have to stay right for ever.
+Everything that the compiler reads counts, also if it makes no difference to the game. That is easier to rely on than a list of exceptions, which would have to stay right for ever. So a part that no object has counts as well: if a file that a game uses gets one more of them, the game has another number.
 
 **Order** always counts, because it often decides something: which objects act first, which of two `on touch` events comes first, and what is worked out first. The order of functions decides nothing, and counts all the same.
 

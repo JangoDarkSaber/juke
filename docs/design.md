@@ -74,8 +74,9 @@ Half of what a step does must not stay behind: a gem that has left one bag has t
 - **Files can use each other.** A wolf hunts the hero, and the hero runs from the wolf. In a game that is the usual case and not a sign of bad order, so nobody has to invent a third file for it.
 - **The main file decides who acts first.** Something has to, because rule 6 wants a fixed order. The names of files would change the game whenever somebody renames one, and what files say among themselves can go round in circles. The main file is one place that can say it in full. What it leaves out follows breadth-first, so a file that is far away from the main file never comes before one that is nearer.
 - **`use` is not a reserved word.** Doors, levers and potions have a `function use()`. The word only means something between objects and parts, where nothing else could begin with it.
+- **A file can have more than a game needs.** A part is checked even if no object has it, and nothing of it is left in the game. It never depends on what the objects of a game are like, so a part that nobody uses cannot stop a game. And a file with nothing but parts can be checked by itself.
 
-**Cost:** a line at the top for every file that is needed. And as long as every name can be there only once, two files from different people can be in each other's way. Names that belong to a file are planned for that: see [roadmap.md](roadmap.md).
+**Cost:** a line at the top for every file that is needed. If somebody forgets to give a part to an object, a loop over everybody who has it goes through nobody, and the compiler does not say so, because in a library that is as it should be. And as long as every name can be there only once, two files from different people can be in each other's way. Names that belong to a file are planned for that: see [roadmap.md](roadmap.md).
 
 **Left out:** a list of single names to take from a file, other names for them, and files that hand on what they use themselves. A file for a game is short enough to know as a whole. If that turns out to be wrong, each of them can come later without changing what is there.
 
