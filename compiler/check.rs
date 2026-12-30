@@ -1045,8 +1045,11 @@ impl<'a> Checker<'a> {
                     return fail("only a task can need someone", s.at);
                 }
                 let g = self.expr(b, x, out)?;
-                let (Ty::Link(_) | Ty::Maybe(_), Some(path)) = (&g.ty, &g.path) else {
+                let (Ty::Link(_) | Ty::Maybe(_)) = &g.ty else {
                     return fail(format!("needs takes someone, but this is {}", g.ty.show()), x.at);
+                };
+                let Some(path) = &g.path else {
+                    return fail(format!("needs takes a name. Keep {} with \"let\", and need that", text(x)), x.at);
                 };
                 if b.needed.len() >= 4 && !b.needed.contains(path) {
                     return fail("a task can need four others at most", s.at);
@@ -1709,12 +1712,12 @@ impl<'a> Checker<'a> {
                     );
                 }
                 let path = format!("self.{}{n}", b.seat.prefix);
-                self.field(Who::Me, &[key], path)
+                self.field(Who::Me, &[key], Some(path))
             }
         })
     }
     /// A field of one object, or of each kind of object that it can be.
-    fn field(&self, who: Who, keys: &[(usize, String)], path: String) -> Got {
+    fn field(&self, who: Who, keys: &[(usize, String)], path: Option<String>) -> Got {
         use ir::Expr as I;
         let k = self.fields[&keys[0]].clone();
         if let Some(list) = k.list {
@@ -1727,13 +1730,14 @@ impl<'a> Checker<'a> {
         let place = Place { who, at: keys.iter().map(|k| (k.0, self.fields[k].at)).collect() };
         let vec = matches!(k.ty, Ty::Vec(..));
         let x = if vec { I::GetVec(place.clone()) } else { I::Get(place.clone()) };
-        Got { place: Some(place), path: Some(path), names: keys.to_vec(), tuning: k.tuning, ..Got::new(k.ty, x) }
+        Got { place: Some(place), path, names: keys.to_vec(), tuning: k.tuning, ..Got::new(k.ty, x) }
     }
     fn member(&mut self, b: &mut Body<'a>, on: &Expr, g: Got, f: &Name, at: At) -> Res<Got> {
         use ir::Expr as I;
+        // what a call gives back has none, because the next call can give back somebody else
         let path = match &on.kind {
-            Ex::Name(n) if &**n == "self" => format!("self.{}{f}", b.seat.prefix),
-            _ => g.path.as_ref().map(|p| format!("{p}.{f}")).unwrap_or_default(),
+            Ex::Name(n) if &**n == "self" => Some(format!("self.{}{f}", b.seat.prefix)),
+            _ => g.path.as_ref().map(|p| format!("{p}.{f}")),
         };
         match &g.ty {
             Ty::Vec(m, s) => {

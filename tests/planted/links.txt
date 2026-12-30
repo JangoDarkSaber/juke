@@ -1,0 +1,84 @@
+# Mistakes in who is certain to be there (compiler/check.rs). tests/planted.rs says how to read and to run them.
+
+A call back into a function that is still being checked changes nothing
+compiler/check.rs, language::a_recursive_call_sees_later_writes_on_its_own_kind
+-self.sets.entry(*id).or_insert_with(|| all_sets(&self.things, self.things[&seat.thing], g, f));
++self.sets.entry(*id).or_default();
+
+Looking ahead, whoever has no type yet is left out
+compiler/check.rs, language::a_recursive_call_sees_a_later_write_wherever_it_is
+-                things.values().copied().for_each(follow)
++                let _ = &mut follow;
+
+Whoever the left side has checked stays certain, whatever the right side calls
+compiler/check.rs, language::a_call_uses_the_function_on_its_receiver
+-                left.retain(|h| b.here.contains(h));
+
+What the right side takes away is certain again after it
+compiler/check.rs, language::a_call_uses_the_function_on_its_receiver
+-                b.here.retain(|h| before.contains(h));
++                b.here = before;
+
+A function does not say what it changes
+compiler/check.rs, language::a_call_uses_the_function_on_its_receiver
+-        self.sets.extend(names.iter().cloned());
+
+Looking ahead, what is under `else` is left out
+compiler/check.rs, language::a_recursive_call_sees_a_later_write_wherever_it_is
+-                look(yes, calls, sets);
+-                look(no, calls, sets)
++                look(yes, calls, sets);
++                let _ = no;
+
+In a part, `self.other` is another field than `other`
+compiler/check.rs, language::only_what_was_checked_is_certain
+-            Ex::Name(n) if &**n == "self" => Some(format!("self.{}{f}", b.seat.prefix)),
++            Ex::Name(n) if &**n == "self" => Some(format!("self.{f}")),
+
+Setting a field of somebody else is forgotten by the first name, and not by the last
+compiler/check.rs, language::a_call_only_casts_doubt_on_what_it_can_change
+-                    b.forget(&name.rsplit('.').next().map(Name::from).into_iter().collect())
+-                }
+-                if let Some(p)
++                    b.forget(&name.split('.').next().map(Name::from).into_iter().collect())
++                }
++                if let Some(p)
+
+Looking ahead, a parameter can be anybody
+compiler/check.rs, language::a_recursive_call_sees_a_later_write_wherever_it_is
+-                return Some(&ty.name);
+-            }
+-            (t, n)
++                let _ = ty; return None;
++            }
++            (t, n)
+
+The call that leads back is looked up by its name
+compiler/check.rs, language::a_recursive_call_sees_later_writes_on_its_own_kind
+-            if std::ptr::eq(call, back) {
+-                continue;
+-            }
+
+Looking ahead, only the function itself is looked at, and nobody that it calls
+compiler/check.rs, language::a_recursive_call_sees_later_writes_on_its_own_kind
+-                    todo.push((target, g))
++                    let _ = (target, g);
+
+Looking ahead, what is in a `while` is left out
+compiler/check.rs, language::a_recursive_call_sees_a_later_write_wherever_it_is
+-            St::While(a, b) => {
+-                x(a);
+-                look(b, calls, sets)
++            St::While(a, b) => {
++                x(a);
++                let _ = b;
+
+All fields that are reached through a call have the same empty name. It was like that once
+compiler/check.rs, language::only_what_was_checked_is_certain
+-            _ => g.path.as_ref().map(|p| format!("{p}.{f}")),
++            _ => Some(g.path.as_ref().map(|p| format!("{p}.{f}")).unwrap_or_default()),
+
+So do all fields of `self`. That was so for longer
+compiler/check.rs, language::only_what_was_checked_is_certain
+-            Ex::Name(n) if &**n == "self" => Some(format!("self.{}{f}", b.seat.prefix)),
++            Ex::Name(n) if &**n == "self" => Some(String::new()),

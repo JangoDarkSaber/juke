@@ -670,6 +670,96 @@ object Bell {
     }
 }
 
+/// Wherever the later write is, and however the function gets there.
+#[test]
+fn a_recursive_call_sees_a_later_write_wherever_it_is() {
+    let game = "object Door {
+    other: Door?
+    knocks = 0
+    function visit(n: number) {
+        if n > 0 and other {
+            CALL
+            other.knocks += 1
+        }
+        LATER
+    }
+    function again(d: Door, n: number) {
+        d.visit(n)
+        d.knock()
+    }
+    function knock() { CHANGE }
+}
+object Bell {
+    other: Bell?
+    function knock() { other = none }
+}";
+    for (call, later, is_known) in [
+        ("again(other, n - 1)", "knocks = 0", true),
+        ("visit(n - 1)", "if n > 9 { knocks = 0 } else { knock() }", true),
+        ("visit(n - 1)", "while n > 9 { knock() }", true),
+        ("visit(n - 1)", "for each i in 1 to 2 { knock() }", true),
+        // whom something local leads to is not known yet, so everybody with this function counts, the bell too
+        ("visit(n - 1)", "if other { let d = other\n d.knock() }", false),
+    ] {
+        let game = game.replace("CALL", call).replace("LATER", later);
+        assert_eq!(check(&game.replace("CHANGE", "knocks += 1")).is_ok(), is_known, "{call}, {later}");
+        let e = check(&game.replace("CHANGE", "other = none")).unwrap_err();
+        assert!(e.message.starts_with("other may be missing"), "{call}, {later}: {}", e.message);
+    }
+}
+
+/// Every field has its own name, whether `self` is written or not. What a call gives back has none, because the next call
+/// can give back somebody else.
+#[test]
+fn only_what_was_checked_is_certain() {
+    let door = |test: &str| {
+        let game = "part Hinge {
+    other: Door?
+    last: Door?
+    function use() { PART }
+}
+object Door {
+    a: Door?
+    b: Door?
+    other: Door?
+    hinge: Hinge
+    knocks = 0
+    function same(d: Door) { return d }
+    on update {
+        if a and b { TEST }
+        hinge.use()
+    }
+}";
+        let (part, test) = test.split_once("part: ").map_or(("", test), |(_, p)| (p, ""));
+        check(&game.replace("PART", part).replace("TEST", test))
+    };
+    for fine in [
+        "if self.other { other.knocks += 1 }",
+        "if other { self.other.knocks += 1 }",
+        "if self.hinge.other { hinge.other.knocks += 1 }",
+        "part: if self.other { other.knocks += 1 }",
+        "part: if other { self.other.knocks += 1 }",
+        "same(a).knocks += 1",
+        "same(a).other = b",
+        "let x = same(a).other\n if x { x.knocks += 1 }",
+    ] {
+        door(fine).unwrap_or_else(|e| panic!("{fine}: {}", e.message));
+    }
+    for (line, who) in [
+        ("if self.other { self.hinge.other.knocks += 1 }", "self.hinge.other"),
+        ("if self.hinge.other { self.other.knocks += 1 }", "self.other"),
+        ("part: if self.other { self.last.knocks += 1 }", "self.last"),
+        ("if same(a).other { same(b).other.knocks += 1 }", "same.other"),
+        ("if same(a).other { same(a).other.knocks += 1 }", "same.other"),
+        ("if same(a).other { a.other.knocks += 1 }", "a.other"),
+        ("if same(a).hinge.other { same(b).hinge.other.knocks += 1 }", "same.hinge.other"),
+        ("if other { same(a).other = none\n other.knocks += 1 }", "other"),
+    ] {
+        let e = door(line).expect_err(line);
+        assert!(e.message.starts_with(&format!("{who} may be missing")), "{line}: {}", e.message);
+    }
+}
+
 /// Code that is only half written, or wrong in some way, gets a message. It never brings the compiler down.
 #[test]
 fn broken_code_never_breaks_the_compiler() {

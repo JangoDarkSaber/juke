@@ -80,6 +80,8 @@ It happens with a part that several objects share as well, and through a functio
 - **By object and function.** A call asks everybody whom it can lead to: the parts or objects behind the link, and all of them if there are several. A part that many objects share counts once, because its code is the same for all of them. This is about 30 lines. I tried it: all tests pass, 478 programs come out the same, and what really can be lost is still refused. It does not help if a called function calls somebody through a link. There, everybody with that name still counts.
 - **By what a function really changes.** When the checker comes to a call, it has checked that function already, and knows its types. So it can go by the fields themselves. Only a function that is still being checked, because it calls itself, needs the first way. This belongs to checking a part by itself.
 
+**This is done, both steps at once.** A call asks the functions that it really reaches. Only a call back into a function that is still being checked looks ahead in the text, from there on and through everything it calls. A link that was not known to be there was also taken for certain in two cases, and is not any more: if another field of `self` had been checked, and if it was reached through what a call gives back.
+
 ### 2. The order of functions decides which calls count
 
 At most 64 calls can be inside of each other, and only functions that call themselves count, over others or not. `that_call_themselves` looks for them in the order of their numbers, and misses some. The same three functions stop after 95 calls if they are written down as `a`, `b`, `c`, and after 63 as `b`, `c`, `a`.
@@ -104,6 +106,8 @@ What is certain at the beginning of a loop has to be certain in every turn. So i
 **It is not urgent for what people write.** The gem game has 15 loops, and one of them is checked twice. In six other programs no loop is. But a text of 150 lines can keep the compiler busy for ever, and in a live edit it does that inside of the game.
 
 The way out is short: remember for each loop what it took away, and begin without that when it is checked again. That is safe, because a loop that begins with less can never keep more. I tried it with 14 lines: 21 loops take 1.9 ms, and 49 take 16. All tests pass, and 478 programs come out the same.
+
+**This is done.** A test counts how often a loop is checked, instead of measuring time.
 
 ### 4. A long chain of functions makes the compiler crash
 
@@ -160,7 +164,7 @@ The same game is promised on every machine. But a processor can be told to round
 
 | What | Judgment |
 | --- | --- |
-| What a function changes: `all_sets` on the tree, by name, and `facts.rs` on the form | One of them should go. That is the second step of 1 |
+| What a function changes: in the checker, and `facts.rs` on the form | The checker needs it before there is a form, and only for links. `all_sets` on the tree is left for functions that call themselves |
 | A million seconds, 16,777,216 items and four needs, in the compiler and in the runtime | Fine if something compares them, see 9 |
 | Walks through the whole form: one in `facts.rs`, one in `shortcuts.rs`, and small ones in `c.rs` | Fine. One only reads and one rewrites, and all of them have to name every statement |
 | Five of the eleven settings in `Options` are only for tests and measurements | Better in a struct of their own, when it is decided what the crate promises |
@@ -222,9 +226,9 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | | What | Size | Risk | Needs |
 | --- | --- | --- | --- | --- |
 | **Before modules** | | | | |
-| 1 | **Effects by object and function,** the first step of 1 above | 30 lines, tried | Low | |
+| 1 | **Effects by object and function,** both steps of 1 above | Done | | |
 | 2 | **Everybody in a circle of calls counts** | Done | | |
-| 3 | **Loops remember what they take away, and chains of functions have a limit** | 20 lines, most of it tried | Low | |
+| 3 | **Chains of functions have a limit.** Loops remember what they take away, which is done | 10 lines | Low | |
 | 4 | **Sizes and numbers of the runtime are checked** | 30 lines | None | |
 | 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Medium | Low, if nothing else is open | All open pull requests merged |
 | 6 | **Check a part by itself** | Medium | Medium: messages must not get worse | 1, better after 5 |
