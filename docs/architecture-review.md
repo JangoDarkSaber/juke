@@ -107,6 +107,8 @@ What is certain at the beginning of a loop has to be certain in every turn. So i
 
 The way out is short: remember for each loop what it took away, and begin without that when it is checked again. That is safe, because a loop that begins with less can never keep more. I tried it with 14 lines: 21 loops take 1.9 ms, and 49 take 16. All tests pass, and 478 programs come out the same.
 
+**This is done.** A test counts how often a loop is checked, instead of measuring time.
+
 ### 4. A long chain of functions makes the compiler crash
 
 The checker goes into a function when it comes to a call of it, and into the next one from there. If 300 functions call each other in a row, a thread with 2 MB of memory for this is full. Then the program ends without a message, and the host with it. In the main thread, which has 8 MB, it takes 1,200. Blocks inside of each other have a limit of 100 and a message. Functions need the same.
@@ -226,7 +228,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | **Before modules** | | | | |
 | 1 | **Effects by object and function,** both steps of 1 above | Done | | |
 | 2 | **Everybody in a circle of calls counts** | Done | | |
-| 3 | **Loops remember what they take away, and chains of functions have a limit** | 20 lines, most of it tried | Low | |
+| 3 | **Chains of functions have a limit.** Loops remember what they take away, which is done | 10 lines | Low | |
 | 4 | **Sizes and numbers of the runtime are checked** | 30 lines | None | |
 | 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Medium | Low, if nothing else is open | All open pull requests merged |
 | 6 | **Check a part by itself** | Medium | Medium: messages must not get worse | 1, better after 5 |
