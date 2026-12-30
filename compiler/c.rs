@@ -2,6 +2,7 @@
 //! backend can stand next to it without touching the language.
 use crate::facts;
 use crate::ir::*;
+use crate::room::with_room;
 use crate::shortcuts;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write;
@@ -101,6 +102,9 @@ type Reach = (Vec<(usize, usize)>, bool, bool);
 
 /// Writes the whole game as one C file. `file` is what a debugger should call the Juke source.
 pub fn write(p: &Program, file: &str) -> String {
+    with_room(|| whole(p, file))
+}
+fn whole(p: &Program, file: &str) -> String {
     let mut tasks = vec![];
     let mut n = 0;
     for k in &p.kinds {

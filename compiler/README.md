@@ -20,6 +20,8 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 
 Another backend would replace `c.rs` and `toolchain.rs`, and leave everything before them alone.
 
+The checker looks into a function while it is still at the call, so how much of the stack it needs depends on the program. Hosts call from threads with very different stacks, and one that is too small ends the whole engine. So the compiler brings its own, and `room.rs` says how deep a program can go in it.
+
 The runtime is not a library of its own. The compiler contains its text, compiles it once in each process, and loads it next to the game. So `juke` is a single program, and needs nothing but a C compiler. `JUKE_CC` says which one. Otherwise it is `clang`, `cc` or `gcc`, whatever is there.
 
 All worlds share the compiled runtime. When the last one closes, the library is unloaded and its folder deleted, so a program without a world has nothing on the disk. What the C compiler made of the runtime stays in memory, about 0.2 MB, and the next world loads that instead of compiling it again.

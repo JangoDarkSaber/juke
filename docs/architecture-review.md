@@ -109,6 +109,8 @@ The way out is short: remember for each loop what it took away, and begin withou
 
 The checker goes into a function when it comes to a call of it, and into the next one from there. If 300 functions call each other in a row, a thread with 2 MB of memory for this is full. Then the program ends without a message, and the host with it. In the main thread, which has 8 MB, it takes 1,200. Blocks inside of each other have a limit of 100 and a message. Functions need the same.
 
+**This is done, and it was closer than written here.** A compiler that is not optimized, as in a debug build of an engine, needs ten times as much. In a thread with 1 MB, which is all that the main thread has on Windows, 6 functions in a row were too many if they call from inside of an `if`. So a limit is not enough, and the compiler has a stack of its own now. `tests/deep.rs` also has the other ways to go deep.
+
 ### 5. A part is only checked where an object has it
 
 A file with nothing but `part Health` is refused with `there is no object in this file`, and next to an object that has none, with `no object has a Health, so nothing can use it yet`. The other way round, a part is checked once for everybody who has it: the gem game has 32 functions, and 46 are checked.
