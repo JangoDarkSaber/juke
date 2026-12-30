@@ -101,7 +101,8 @@ pub fn together(files: &Files) -> Res<(Vec<Thing>, Lines)> {
 }
 fn gather(files: &Files, lines: &mut Lines) -> Res<Vec<Thing>> {
     let path = |i: usize| files.0[i].0.strip_suffix(".jk").unwrap_or(&files.0[i].0);
-    // the files in the order in which they are named, beginning with the main file, and whom each of them uses
+    // Breadth-first, as docs/specification.md says it: the main file, those that it names, those that they name, and so on.
+    // Each has its place where it is named first. `read` has whom each of them uses
     let (mut found, mut read): (Vec<usize>, Vec<(Text, Vec<usize>)>) = (vec![0], vec![]);
     let mut before = 0;
     while let Some(&i) = found.get(read.len()).filter(|i| **i < files.0.len()) {
@@ -161,7 +162,8 @@ fn gather(files: &Files, lines: &mut Lines) -> Res<Vec<Thing>> {
             }
         }
     }
-    // The main file decides the order: what it names counts as if it stood there. Whom only other files name comes last.
+    // The main file decides the order: what it names counts as if it stood there. Whom only other files name comes last, in
+    // the order from above
     let mut rest: Vec<Option<Vec<Top>>> = read.into_iter().map(|(all, _)| Some(all.all)).collect();
     let mut tree = vec![];
     let main = rest.first_mut().and_then(Option::take).unwrap_or_default();

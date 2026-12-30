@@ -11,6 +11,21 @@ compiler/files.rs, files::the_main_file_decides_who_acts_first
 -    tree.extend(rest.into_iter().flatten().flat_map(things));
 +    drop(rest);
 
+Files that only others name follow depth-first: each one right behind whoever names it
+compiler/files.rs, files::files_that_only_others_name_come_last_and_breadth_first
+-                found.push(j)
++                found.insert((read.len() + uses.len()).min(found.len()), j)
+
+A file has its place where it is named last
+compiler/files.rs, files::files_that_only_others_name_come_last_and_breadth_first
+-            if !found.contains(&j) {
+-                found.push(j)
+-            }
++            if !found[..=read.len()].contains(&j) {
++                found.retain(|f| *f != j);
++                found.push(j)
++            }
+
 Everybody knows everybody
 compiler/files.rs, files::a_file_only_knows_what_it_names
 -            if let Some(h) = home.get(name).filter(|h| *h != i && !uses.contains(h)) {

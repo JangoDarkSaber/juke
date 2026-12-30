@@ -257,7 +257,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 
 1. **Does the line count for the number of a program?** Decided on 28 December: no. #35 does that.
 2. **Does everybody in a circle of calls count?** Decided on 28 December: yes. This is number 2 above.
-3. **Who acts first if there are several files?** I would say: the order in which the main file names them, and never the order of files on a disk.
+3. **Who acts first if there are several files?** Decided on 30 December: the order in which the main file names them, and never the order of files on a disk. Files that only others name follow [breadth-first](specification.md#files-that-only-others-name).
 4. **Should the runtime set the host's floating-point settings aside?** It keeps the promise that a game goes the same way everywhere. A host that wants its own settings would not get them inside of a tick.
 
 ## What became of the last review

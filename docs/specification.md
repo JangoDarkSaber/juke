@@ -94,12 +94,31 @@ object Wolf {
 - **`use hero` makes the objects and parts in `hero.jk` known in this file,** and in no other. So every file names what it needs itself, and a reader sees where a name comes from. What `hero.jk` uses is its own business. Two files can use each other.
 - **There is nothing else to write.** No file repeats what is in another one, and nothing has to be exported.
 - **Files are looked for in the folder of the main file,** whoever names them: `use enemies/wolf` is `enemies/wolf.jk`. The names of files and folders have letters, digits and `_` in them and do not begin with a digit, and small and capital letters differ on every machine. A file that nobody names is not part of the game.
-- **The main file decides the order.** Whatever goes [by the order of the files](#10-time-and-order) goes through the main file from top to bottom, and through each file that it names at the place where it names it. Files that only others name come last, in the order in which they are named.
+- **The main file decides the order.** Whatever goes [by the order of the files](#10-time-and-order) goes through the main file from top to bottom, and through each file that it names at the place where it names it. What other files name changes nothing about that. Files that only others name come [after everything in the main file](#files-that-only-others-name).
 - **A name is there once.** Two files of a game cannot have an object or a part with the same name.
 
 A game can be divided without changing it: if the order stays the same, it is the same program, with the same [number](#17-the-same-on-every-machine). A recorded game goes the same way.
 
 `use` stands between objects and parts, in a line of its own. Everywhere else it is a name like any other, so a door can have a `function use()`.
+
+#### Files that only others name
+
+The main file does not have to name every file. Those that it leaves out come after everything in the main file, and they follow each other **breadth-first**:
+
+1. **The first round** has the files that are named in the files that the main file names. Juke looks through those in the order in which the main file names them, and through each of them from top to bottom.
+2. **The second round** has the files that are named in the files of the first round. Juke looks through these in the order of the first round, and again from top to bottom. So it goes on, round by round, until there is no new file.
+3. **A file is there once.** If the main file names it, its place is there, whoever else names it. Every other one has its place where it is named first in these rounds. Naming it again changes nothing, so files that use each other have a clear order too.
+
+| File | What it names, from top to bottom |
+| --- | --- |
+| `arena.jk`, the main file | `level`, `hero` |
+| `level.jk` | `wolf`, `gem` |
+| `hero.jk` | `sword`, `gem` |
+| `wolf.jk` | `pack`, `level` |
+
+Here `level` and `hero` have their places in the main file. After everything in there come `wolf`, `gem` and `sword`, and then `pack`. The gem is before the sword, because `level.jk` names it first. The pack is last, although `wolf.jk` names it, because all others are nearer to the main file.
+
+**If the main file names every file, it says the whole order by itself.** If it leaves some out, a `use` in another file can decide about these. Somebody who adds, moves or takes out such a line can change who acts first among them. Then it is [another program](#17-the-same-on-every-machine), and old recordings do not fit it.
 
 ## 3. Types and units
 

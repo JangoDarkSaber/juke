@@ -1,7 +1,7 @@
 //! Games in several files: a game stays the same when it is divided, a file knows what it names, the main file decides the
 //! order, and every message says which file it means.
 use juke::{
-    Files, Link, Options, Refusal, Value, World, c,
+    Event, Files, Link, Options, Refusal, Value, World, c,
     check::check,
     files::uses,
     ir,
@@ -114,7 +114,7 @@ fn a_divided_game_is_the_same_game() {
 }
 
 /// Whoever is in the main file has a turn where it stands there, and whoever is in another file where the main file names it.
-/// Files that only others name come last, one after the other as they are found. What files say among themselves is no order.
+/// Files that only others name come last.
 #[test]
 fn the_main_file_decides_who_acts_first() {
     let object = |n: &str| format!("object {n} {{ on update {{ }} }}\n");
@@ -147,6 +147,117 @@ fn the_main_file_decides_who_acts_first() {
     // a file that nobody names is not part of the game, whatever is in it
     assert_eq!(order(&[("main.jk", "M"), ("a.jk", "nonsense, A")]), "M");
     assert_eq!(order(&[("main.jk", "use x/a, use a, M"), a, ("x/a.jk", "X")]), "XAM");
+}
+
+/// Files that the main file does not name follow each other breadth-first. This is the example in the specification, and there
+/// the game says itself who has the first turn. Depth-first, the pack would be right behind the wolf.
+#[test]
+fn files_that_only_others_name_come_last_and_breadth_first() {
+    let example = [
+        ("arena", "level hero"),
+        ("level", "wolf gem"),
+        ("hero", "sword gem"),
+        ("wolf", "pack level"),
+        ("gem", ""),
+        ("sword", ""),
+        ("pack", ""),
+    ];
+    let text = |(name, uses): (&str, &str)| {
+        let uses: String = uses.split_whitespace().map(|u| format!("use {u}\n")).collect();
+        (format!("{name}.jk"), format!("{uses}object {} {{ on update {{ cue(\"{name}\") }} }}\n", name.to_uppercase()))
+    };
+    let all = Files(example.map(text).to_vec());
+    let mut w = world(&all);
+    // whoever is older has the first turn only among its own kind
+    for (name, _) in example.iter().rev() {
+        w.spawn(&name.to_uppercase(), name, 0).unwrap();
+    }
+    assert!(w.tick(&[]));
+    let turns = w.events().into_iter().filter_map(|e| if let Event::Cue { name, .. } = e { Some(name) } else { None });
+    assert_eq!(turns.collect::<Vec<_>>(), ["level", "hero", "arena", "wolf", "gem", "sword", "pack"]);
+
+    let id = |f: &Files| check(f).unwrap().id;
+    // the level no longer names the gem, so the sword comes before it, and that is another program
+    let without = |f: &Files| with(f, 1, "use gem\n", "");
+    assert_ne!(id(&without(&all)), id(&all));
+    // naming somebody again changes nothing
+    assert_eq!(id(&with(&all, 5, "object", "use pack\nuse gem\nuse arena\nobject")), id(&all));
+    // a main file that names everybody says the same order by itself, and nobody else can change it
+    let whole = with(&all, 0, "} }\n", "} }\nuse wolf\nuse gem\nuse sword\nuse pack\n");
+    assert_eq!((id(&whole), id(&without(&whole))), (id(&all), id(&all)));
+
+    let book = include_str!("../docs/specification.md");
+    for (name, uses) in &example[..4] {
+        let main = if *name == "arena" { ", the main file" } else { "" };
+        let uses: Vec<String> = uses.split(' ').map(|u| format!("`{u}`")).collect();
+        let row = format!("| `{name}.jk`{main} | {} |", uses.join(", "));
+        assert!(book.contains(&row), "this is not in the specification: {row}")
+    }
+    assert!(book.contains("come `wolf`, `gem` and `sword`, and then `pack`"))
+}
+
+/// The same for files that use each other in any way, circles too. What is expected is worked out round by round, as the
+/// specification says it, and not with a queue as in the compiler.
+#[test]
+fn the_order_is_the_one_in_the_specification() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let (mut rounds_seen, mut differs) = (0, 0);
+    for _ in 0..500 {
+        let n = 2 + rng.below(9);
+        // whom each file names, from top to bottom
+        let uses: Vec<Vec<usize>> = (0..n)
+            .map(|i| {
+                let mut all: Vec<usize> = (0..n).filter(|j| *j != i).collect();
+                (0..rng.below(4).min(all.len())).map(|_| all.remove(rng.below(all.len()))).collect()
+            })
+            .collect();
+        // each has an object somewhere between those lines
+        let place: Vec<usize> = uses.iter().map(|u| rng.below(u.len() + 1)).collect();
+        let text = |i: usize| {
+            let mut lines: Vec<String> = uses[i].iter().map(|j| format!("use f{j}\n")).collect();
+            lines.insert(place[i], format!("object O{i} {{ on update {{ }} }}\n"));
+            (format!("f{i}.jk"), lines.concat())
+        };
+        let f = Files((0..n).map(text).collect());
+
+        let mut want = uses[0].clone();
+        want.insert(place[0], 0);
+        let mut round = uses[0].clone();
+        let mut rounds = 0;
+        while !round.is_empty() {
+            let mut next = vec![];
+            for j in round.iter().flat_map(|i| &uses[*i]) {
+                if !want.contains(j) && !next.contains(j) {
+                    next.push(*j)
+                }
+            }
+            want.extend(&next);
+            rounds += usize::from(!next.is_empty());
+            round = next
+        }
+        let kinds = |p: ir::Program| p.kinds.iter().map(|k| k.name[1..].parse().unwrap()).collect::<Vec<usize>>();
+        assert_eq!(check(&f).map(kinds), Ok(want.clone()), "{uses:?}, {place:?}");
+
+        // depth-first, to see that these games can tell the difference
+        fn deep(i: usize, uses: &[Vec<usize>], all: &mut Vec<usize>) {
+            for j in &uses[i] {
+                if !all.contains(j) {
+                    all.push(*j);
+                    deep(*j, uses, all)
+                }
+            }
+        }
+        let mut other = want[..=uses[0].len()].to_vec();
+        for i in &uses[0] {
+            deep(*i, &uses, &mut other)
+        }
+        rounds_seen = rounds_seen.max(rounds);
+        differs += usize::from(other != want)
+    }
+    assert!(
+        rounds_seen >= 5 && differs > 50,
+        "{rounds_seen} rounds at most, and {differs} are not the same depth-first"
+    )
 }
 
 /// A file knows what is in it, and what is in the files that it names. What those know is their own business. That holds
