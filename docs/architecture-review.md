@@ -156,6 +156,8 @@ The same game is promised on every machine. But a processor can be told to round
 
 **The runtime should set the host's settings aside for each tick, and put them back.** That costs less than 0.1 microseconds in each tick, where the gem game takes 0.6. It would also make Juke safe for hosts that stop at floating-point exceptions, which #32 can only do for its own part.
 
+**This is done.** The compiler does the same while it loads or edits a game, because it works on the thread of the host as well. While that rounded down, 0.1 in the code became another number. The recorded evenings of the gem game come out in every setting.
+
 ### What else is there twice
 
 | What | Judgment |
@@ -231,7 +233,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | 7 | **Positions with a file** | Medium | Low | |
 | 8 | **Names with an owner** | Large, and the first part of modules | Medium | 5, 6, 7 |
 | **Any time** | | | | |
-| 9 | **The runtime sets the host's floating-point settings aside** | 20 lines | Low | Your decision |
+| 9 | **The runtime sets the host's floating-point settings aside** | Done | | |
 | 10 | **The copy of a list is in the form, and the list of a part is a field.** And `names_parts` goes, which was only kept for the old numbers | 40 lines | Low: the C has to stay the same | #35 |
 | **With modules** | | | | |
 | 11 | **The library in files of its own,** and what is possible in Juke | Medium | Low | 8 |
@@ -258,7 +260,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 1. **Does the line count for the number of a program?** Decided on 28 December: no. #35 does that.
 2. **Does everybody in a circle of calls count?** Decided on 28 December: yes. This is number 2 above.
 3. **Who acts first if there are several files?** I would say: the order in which the main file names them, and never the order of files on a disk.
-4. **Should the runtime set the host's floating-point settings aside?** It keeps the promise that a game goes the same way everywhere. A host that wants its own settings would not get them inside of a tick.
+4. **Should the runtime set the host's floating-point settings aside?** Decided on 29 December: yes. This is number 9 above. A host that wants its own settings does not get them inside of a tick.
 
 ## What became of the last review
 

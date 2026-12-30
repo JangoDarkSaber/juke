@@ -1,0 +1,76 @@
+# Mistakes in setting aside what the host has set for calculating (runtime/juke_rt.c and compiler/world.rs). tests/planted.rs says
+# how to read and to run them.
+
+A tick rounds as the host does
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    __asm__ volatile("fldcw %0\n\tldmxcsr %1" :: "m"(x87), "m"(sse) : "memory");
++    __asm__ volatile("fldcw %0" :: "m"(x87) : "memory"); (void)sse;
+
+The host does not get its rounding back
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-        __asm__ volatile("fldcw %0\n\tldmxcsr %1" :: "m"(host->control), "m"(host->mxcsr) : "memory");
++        __asm__ volatile("fldcw %0" :: "m"(host->control) : "memory");
+
+What the host has noted in the x87 unit before is lost
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    if (host->status & 0xff)
+-        __asm__ volatile("fnstenv
++    if (0)
++        __asm__ volatile("fnstenv
+
+What a tick notes in the x87 unit stays there
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-        if (status & 0xff) __asm__ volatile("fnclex" ::: "memory");
++        (void)status;
+
+The length of a tick is rounded as the host does
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    w->v.dt = dt;
++    w->v.dt = (float)(1.0 / (double)hz);
+
+The hash compares numbers, and a signalling NaN is noted for the host
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    if ((bits & 0x7fffffffU) > 0x7f800000U) bits = 0x7fc00000;
++    if (f != f) bits = 0x7fc00000;
+
+The length of a list from the host goes through a float
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    resize_to(&w->v, l, (int)count, c->store == V_NUMS ? &V_ROWS_OF_NUMBERS : &c->rows);
++    resize(&w->v, l, (float)count, c->store == V_NUMS ? &V_ROWS_OF_NUMBERS : &c->rows, 0);
+
+Without assembly, a tick rounds as the host does
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    if (!fesetenv(FE_DFL_ENV)) return 1;
+-    fesetenv(host);
+-    return 0;
++    return 1;
+
+Without assembly, the host does not get its settings back
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-static int host_settings(const HostFP *host) { return !fesetenv(host); }
++static int host_settings(const HostFP *host) { (void)host; return 1; }
+
+In a tick, tiny numbers are zero
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    static const uint32_t sse = 0x1f80;
++    static const uint32_t sse = 0x9fc0;
+
+What a tick has noted is read after the host has its own back
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    if (notes) *notes = fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW);
++    HostFP again; if (notes) { host_settings(&host); *notes = fetestexcept(FE_INVALID | FE_DIVBYZERO | FE_OVERFLOW); game_settings(&again); }
+
+A tiny default in a list is compared as a number
+runtime/juke_rt.c, rounding::the_game_and_host_keep_their_own_settings
+-    int nonzero = bits != 0;
++    int nonzero = f->first != 0; (void)bits;
+
+A game is loaded as the host rounds
+compiler/world.rs, rounding::a_game_has_the_same_numbers_whatever_the_host_does_while_loading
+-    let _host = SetAside::new();
++    let _ = SetAside::new;
+
+After loading, the host does not get its settings back
+compiler/world.rs, rounding::a_game_has_the_same_numbers_whatever_the_host_does_while_loading
+-    let _host = SetAside::new();
++    std::mem::forget(SetAside::new());
