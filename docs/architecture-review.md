@@ -35,7 +35,7 @@ Everything else can wait: compiling only what has changed, another backend, buil
 | `world.rs` | 567 | Running it from Rust, live edits | Good. It always brings the whole compiler along |
 | `juke_rt.h`, `juke_rt.c` | 2,129 | Objects, tasks, undoing, lists, movement, touching, live edits | Good, in clear parts. The library sits in the middle of it |
 
-That is 9,369 lines, where 8,000 were a sign to stop and look. It has grown by 1,806 since the last review: about 1,100 make games faster, 400 are the facts, and 260 the number of a program. Next to it stand 13,452 lines of tests. **I see no reason to make it smaller,** only to divide `check.rs`.
+That is 9,369 lines, where 8,000 were a sign to stop and look. It has grown by 1,806 since the last review: about 1,100 make games faster, 400 are the facts, and 260 the number of a program. Next to it stand 13,452 lines of tests. **I see no reason to make it smaller,** only to divide `check.rs`. That is done, and [compiler/README.md](../compiler/README.md#the-checker) says which file knows what now.
 
 **What is strong:**
 
@@ -236,7 +236,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | 2 | **Everybody in a circle of calls counts** | Done | | |
 | 3 | **Chains of functions have a limit,** and loops remember what they take away | Done | | |
 | 4 | **Sizes and numbers of the runtime are checked** | Done | | |
-| 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Medium | Low, if nothing else is open | All open pull requests merged |
+| 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Done | | |
 | 6 | **Check a part by itself** | Medium | Medium: messages must not get worse | 1, better after 5 |
 | 7 | **Positions with a file** | Done | | |
 | 8 | **Names with an owner** | Large, and the first part of modules | Medium | 5, 6, 7 |
@@ -274,7 +274,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 
 | | |
 | --- | --- |
-| Facts in one place, and not a second time in `c.rs`. "Several objects at once" is decided before `c.rs`. Planted mistakes in the repository | Done |
+| Facts in one place, and not a second time in `c.rs`. "Several objects at once" is decided before `c.rs`. Planted mistakes in the repository. Divide `check.rs` | Done |
 | A number for the program that is defined | In #35 |
 | Check that `world.rs` and the runtime have the same structures. Say which Rust modules are promises | Open. The first is number 4 now. The second is a few lines, and can come with 13 |
-| Check a part by itself. Divide `check.rs`. The library in its own files. Names that stay in the C | Open, as planned: 6, 5, 11 and 12 |
+| Check a part by itself. The library in its own files. Names that stay in the C | Open, as planned: 6, 11 and 12 |

@@ -17,12 +17,12 @@ compiler/check.rs, deep::functions_in_a_row_have_a_limit
 +        self.deepest = before;
 
 Blocks do not count
-compiler/check.rs, deep::functions_in_a_row_have_a_limit
+compiler/check/statements.rs, deep::functions_in_a_row_have_a_limit
 -        self.deeper(first.at)?;
 +        let _ = first;
 
 What comes after is inside of what came before
-compiler/check.rs, deep::functions_in_a_row_have_a_limit
+compiler/check/expressions.rs, deep::functions_in_a_row_have_a_limit
 -        let got = self.got(b, x, out);
 -        self.deep -= 1;
 +        let got = self.got(b, x, out);

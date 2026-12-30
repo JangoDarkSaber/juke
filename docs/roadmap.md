@@ -14,13 +14,12 @@
 
 **Decided:** a module is one `.jk` file. There are no header files, and nothing is written down twice to declare it. What a file keeps to itself, it says in the file itself.
 
-**The first two steps are done.** A program that goes too deep has a message, and the compiler and the runtime are compared. A game can be written in several files, and the main file decides who acts first: see [the specification](specification.md#several-files).
+**The first three steps are done.** A program that goes too deep has a message, and the compiler and the runtime are compared. A game can be written in several files, and the main file decides who acts first: see [the specification](specification.md#several-files). The checker is in several files as well, so that the next steps have room.
 
 These are left, in this order. Each step is at least one change of its own, and [the architecture review](architecture-review.md) has the reasons.
 
 | Step | What it brings | What has to be settled first |
 | --- | --- | --- |
-| **3. The checker in several files** | Nothing that anybody notices, because this only moves code. `check.rs` has about 2,400 lines, and the next steps change much of it | Nothing else may be open |
 | **4. Parts by themselves** | A part is checked even if no object has it. So a library can have more than a game uses | |
 | **5. Namespaces** | Two files can have the same name for a thing | How such a name is written, and how the world outside names what is in a file |
 | **6. Public and private** | A file can keep something to itself | What a file promises to those who use it |

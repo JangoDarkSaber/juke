@@ -105,6 +105,6 @@ compiler/world.rs, lines::a_game_from_before_goes_by_the_numbers_from_then
 
 # What messages and debuggers go by
 A statement is said to be one line further up
-compiler/check.rs, lines::messages_name_the_lines_as_they_are_now
+compiler/check/statements.rs, lines::messages_name_the_lines_as_they_are_now
 -        let line = s.at.line;
 +        let line = s.at.line - 1;
