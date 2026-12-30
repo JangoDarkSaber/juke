@@ -46,8 +46,8 @@ compiler/syntax.rs, deep::nothing_is_too_deep_for_a_message
 
 The checker takes what the host has left
 compiler/check.rs, deep::functions_in_a_row_have_a_limit
--    with_room(|| look_at(&files))
-+    look_at(&files)
+-    with_room(|| look_at(&files, true))
++    look_at(&files, true)
 
 The C is written with what the host has left
 compiler/c.rs, deep::every_part_of_the_compiler_brings_its_own_room

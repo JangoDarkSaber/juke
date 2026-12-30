@@ -25,17 +25,23 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let text = match juke::check::check(&files) {
+    // a file that a game is still to use needs no object, and it can be looked at by itself
+    let look = if what == "check" { juke::check::library } else { juke::check::check };
+    let text = match look(&files) {
         Err(e) => {
             // the others are in the folder of the main file
             let of = if e.file == files.0[0].0 { file.into() } else { Path::new(file).with_file_name(&e.file) };
             eprintln!("{}:{}:{}: {}", of.display(), e.at.line, e.at.col, e.message);
             return ExitCode::FAILURE;
         }
-        Ok(_) if what == "check" => match files.0.len() {
-            1 => format!("{file} is fine\n"),
-            n => format!("{file} is fine, with {} more file{}\n", n - 1, if n > 2 { "s" } else { "" }),
-        },
+        Ok(p) if what == "check" => {
+            let others = match files.0.len() {
+                1 => String::new(),
+                n => format!(", with {} more file{}", n - 1, if n > 2 { "s" } else { "" }),
+            };
+            let game = if p.kinds.is_empty() { ". It has no object, so it is no game by itself" } else { "" };
+            format!("{file} is fine{others}{game}\n")
+        }
         Ok(mut p) => {
             let loops = juke::shortcuts::take(&mut p, juke::shortcuts::MANY);
             match what {

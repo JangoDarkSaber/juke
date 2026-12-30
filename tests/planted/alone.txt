@@ -1,0 +1,88 @@
+# Mistakes about parts that no object has (compiler/check/alone.rs, and whoever asks it). tests/planted.rs says how to read and to run them.
+
+A part that nobody has is left out
+compiler/check.rs, alone::a_part_is_checked_even_if_nobody_has_it
+-    for t in others.into_iter().chain(alone) {
++    for t in others {
+
+It is checked in its place, and so the functions of the game have other numbers
+compiler/check.rs, alone::nothing_of_it_is_in_the_game
+-    for t in others.into_iter().chain(alone) {
++    for t in tree {
+
+It can have one more part inside of another than in an object
+compiler/check.rs, alone::a_part_is_checked_even_if_nobody_has_it
+-        self.lay_out(k, t, "", &[], t.is_part as u32)?;
++        self.lay_out(k, t, "", &[], 0)?;
+
+What it says about other parts is about the objects of the game
+compiler/check/alone.rs, alone::it_cannot_get_in_the_way_of_a_game
+-        self.busy.last().is_some_and(|(seat, _)| seat.kind >= self.objects)
++        false
+
+The game means its parts as well
+compiler/check/alone.rs, alone::it_cannot_get_in_the_way_of_a_game
+-        (self.has, self.lists) = (has, lists);
++        let _ = (has, lists);
+
+Its tasks are not known
+compiler/check/alone.rs, alone::a_link_to_it_leads_to_nobody
+-        self.tasks_of_parts(self.objects);
+
+make takes a part
+compiler/check/expressions.rs, alone::a_part_is_checked_even_if_nobody_has_it
+-        let Some(kind) = self.kinds[..self.objects].iter().position(|k| k == name) else {
++        let Some(kind) = self.kinds.iter().position(|k| k == name) else {
+
+What it says is in the game
+compiler/check/expressions.rs, alone::nothing_of_it_is_in_the_game
+-            Ex::Text(t) => Got::new(Ty::Text, I::Text(if self.is_alone() { 0 } else { self.text(t) })),
++            Ex::Text(t) => Got::new(Ty::Text, I::Text(self.text(t))),
+
+How its lists are laid out is in the game
+compiler/check/alone.rs, alone::nothing_of_it_is_in_the_game
+-    p.rows.truncate(rows);
++    let _ = rows;
+
+Its places are in the game
+compiler/check/alone.rs, alone::nothing_of_it_is_in_the_game
+-    p.vectors.retain(|v| v.0 < objects);
+
+Whoever is called has the number from before
+compiler/check/alone.rs, alone::a_link_to_it_leads_to_nobody
+-                c.funs.iter_mut().filter(|_| can_be).for_each(|f| f.1 = self.number[f.1].expect("it stays"));
+
+What never happens stays in the game
+compiler/check/alone.rs, alone::a_link_to_it_leads_to_nobody
+-        b.retain_mut(|s| self.stmt(&mut s.kind))
++        b.iter_mut().for_each(|s| _ = self.stmt(&mut s.kind))
+
+A task goes on although nobody has what it needs
+compiler/check/alone.rs, alone::a_link_to_it_leads_to_nobody
+-                kinds.retain(|k| *k < self.objects);
+-                self.exprs([x])
++                self.exprs([x]) & self.are_objects(kinds.iter().copied())
+
+Whoever begins to touch nobody is told
+compiler/check/alone.rs, alone::a_link_to_it_leads_to_nobody
+-        k.touches.retain(|(kinds, _)| kinds.iter().all(|k| *k < objects));
+
+`if` does not ask whom a link can mean
+compiler/check/here.rs, alone::it_cannot_get_in_the_way_of_a_game
+-                        self.asks(&g.ty, x.at)?;
+
+`needs` does not ask whom a link can mean
+compiler/check/statements.rs, alone::it_cannot_get_in_the_way_of_a_game
+-                self.asks(&g.ty, x.at)?;
+-                let kinds = self.kinds_of(&g.ty);
++                let kinds = self.kinds_of(&g.ty);
+
+A file without an object is a game
+compiler/check.rs, files::mistakes_say_which_file_they_are_in
+-        if p.kinds.is_empty() && (is_game || tree.is_empty()) {
++        if tree.is_empty() {
+
+A file with nothing in it is fine
+compiler/check.rs, command::a_file_of_parts_can_be_checked_by_itself
+-        if p.kinds.is_empty() && (is_game || tree.is_empty()) {
++        if p.kinds.is_empty() && is_game {

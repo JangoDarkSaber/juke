@@ -32,6 +32,32 @@ fn checking_a_file_says_that_it_is_fine_or_what_is_wrong_and_where() {
     assert!(code == 2 && out.is_empty() && why.starts_with(&format!("cannot read {name}: ")), "{why}");
 }
 
+/// A file with nothing but parts is for games that are still to come. It can be looked at, but not turned into a game.
+#[test]
+fn a_file_of_parts_can_be_checked_by_itself() {
+    let folder = std::env::temp_dir().join(format!("juke-parts-{}", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let put = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    let path = |name: &str| folder.join(name).to_str().unwrap().to_string();
+    let (health, weapon) = (path("health.jk"), path("weapon.jk"));
+    put("health.jk", "part Health {\n    left = 3\n    function hurt() { left -= 1 }\n}\n");
+    put("weapon.jk", "use health\npart Weapon {\n    function hit(who: Health) { who.hurt() }\n}\n");
+    let fine = |what: String| (0, format!("{what}. It has no object, so it is no game by itself\n"), String::new());
+    assert_eq!(juke(&["check", &health]), fine(format!("{health} is fine")));
+    assert_eq!(juke(&["check", &weapon]), fine(format!("{weapon} is fine, with 1 more file")));
+    for what in ["c", "steps"] {
+        let why = format!("{health}:1:1: there is no object in this file\n");
+        assert_eq!(juke(&[what, &health]), (1, String::new(), why))
+    }
+    put("health.jk", "part Health {\n    left = 3\n    function hurt() { lefft -= 1 }\n}\n");
+    assert_eq!(juke(&["check", &weapon]), (1, String::new(), format!("{health}:3:23: lefft is not defined\n")));
+    // nothing at all is what is left of a file that is just being saved
+    put("health.jk", "\n");
+    let why = format!("{health}:1:1: there is no object in this file\n");
+    assert_eq!(juke(&["check", &health]), (1, String::new(), why));
+    std::fs::remove_dir_all(&folder).unwrap()
+}
+
 /// The language from before Juke is another language to `juke`. history/runtime/src/vm/native.rs tries its real files.
 #[test]
 fn a_file_of_the_reference_is_not_taken_for_juke() {
