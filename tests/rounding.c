@@ -74,12 +74,15 @@ static int clock_case(int hz, int mode, uint32_t expected, uint64_t *hash) {
     CHECK_CLOCK(vr_tick(w, NULL, 0) && HOST_OK);
     CHECK_CLOCK(vr_message(w, 0, &message) && message.is_fault && strstr(message.text, "fault on purpose"));
     CHECK_CLOCK(vr_tick_noting(w, NULL, 0, &raised) && raised == FE_DIVBYZERO && HOST_OK);
+    CHECK_CLOCK(!vr_set_list(w, who, "items.x", xs, (size_t)V_MOST_ITEMS + 1));
     CHECK_CLOCK(vr_set_list(w, who, "items.x", xs, 1));
     CHECK_CLOCK(HOST_OK);
     CHECK_CLOCK(vr_adopt(w, &next, &why));
     CHECK_CLOCK(HOST_OK);
     CHECK_CLOCK(vr_set_list(w, who, "items.x", xs, 2));
-    CHECK_CLOCK(HOST_OK);
+    CHECK_CLOCK(fegetround() == mode);
+    CHECK_CLOCK(fetestexcept(FE_ALL_EXCEPT) == flags);
+    CHECK_CLOCK(CLOCK_CONTROL);
     const void *items = vr_list(w, who, "items.tiny", &store, &n);
     CHECK_CLOCK(items && store == V_NUM && n == 2);
     memcpy(bits, items, sizeof bits);
@@ -116,6 +119,7 @@ V_EXPORT int check_rounding(void) {
         uint64_t base = 0, hash = 0;
         for (int i = 0; i < 4 && !failed; i++) {
             failed = clock_case(hz[r], modes[i], dt[r], &hash);
+            if (failed) fprintf(stderr, "Clock at %d Hz, rounding mode %d, failed at line %d\n", hz[r], modes[i], failed);
             if (!i) base = hash;
             else if (!failed && hash != base) failed = __LINE__;
         }

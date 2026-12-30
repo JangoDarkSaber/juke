@@ -781,10 +781,11 @@ static int one_more(VWorld *v, VItems *l, const VRows *r, int line) {
     if (v_is_old(v, l)) keep_count(w, l);
     return l->count++;
 }
-static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
+/* The host already has a checked integer length. A round trip through float can change its exception
+ * flags when the compiler converts several lanes at once. Only game code needs the numeric check. */
+static void resize_to(VWorld *v, VItems *l, int count, const VRows *r) {
     World *w = (World *)v;
-    if (!(want >= 0 && want <= V_MOST_ITEMS) || (float)(int32_t)want != want) fault(v, line, "A list cannot be this long");
-    const int count = (int32_t)want, before = l->count;
+    const int before = l->count;
     v->budget -= count >> 3;
     if (count > l->room) {
         const int half_more = l->room / 2 < (int)V_MOST_ITEMS - l->room ? l->room + l->room / 2 : (int)V_MOST_ITEMS;
@@ -795,6 +796,10 @@ static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
     }
     l->count = count;
     for (int i = 0; i < r->count && count > before; i++) begin_with(l, &r->fields[i], before, count);
+}
+static void resize(VWorld *v, VItems *l, float want, const VRows *r, int line) {
+    if (!(want >= 0 && want <= V_MOST_ITEMS) || (float)(int32_t)want != want) fault(v, line, "A list cannot be this long");
+    resize_to(v, l, (int32_t)want, r);
 }
 
 static const VRt RT = { fault, keep_more, finish_step, holds, add_effect, amount, start, stop, need, say,
@@ -1521,7 +1526,7 @@ V_EXPORT int vr_set_list(World *w, VLink who, const char *name, const float *fro
     if (!l) l = field_of(w, who, name, &c, &f);
     if (!l || f->store != V_NUM || count > (size_t)V_MOST_ITEMS) return 0;
     w->v.budget = 0; /* nobody counts what the world outside does */
-    resize(&w->v, l, (float)count, c->store == V_NUMS ? &V_ROWS_OF_NUMBERS : &c->rows, 0);
+    resize_to(&w->v, l, (int)count, c->store == V_NUMS ? &V_ROWS_OF_NUMBERS : &c->rows);
     if (count) memcpy(array_of(l, f), from, count * sizeof(float));
     return 1;
 }
