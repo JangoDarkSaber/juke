@@ -38,14 +38,14 @@ Seven rules. Everything else on this page fills them in, and a change to the lan
 3. **Values are plain, and the same on every machine.** A part is plain data. The same inputs give the same game, to the last bit.
 4. **What is lent cannot be kept.** A list or a part that is handed out stays with its owner. It cannot be stored, or used after a wait.
 5. **Speed never changes the game.** No optimization, layout or number of threads may change what a player can observe.
-6. **The order is fixed.** Who acts when depends on the file and on age, and never on where something is kept in memory.
+6. **The order is fixed.** Who acts when depends on the order in the files and on age, and never on where something is kept in memory.
 7. **An error ends one step, and never the game.** A step that fails has changed nothing. This holds in the shipped game too.
 
 A **step** is what happens in one piece: the update of one object, one touch, or one turn of a task, up to its next wait.
 
 ## 2. How a file is written
 
-A game is one file of UTF-8 text, and its name ends in `.jk`. It holds [objects](#4-objects) and [parts](#5-parts) in any order, and at least one object.
+A game is one file of UTF-8 text, or [several](#several-files), and their names end in `.jk`. A file holds [objects](#4-objects) and [parts](#5-parts) in any order. A game has at least one object.
 
 **Lines.** Every field and every statement ends with its line. An expression goes on in the next line after an operator or `(`, and in front of `)`, `and` and `or`. Between the things in round brackets stands a comma, a new line, or both.
 
@@ -58,6 +58,67 @@ A game is one file of UTF-8 text, and its name ends in `.jk`. It holds [objects]
 **Names that always mean the same:** `self` `true` `false` `none` `dt`, and `owner`, which is kept free. No field, function or local can have them. The names of the [built-in functions](#built-in-functions) cannot be given to a function, and those of types not to an object or a part.
 
 Inside of an object or a part, a name has one meaning. A local cannot have the name of a field, a tuning value or a function next to it, or of another local that is still known.
+
+### Several files
+
+The world outside opens the main file. A file says at the top which others it needs:
+
+```juke
+// arena.jk
+use hero
+use enemies/wolf
+
+object Arena {
+    on update { }
+}
+```
+
+```juke
+// hero.jk
+object Hero {
+    left = 3
+    body: Body(radius: 0.4m)
+}
+```
+
+```juke
+// enemies/wolf.jk
+use hero
+
+object Wolf {
+    body: Body(radius: 0.5m)
+    on touch(hero: Hero) { hero.left -= 1 }
+}
+```
+
+- **`use hero` makes the objects and parts in `hero.jk` known in this file,** and in no other. So every file names what it needs itself, and a reader sees where a name comes from. What `hero.jk` uses is its own business. Two files can use each other.
+- **There is nothing else to write.** No file repeats what is in another one, and nothing has to be exported.
+- **Files are looked for in the folder of the main file,** whoever names them: `use enemies/wolf` is `enemies/wolf.jk`. The names of files and folders have letters, digits and `_` in them and do not begin with a digit, and small and capital letters differ on every machine. A file that nobody names is not part of the game.
+- **The main file decides the order.** Whatever goes [by the order of the files](#10-time-and-order) goes through the main file from top to bottom, and through each file that it names at the place where it names it. What other files name changes nothing about that. Files that only others name come [after everything in the main file](#files-that-only-others-name).
+- **A name is there once.** Two files of a game cannot have an object or a part with the same name.
+
+A game can be divided without changing it: if the order stays the same, it is the same program, with the same [number](#17-the-same-on-every-machine). A recorded game goes the same way. The order stays the same if the things that go into a file have been next to each other, and its `use` stands where they were. What is in one file stays together, so a file with things from different places changes the order.
+
+`use` stands between objects and parts, in a line of its own. Everywhere else it is a name like any other, so a door can have a `function use()`.
+
+#### Files that only others name
+
+The main file does not have to name every file. Those that it leaves out come after everything in the main file, and they follow each other **breadth-first**:
+
+1. **The first round** has the files that are named in the files that the main file names. Juke looks through those in the order in which the main file names them, and through each of them from top to bottom.
+2. **The second round** has the files that are named in the files of the first round. Juke looks through these in the order of the first round, and again from top to bottom. So it goes on, round by round, until there is no new file.
+3. **A file is there once.** If the main file names it, its place is there, whoever else names it. Every other one has its place where it is named first in these rounds. Naming it again changes nothing, so files that use each other have a clear order too.
+
+| File | What it names, from top to bottom |
+| --- | --- |
+| `arena.jk`, the main file | `level`, `hero` |
+| `level.jk` | `wolf`, `gem` |
+| `hero.jk` | `sword`, `gem` |
+| `wolf.jk` | `pack`, `level` |
+
+Here `level` and `hero` have their places in the main file. After everything in there come `wolf`, `gem` and `sword`, and then `pack`. The gem is before the sword, because `level.jk` names it first. The pack is last, although `wolf.jk` names it, because all others are nearer to the main file.
+
+**If the main file names every file, it says the whole order by itself.** If it leaves some out, a `use` in another file can decide about these. Somebody who adds, moves or takes out such a line can change who acts first among them. Then it is [another program](#17-the-same-on-every-machine), and old recordings do not fit it.
 
 ## 3. Types and units
 
@@ -271,7 +332,7 @@ Everything is worked out from left to right, and a value is read when its turn c
 The world outside lets the game run in ticks of equal length. There are 60 in a second, unless it asks for another number from 1 to 1000. In every tick:
 
 1. The input for this tick arrives.
-2. **Updates.** Everyone with `on update` has a turn: kind by kind, in the order of the file, and within a kind the oldest first.
+2. **Updates.** Everyone with `on update` has a turn: kind by kind, in the order of the [files](#several-files), and within a kind the oldest first.
 3. **Tasks** whose time has come have a turn, in the order in which they were started.
 4. **Movement.** Every [Body](#body) that gameplay code moves is moved.
 5. **Touches.** All pairs that have begun to touch are found first. Then `on touch` runs for each of them: by who is told, in the order of point 2, and then by whom it touches, in the same order.
@@ -564,12 +625,12 @@ Everything else is found before the game runs. The compiler names the line and s
 
 ## 16. Live edits and tuning
 
-New code can replace the old one between two ticks. It is checked first, and goes in as a whole or not at all.
+New code can replace the old one between two ticks. It is checked first, and goes in as a whole or not at all, all files together.
 
-| In the new file | What happens |
+| In the new code | What happens |
 | --- | --- |
 | Other code | Everything that begins from now on uses it. Tasks that are running finish with the code that they began with |
-| Only other comments, spaces or blank lines | It is the same program. Everything goes on, running tasks too, and messages name the lines as they are now |
+| Only other comments, spaces or blank lines, or something is in another file now | It is the same program, if the order has stayed. Everything goes on, running tasks too, and messages name the lines and files as they are now |
 | Another tuning value | Counts at once, for everyone without a value of their own |
 | A new field or part | Everyone in the level gets it, with its first value |
 | Another first value of a field, or another radius or gravity in `Body(...)` | Only counts for those who are made from now on |
@@ -592,11 +653,11 @@ When Juke loads or edits a game, works out the length of a tick, or runs one, it
 
 A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits, whatever they have been through before. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
 
-For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines and the line in which something stands do not. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
+For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines, and the line and the file in which something stands do not. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
 
 ## 18. The world outside
 
-Juke runs inside of a host, such as an engine. The host makes the first object, and lets the game run tick by tick. [juke.h](../c_api/include/juke.h) has everything that it can do.
+Juke runs inside of a host, such as an engine. The host hands over the text of all files, makes the first object, and lets the game run tick by tick. [juke.h](../c_api/include/juke.h) has everything that it can do.
 
 | | For whom | If the step fails |
 | --- | --- | --- |
@@ -606,14 +667,17 @@ Juke runs inside of a host, such as an engine. The host makes the first object, 
 
 The host hears of a step only when it is over. Juke never calls the host.
 
+A message names the line, and the file if the game has several: `Wolf.update stopped at line 9 of enemies/wolf.jk`.
+
 From outside, a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`.
 
 ## 19. Grammar
 
-`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. After a dot, every word is only a name, as in `pause.start(1s)`.
+`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `use`, `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. After a dot or `use`, every word is only a name, as in `pause.start(1s)`.
 
 ```
-file       = { object | part } .
+file       = { use | object | part } .
+use        = "use" name { "/" name } LINE .
 object     = "object" name "{" { member } "}" .
 part       = "part" name "{" { member } "}" .
 member     = tuning | field | event | task | function .
@@ -661,4 +725,4 @@ The last thing in a block needs no `LINE` before `}`. Code can be nested 100 dee
 
 ## 20. What is not in the language
 
-So that nobody looks for it here: more than one file, imports, `public` and `private`, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.
+So that nobody looks for it here: two files with the same name for something, `public` and `private`, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.

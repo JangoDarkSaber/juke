@@ -1,7 +1,8 @@
 //! The C interface of Juke: include/juke.h. At the end, all of it under its old names as well.
-use juke::{Event, Input, Link, Message, Move, Options, Refusal, Speed, Tuning, Value, World, check};
+use juke::{Event, Files, Input, Link, Message, Move, Options, Refusal, Speed, Tuning, Value, World, check, files};
 use std::ffi::{CString, c_char};
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::ptr::null_mut;
 
 #[repr(C)]
 #[derive(Clone, Copy)]
@@ -18,6 +19,13 @@ impl From<Link> for VHandle {
     fn from(l: Link) -> VHandle {
         VHandle { slot: (l.0 >> 32) as u32, generation: l.0 as u32 }
     }
+}
+#[repr(C)]
+struct VFile {
+    name: *const c_char,
+    name_len: usize,
+    src: *const c_char,
+    len: usize,
 }
 #[repr(C)]
 struct VDiagnostic {
@@ -129,6 +137,23 @@ unsafe fn explain(why: *mut VDiagnostic, r: &Refusal) -> Status {
     }
     if r.code { Status::BadCode } else { Status::Refused }
 }
+/// SAFETY: the header requires `count` files to be readable, and the text of each as for `text`.
+unsafe fn all_files(from: *const VFile, count: usize) -> Option<Files> {
+    if from.is_null() || count == 0 {
+        return None;
+    }
+    let one = |f: &VFile| unsafe { Some((text(f.name, f.name_len)?.into(), text(f.src, f.len)?.into())) };
+    unsafe { std::slice::from_raw_parts(from, count) }.iter().map(one).collect::<Option<_>>().map(Files)
+}
+/// The number of the file that something is wrong with.
+unsafe fn say_which(which: *mut usize, names: &[String], r: &Refusal) {
+    if let Some(w) = unsafe { which.as_mut() } {
+        *w = names.iter().position(|n| *n == r.file).unwrap_or(0)
+    }
+}
+fn names(files: &Files) -> Vec<String> {
+    files.0.iter().map(|f| f.0.clone()).collect()
+}
 /// No panic may cross into C.
 fn safe(f: impl FnOnce() -> Status) -> Status {
     catch_unwind(AssertUnwindSafe(f)).unwrap_or(Status::Internal)
@@ -167,13 +192,41 @@ extern "C" fn juke_abi_version() -> u32 {
 unsafe extern "C" fn juke_check(src: *const c_char, len: usize, why: *mut VDiagnostic) -> Status {
     safe(|| unsafe {
         let Some(s) = text(src, len) else { return Status::BadArgument };
-        match check::check(s) {
-            Ok(_) => Status::Ok,
-            Err(e) => {
-                let wrong =
-                    Refusal { code: true, line: e.at.line, col: e.at.col, message: e.message, ..Default::default() };
-                explain(why, &wrong)
+        look_through(s.into(), null_mut(), why)
+    })
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn juke_check_files(
+    files: *const VFile,
+    count: usize,
+    which: *mut usize,
+    why: *mut VDiagnostic,
+) -> Status {
+    safe(|| unsafe {
+        let Some(files) = all_files(files, count) else { return Status::BadArgument };
+        look_through(files, which, why)
+    })
+}
+unsafe fn look_through(files: Files, which: *mut usize, why: *mut VDiagnostic) -> Status {
+    let Err(e) = check::check(&files) else { return Status::Ok };
+    let (file, line, col, message) = (e.file, e.at.line, e.at.col, e.message);
+    let wrong = Refusal { code: true, file, line, col, message, ..Default::default() };
+    unsafe {
+        say_which(which, &names(&files), &wrong);
+        explain(why, &wrong)
+    }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn juke_use_at(src: *const c_char, len: usize, i: usize, name: *mut c_char, room: usize) -> Status {
+    safe(|| unsafe {
+        let Some(s) = text(src, len) else { return Status::BadArgument };
+        match files::uses(s).get(i) {
+            Some(n) if n.len() < room && !name.is_null() => {
+                std::ptr::copy_nonoverlapping(n.as_ptr().cast(), name, n.len());
+                *name.add(n.len()) = 0;
+                Status::Ok
             }
+            _ => Status::BadArgument,
         }
     })
 }
@@ -187,6 +240,31 @@ unsafe extern "C" fn juke_open(
 ) -> Status {
     safe(|| unsafe {
         let Some(s) = text(src, len) else { return Status::BadArgument };
+        open(s.into(), how, out, null_mut(), why)
+    })
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn juke_open_files(
+    files: *const VFile,
+    count: usize,
+    how: *const VOptions,
+    out: *mut *mut VWorld,
+    which: *mut usize,
+    why: *mut VDiagnostic,
+) -> Status {
+    safe(|| unsafe {
+        let Some(files) = all_files(files, count) else { return Status::BadArgument };
+        open(files, how, out, which, why)
+    })
+}
+unsafe fn open(
+    files: Files,
+    how: *const VOptions,
+    out: *mut *mut VWorld,
+    which: *mut usize,
+    why: *mut VDiagnostic,
+) -> Status {
+    unsafe {
         let (how, usual) = (how.as_ref().copied().unwrap_or_default(), Options::default());
         let or = |n: u32, usual: u32| if n == 0 { usual } else { n };
         let (hz, max_tasks) = (or(how.hz, usual.hz), or(how.max_tasks, usual.max_tasks));
@@ -194,8 +272,9 @@ unsafe extern "C" fn juke_open(
             return Status::BadArgument;
         }
         let speed = if how.fast != 0 { Speed::Play } else { Speed::Edit };
+        let names = names(&files);
         match World::new(
-            s,
+            files,
             Options { hz, max_tasks, max_objects: or(how.max_objects, usual.max_objects), speed, ..usual },
         ) {
             Ok(world) => {
@@ -203,9 +282,12 @@ unsafe extern "C" fn juke_open(
                 *out = Box::into_raw(Box::new(VWorld { world, moves, events, texts, objects, broken: false }));
                 Status::Ok
             }
-            Err(r) => explain(why, &r),
+            Err(r) => {
+                say_which(which, &names, &r);
+                explain(why, &r)
+            }
         }
-    })
+    }
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn juke_world_create(
@@ -408,6 +490,24 @@ unsafe extern "C" fn juke_reload(w: *mut VWorld, src: *const c_char, len: usize,
             None => Status::BadArgument,
             Some(Ok(())) => Status::Ok,
             Some(Err(r)) => explain(why, &r),
+        })
+    }
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn juke_reload_files(
+    w: *mut VWorld,
+    files: *const VFile,
+    count: usize,
+    which: *mut usize,
+    why: *mut VDiagnostic,
+) -> Status {
+    unsafe {
+        with(w, |w| {
+            let Some(files) = all_files(files, count) else { return Status::BadArgument };
+            let names = names(&files);
+            let Err(r) = w.world.reload(files) else { return Status::Ok };
+            say_which(which, &names, &r);
+            explain(why, &r)
         })
     }
 }

@@ -41,6 +41,8 @@ Before there was this page, the number was made from the text that Rust prints f
 
 **None of it is in the number now, and nothing is lost:** all of it follows from the text, and from the rules of this version of Juke. Two programs that had different numbers before have different ones now, unless only their lines were different. `tests/identity.rs` checks that for thousands of small changes.
 
+**Files are not in it either.** A game that is divided into several files is still the same list of objects and parts. The number goes by their order, and not by the file they stand in, the names of the files, or who uses whom. `tests/files.rs` divides all games in the repository at random, and they keep their numbers.
+
 **The version stands for the rules.** If the same text begins to mean something else, for example because the compiler finds a loop that needs no copy, then a step can stop at another place than before. Then `VERSION` has to go up, and every game has to be recorded again. That is for a person to decide. The tests have the exact place where each limit is reached, so nobody can change a rule by accident.
 
 **Version 1** has the rules of 28 December 2026. Every function in a circle of calls counts towards the 64 that can be inside of each other.

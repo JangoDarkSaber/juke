@@ -1,5 +1,5 @@
 //! A running game: the native world, and the versions of the code that it has been given.
-use crate::syntax::parse;
+use crate::files::{Files, Lines, together};
 use crate::toolchain::{Folder, Library, Speed, compile, put_back};
 use crate::{c, check, facts, identity, ir, shortcuts};
 use std::arch::asm;
@@ -79,6 +79,8 @@ struct RawRefusal {
 pub struct Refusal {
     /// The code itself is wrong, or else it does not fit the game that is running.
     pub code: bool,
+    /// Which file the line is in. Nothing if the game is in one file.
+    pub file: String,
     pub line: u32,
     pub col: u32,
     pub message: String,
@@ -216,7 +218,8 @@ pub struct Tuning {
 }
 /// A version of the game that is compiled and loaded.
 struct Code {
-    src: String,
+    files: Files,
+    lines: Lines,
     /// What the program is called.
     id: u64,
     tuning: Vec<Tuning>,
@@ -225,11 +228,11 @@ struct Code {
     _folder: Folder,
 }
 impl Code {
-    /// Whether this is the same program, with other comments and spaces, or with something in another line. A task can only
+    /// Whether this is the same program, with other comments and spaces, or with something in another line or file. A task can only
     /// go on in it if that is certain. So after the numbers, everything that is written is compared as well.
     fn is_same_program(&self, other: &Code) -> bool {
-        let written = |c: &Code| parse(&c.src).map(|tree| identity::bytes(&tree)).ok();
-        self.src == other.src || self.id == other.id && written(self) == written(other)
+        let written = |c: &Code| together(&c.files).map(|(tree, _)| identity::bytes(&tree)).ok();
+        self.files == other.files || self.id == other.id && written(self) == written(other)
     }
 }
 /// How much a world keeps of all code that it has had. None of it grows with the number of edits.
@@ -276,16 +279,17 @@ impl Drop for SetAside {
         }
     }
 }
-fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
+fn build(files: Files, how: &Options) -> Result<Code, Refusal> {
     let _host = SetAside::new();
-    let mut p = check::check(src).map_err(|e| Refusal {
+    let mut p = check::check(&files).map_err(|e| Refusal {
         code: true,
+        file: e.file,
         line: e.at.line,
         col: e.at.col,
         message: e.message,
         ..Default::default()
     })?;
-    if let Some(before) = how.called {
+    if let (Some(before), [(_, src)]) = (how.called, &files.0[..]) {
         p.id = before(src)
     }
     if !how.facts {
@@ -309,10 +313,13 @@ fn build(src: &str, how: &Options) -> Result<Code, Refusal> {
                 Some(Tuning { kind: k.name.to_string(), name: c.name.clone(), ty: c.shown.clone(), first })
             })
         });
-        let (src, tuning) = (src.into(), tuning.collect());
-        Ok(Code { src, id: p.id, tuning, game, _library: library, _folder: folder })
+        Ok((tuning.collect(), game, library, folder))
     };
-    make().map_err(|message| Refusal { code: true, message, ..Default::default() })
+    let made = make().map(|(tuning, game, _library, _folder)| {
+        let (id, lines) = (p.id, std::mem::take(&mut p.lines));
+        Code { files, lines, id, tuning, game, _library, _folder }
+    });
+    made.map_err(|message| Refusal { code: true, message, ..Default::default() })
 }
 fn text(raw: &[c_char]) -> String {
     // SAFETY: the runtime ends every text with a zero byte, inside of the array.
@@ -343,7 +350,8 @@ pub struct Options {
     pub max_tasks: u32,
     pub max_objects: u32,
     pub speed: Speed,
-    /// What the source is called in a debugger.
+    /// Where the main file is, for a debugger. The others are in its folder. If this is empty, they are called as the game calls
+    /// them.
     pub file: String,
     /// Whether a step that fails puts back what it changed. The reference runtime does not, so that comparisons with
     /// it have to turn this off. Games have no reason to.
@@ -369,7 +377,7 @@ pub struct Options {
 }
 impl Default for Options {
     fn default() -> Options {
-        let (hz, max_tasks, max_objects, file) = (60, 1024, 65536, "game.jk".into());
+        let (hz, max_tasks, max_objects, file) = (60, 1024, 65536, String::new());
         let speed = Speed::Edit;
         let (undo, shortcuts, guards, facts) = (true, true, true, true);
         Options { hz, max_tasks, max_objects, speed, file, undo, shortcuts, many: None, guards, facts, called: None }
@@ -389,7 +397,8 @@ pub struct World {
 // Every call passes a world that `vr_new` made and that only `drop` frees, so the calls below are sound as long as the
 // texts end in a zero byte, which `c_text` sees to.
 impl World {
-    pub fn new(src: &str, how: Options) -> Result<World, Refusal> {
+    /// The game is one text, or several [`Files`].
+    pub fn new(files: impl Into<Files>, how: Options) -> Result<World, Refusal> {
         let wrong = |message: &str| Refusal { code: true, message: message.into(), ..Default::default() };
         if !(1..=1000).contains(&how.hz) || !(1..=1_000_000).contains(&how.max_tasks) {
             return Err(wrong("a game has 1 to 1000 ticks in a second, and 1 to 1000000 tasks"));
@@ -400,7 +409,7 @@ impl World {
         if !(1..=1 << 24).contains(&how.max_objects) {
             return Err(wrong("a game has room for 1 to 16777216 objects"));
         }
-        let code = build(src, &how)?;
+        let code = build(files.into(), &how)?;
         let rt = runtime().map_err(|e| wrong(&e))?;
         // SAFETY: see above.
         let raw = unsafe {
@@ -410,18 +419,20 @@ impl World {
             return Err(wrong("cannot prepare the floating-point environment for a game"));
         }
         let mut w = World { raw, code: vec![], spare: None, rt, how };
-        w.adopt(code.game)?;
+        w.adopt(&code)?;
         w.code.push(code);
         Ok(w)
     }
-    fn adopt(&mut self, game: *const c_void) -> Result<(), Refusal> {
+    fn adopt(&self, code: &Code) -> Result<(), Refusal> {
         // SAFETY: a struct of numbers, for which zero is fine.
         let mut why: RawRefusal = unsafe { std::mem::zeroed() };
         // SAFETY: the table lives as long as the library, and whoever calls this keeps that if the code is taken.
-        if unsafe { (self.rt.vr_adopt)(self.raw, game, &mut why) } == 0 {
+        if unsafe { (self.rt.vr_adopt)(self.raw, code.game, &mut why) } == 0 {
+            let (file, line) = code.lines.find(why.line as u32);
             return Err(Refusal {
                 code: false,
-                line: why.line as u32,
+                file: file.into(),
+                line,
                 col: 0,
                 message: text(&why.message),
                 field: text(&why.field),
@@ -432,16 +443,17 @@ impl World {
         Ok(())
     }
     /// Replaces the code between two ticks. Code, state and tuning change together, or not at all.
-    pub fn reload(&mut self, src: &str) -> Result<(), Refusal> {
-        let taken = if let Some(i) = self.code.iter().position(|c| c.src == src) {
-            self.adopt(self.code[i].game)?;
+    pub fn reload(&mut self, files: impl Into<Files>) -> Result<(), Refusal> {
+        let files = files.into();
+        let taken = if let Some(i) = self.code.iter().position(|c| c.files == files) {
+            self.adopt(&self.code[i])?;
             self.code.remove(i)
         } else {
-            let code = match self.spare.take_if(|s| s.src == src) {
+            let code = match self.spare.take_if(|s| s.files == files) {
                 Some(spare) => spare,
-                None => build(src, &self.how)?,
+                None => build(files, &self.how)?,
             };
-            if let Err(why) = self.adopt(code.game) {
+            if let Err(why) = self.adopt(&code) {
                 self.spare = Some(code);
                 return Err(why);
             }

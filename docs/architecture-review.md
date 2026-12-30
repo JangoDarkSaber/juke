@@ -193,7 +193,7 @@ An edit of the gem game takes 140 ms, so this is half a percent of it. **I would
 
 ## Is it ready for...
 
-**...several files and modules?** Not yet. Besides 1, 2 and 5 from above:
+**...several files and modules?** Several files, yes. That came right after this review, and hardly touched the checker: a position has a file, as below, and the main file decides the order. For modules with names of their own, 5 from above and the second and fourth of these are still missing:
 
 - **A position needs a file.** The smallest way: lines go on counting from one file to the next, and a table says where each file begins. Then only whoever shows a line has to look it up. That is the checker's messages, the runtime's, live edits and `#line`.
 - **A name needs an owner.** `things` is one map for the whole game, and fields, tasks and live edits go by text. Two modules with a `Health` each are a mistake today.
@@ -234,11 +234,11 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | **Before modules** | | | | |
 | 1 | **Effects by object and function,** both steps of 1 above | Done | | |
 | 2 | **Everybody in a circle of calls counts** | Done | | |
-| 3 | **Chains of functions have a limit.** Loops remember what they take away, which is done | 10 lines | Low | |
-| 4 | **Sizes and numbers of the runtime are checked** | 30 lines | None | |
+| 3 | **Chains of functions have a limit,** and loops remember what they take away | Done | | |
+| 4 | **Sizes and numbers of the runtime are checked** | Done | | |
 | 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Medium | Low, if nothing else is open | All open pull requests merged |
 | 6 | **Check a part by itself** | Medium | Medium: messages must not get worse | 1, better after 5 |
-| 7 | **Positions with a file** | Medium | Low | |
+| 7 | **Positions with a file** | Done | | |
 | 8 | **Names with an owner** | Large, and the first part of modules | Medium | 5, 6, 7 |
 | **Any time** | | | | |
 | 9 | **The runtime sets the host's floating-point settings aside** | Done | | |
@@ -267,7 +267,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 
 1. **Does the line count for the number of a program?** Decided on 28 December: no. #35 does that.
 2. **Does everybody in a circle of calls count?** Decided on 28 December: yes. This is number 2 above.
-3. **Who acts first if there are several files?** I would say: the order in which the main file names them, and never the order of files on a disk.
+3. **Who acts first if there are several files?** Decided on 30 December: the order in which the main file names them, and never the order of files on a disk. Files that only others name follow [breadth-first](specification.md#files-that-only-others-name).
 4. **Should the runtime set the host's floating-point settings aside?** Decided on 29 December: yes. This is number 9 above. A host that wants its own settings does not get them inside of a tick.
 
 ## What became of the last review

@@ -62,6 +62,25 @@ void juke_world_destroy(juke_world *world);
 /* Replace the running code between two ticks. Code, state and tuning change together or not at all. */
 juke_status juke_reload(juke_world *world, const char *source, size_t length, juke_diagnostic *why);
 
+/* A game in several files. The first one is the main file, and it names the others with `use`. A file is called as it is
+ * found from the main file's folder: enemies.jk for `use enemies`, and enemies/wolf.jk for `use enemies/wolf`. Files that
+ * nobody names are left out, so a host can hand over everything that it has. */
+typedef struct juke_file {
+    const char *name;
+    size_t name_length;
+    const char *source;
+    size_t length;
+} juke_file;
+/* The same three as above. `which` gets the number of the file that the diagnostic is about, from 0. It can be null. */
+juke_status juke_check_files(const juke_file *files, size_t count, size_t *which, juke_diagnostic *why);
+juke_status juke_open_files(const juke_file *files, size_t count, const juke_options *how, juke_world **out,
+                            size_t *which, juke_diagnostic *why);
+juke_status juke_reload_files(juke_world *world, const juke_file *files, size_t count, size_t *which,
+                              juke_diagnostic *why);
+/* The files that this one names, one by one, as text that ends in a zero byte. For a host that wants to know which files it
+ * has to look for. JUKE_BAD_ARGUMENT: there is no such number, or the name has no room. */
+juke_status juke_use_at(const char *source, size_t length, size_t i, char *name, size_t room);
+
 /* --- Objects ------------------------------------------------------------------------------------------------------- */
 
 /* host_id is what the host calls this object. It comes back with moves, events and juke_objects. */

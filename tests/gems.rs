@@ -2,7 +2,9 @@
 //! world outside can see. Two whole evenings of it are in recorded-ids-1.txt, and have to go the same way everywhere.
 //! recorded.txt has the same two evenings from before programs had the numbers in compiler/identity.md. They still have to
 //! come out, and nothing records them again.
-use juke::{Event, Input, Link, Options, Speed, Value, World};
+use juke::{Event, Files, Input, Link, Options, Speed, Value, World};
+
+mod divide;
 
 const GAME: &str = include_str!("../examples/gems/gems.jk");
 const KINDS: [&str; 7] = ["Game", "Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"];
@@ -22,8 +24,8 @@ impl Play {
     fn new(src: &str, speed: Speed) -> Play {
         Play::with(src, Options { speed, ..Default::default() })
     }
-    fn with(src: &str, how: Options) -> Play {
-        let mut w = World::new(src, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+    fn with(game: impl Into<Files>, how: Options) -> Play {
+        let mut w = World::new(game, how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
         let game = w.spawn("Game", "Game", 0).unwrap();
         Play { w, game }
     }
@@ -216,9 +218,10 @@ fn the_game_can_be_changed_while_it_is_played() {
 }
 
 /// One game after the other, for 100 seconds with each player.
-fn evenings(speed: Speed, called: Option<fn(&str) -> u64>) -> String {
+fn evenings(game: impl Into<Files>, speed: Speed, called: Option<fn(&str) -> u64>) -> String {
+    let game = game.into();
     let evening = |how: Player| {
-        let mut p = Play::with(GAME, Options { speed, called, ..Default::default() });
+        let mut p = Play::with(&game, Options { speed, called, ..Default::default() });
         let (mut out, mut cues) = (String::new(), 0);
         for t in 1..=6000 {
             p.tick(how);
@@ -237,20 +240,31 @@ fn evenings(speed: Speed, called: Option<fn(&str) -> u64>) -> String {
 #[test]
 fn two_recorded_evenings_go_the_same_way_on_every_machine() {
     let file = concat!(env!("CARGO_MANIFEST_DIR"), "/examples/gems/recorded-ids-1.txt");
-    let quick = evenings(Speed::Edit, None);
+    let quick = evenings(GAME, Speed::Edit, None);
     if std::env::var("RECORD").is_ok() {
         std::fs::write(file, &quick).unwrap()
     }
     let recorded = std::fs::read_to_string(file).unwrap();
     assert_eq!(recorded, quick, "compiled for editing");
-    assert_eq!(recorded, evenings(Speed::Play, None), "compiled for playing");
+    assert_eq!(recorded, evenings(GAME, Speed::Play, None), "compiled for playing");
+}
+/// Whoever divides the game into files has not changed it, so the recording of the game in one file is one of this as well.
+#[test]
+fn in_several_files_it_is_the_same_game() {
+    let recorded = include_str!("../examples/gems/recorded-ids-1.txt");
+    let mut rng = divide::Rng(0x1234_5678_9abc_def1);
+    for speed in [Speed::Edit, Speed::Play] {
+        let files = divide::divided(GAME, &mut rng);
+        assert!(files.0.len() > 3, "{files:?}");
+        assert_eq!(recorded, evenings(&files, speed, None), "{files:?}")
+    }
 }
 /// The evenings that were recorded before are still the same evenings.
 #[test]
 fn evenings_from_before_go_the_same_way() {
     let recorded = include_str!("../examples/gems/recorded.txt");
     // what this game was called then
-    assert_eq!(recorded, evenings(Speed::Edit, Some(|_| 0x996e_55fc_ef73_e153)));
+    assert_eq!(recorded, evenings(GAME, Speed::Edit, Some(|_| 0x996e_55fc_ef73_e153)));
     // and in the recording with the new numbers, nothing else is another one
     let without_state = |text: &str| -> Vec<String> {
         let one = |line: &str| match line.split_once(' ').and_then(|(tick, rest)| Some((tick, rest.split_once(' ')?))) {

@@ -1,6 +1,7 @@
 //! What a checked program means, and nothing about how it is written or which machine runs it. The checker makes it
 //! and a backend reads it. No names have to be looked up any more, no units are left, and every call that can change
 //! something is a statement of its own, so the order of things is spelled out.
+use crate::files::Lines;
 use crate::syntax::Name;
 use std::collections::BTreeSet;
 
@@ -23,6 +24,8 @@ pub struct Program {
     /// What the program is called. identity.rs makes this from what somebody has written, before there is anything else in
     /// here. So whatever happens to the rest, it still is the same program.
     pub id: u64,
+    /// Which file each line is in. Lines go on counting from one file to the next.
+    pub lines: Lines,
 }
 /// A part as a list keeps it: every field in an array of its own, one array after the other. The widest come first, so
 /// that all of them begin where a processor wants them to.

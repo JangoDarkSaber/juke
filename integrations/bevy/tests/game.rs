@@ -39,7 +39,9 @@ struct Game {
 }
 impl Game {
     fn new(name: &str, src: &str) -> Game {
-        let path = std::env::temp_dir().join(format!("juke-game-{}-{name}", std::process::id()));
+        Game::at(std::env::temp_dir().join(format!("juke-game-{}-{name}", std::process::id())), src)
+    }
+    fn at(path: PathBuf, src: &str) -> Game {
         std::fs::write(&path, src).unwrap();
         let mut app = App::new();
         app.add_plugins((
@@ -67,8 +69,11 @@ impl Game {
         w.non_send::<Juke>().get(w.resource::<First>().0, "left").unwrap()
     }
     fn save(&mut self, text: &str) -> Vec<Saved> {
+        self.save_to(&self.path.clone(), text)
+    }
+    fn save_to(&mut self, path: &std::path::Path, text: &str) -> Vec<Saved> {
         std::thread::sleep(std::time::Duration::from_millis(15));
-        std::fs::write(&self.path, text).unwrap();
+        std::fs::write(path, text).unwrap();
         let mut out = vec![];
         for _ in 0..4 {
             self.tick(0.0, false);
@@ -171,4 +176,54 @@ fn a_broken_file_does_not_stop_the_game_from_opening() {
     let mut g = Game::new("broken", "object Nest { on");
     assert_eq!(g.tick(0.0, true).len(), 1);
     assert_eq!(g.birds().len(), 1);
+}
+
+/// The main file names another one. Both are watched, and so is one that is named and not there yet.
+#[test]
+fn a_game_in_several_files_is_watched_as_a_whole() {
+    let folder = std::env::temp_dir().join(format!("juke-game-{}-files", std::process::id()));
+    std::fs::create_dir_all(folder.join("wild")).unwrap();
+    let at = SRC.find("object Bird").unwrap();
+    let (nest, bird) = (format!("use wild/bird\n{}", &SRC[..at]), format!("use nest\n\n{}", &SRC[at..]));
+    let bird_file = folder.join("wild/bird.jk");
+    std::fs::write(&bird_file, &bird).unwrap();
+    let mut g = Game::at(folder.join("nest.jk"), &nest);
+    g.tick(0.0, true);
+    assert_eq!(g.birds().len(), 1);
+
+    // only the file of the bird changes, and the bird goes on flying
+    let loud = bird.replace("cue(\"gone\")", "cue(\"bye\")");
+    let height = g.birds()[0].1.now.y;
+    assert!(matches!(&g.save_to(&bird_file, &loud)[..], [Saved::Live { .. }]));
+    assert!(g.birds()[0].1.now.y > height);
+    let refused = |s: Vec<Saved>| match &s[..] {
+        [Saved::Refused { file, line, message, .. }] => (file.clone(), *line, message.clone()),
+        _ => panic!("{} answers", s.len()),
+    };
+    let wrong = loud.replace("body.place.y > 5m", "body.place.y > 5s");
+    let (file, line, message) = refused(g.save_to(&bird_file, &wrong));
+    assert!(file == "wild/bird.jk" && line == 7 && message.contains("cannot compare"), "{file}:{line}: {message}");
+    // nothing has changed since, so nobody hears of it again
+    assert!((0..5).all(|_| g.tick(0.0, false).is_empty()));
+    assert!(matches!(&g.save_to(&bird_file, &loud)[..], [Saved::Live { .. }]));
+
+    // a file that is not there yet, and then it is
+    let more = nest.replace("use wild/bird\n", "use wild/bird\nuse egg\n");
+    let missing = ("nest.jk".to_string(), 2, "there is no file called egg.jk".to_string());
+    assert_eq!(refused(g.save(&more)), missing);
+    let egg = folder.join("egg.jk");
+    assert!(matches!(&g.save_to(&egg, "object Egg { warm = 1 }\n")[..], [Saved::Live { .. }]));
+    std::fs::remove_file(&egg).unwrap();
+    let mut answers = vec![];
+    for _ in 0..4 {
+        g.tick(0.0, false);
+        answers.extend(g.app.world_mut().resource_mut::<Messages<Saved>>().drain())
+    }
+    assert_eq!(refused(answers), missing);
+    let mut cues = vec![];
+    while !g.birds().is_empty() {
+        cues.extend(g.tick(0.0, false).into_iter().map(|c| c.name))
+    }
+    assert_eq!(cues, ["bye"]);
+    std::fs::remove_dir_all(&folder).unwrap();
 }

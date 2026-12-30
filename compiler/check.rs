@@ -1,7 +1,8 @@
 //! The syntax tree to the intermediate form: names, types, units, and who may be gone.
+use crate::files::{Files, in_order};
 use crate::ir::{self, Act, First, Op, Place, Role, Store, Who};
 use crate::room::{DEEPEST, with_room};
-use crate::syntax::{At, Ex, Expr, Fun, FunKind, Name, Over, Res, St, Stmt, Thing, Type, fail, tree, worth};
+use crate::syntax::{At, Ex, Expr, Fun, FunKind, Name, Over, Res, St, Stmt, Thing, Type, fail, worth};
 use crate::{facts, identity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -322,14 +323,22 @@ impl Got {
 }
 type Pre = Vec<ir::Stmt>;
 
-pub fn check(src: &str) -> Res<ir::Program> {
-    with_room(|| look_at(src))
+/// A game in one file, or in several.
+pub fn check(files: impl Into<Files>) -> Res<ir::Program> {
+    let files = files.into();
+    with_room(|| look_at(&files))
 }
-fn look_at(src: &str) -> Res<ir::Program> {
-    let tree = tree(src)?;
+fn look_at(files: &Files) -> Res<ir::Program> {
+    let (tree, lines) = in_order(files)?;
+    match look_through(&tree, if files.0.len() > 1 { "game" } else { "file" }) {
+        Ok(p) => Ok(ir::Program { lines, ..p }),
+        Err(e) => Err(lines.place(e)),
+    }
+}
+fn look_through(tree: &[Thing], all: &str) -> Res<ir::Program> {
     if tree.iter().all(|t| t.is_part) {
         // half-saved files look like this, and taking one would empty the level
-        return fail("there is no object in this file", At { line: 1, col: 1 });
+        return fail(format!("there is no object in this {all}"), At { line: 1, col: 1 });
     }
     let mut c = Checker {
         things: BTreeMap::new(),
@@ -338,7 +347,7 @@ fn look_at(src: &str) -> Res<ir::Program> {
         has: BTreeMap::new(),
         lists: BTreeMap::new(),
         rows: BTreeMap::new(),
-        out: ir::Program { id: identity::id(&tree), ..Default::default() },
+        out: ir::Program { id: identity::id(tree), ..Default::default() },
         done: BTreeMap::new(),
         busy: vec![],
         deep: 0,
@@ -346,7 +355,7 @@ fn look_at(src: &str) -> Res<ir::Program> {
         depth_of: vec![],
         sets: BTreeMap::new(),
     };
-    for t in &tree {
+    for t in tree {
         if named(&t.name).is_some() || LIB.contains(&&*t.name) || c.things.insert(t.name.clone(), t).is_some() {
             return fail(format!("there is already something called {}", t.name), t.at);
         }
@@ -387,7 +396,7 @@ fn look_at(src: &str) -> Res<ir::Program> {
             }
         }
     }
-    for t in &tree {
+    for t in tree {
         let seats: Vec<Seat> = if t.is_part {
             let all = [&c.has, &c.lists].map(|all| all.get(&t.name).cloned().unwrap_or_default());
             all.concat().into_iter().map(|(kind, prefix)| Seat { kind, thing: t.name.clone(), prefix }).collect()
@@ -2336,7 +2345,7 @@ mod loop_tests {
         PASSES.set(0);
         FROM_SCRATCH.set(fresh);
         // on this thread, because that is where the two above are
-        let result = look_at(src).map(|p| crate::c::write(&p, "loops.jk"));
+        let result = look_at(&src.into()).map(|p| crate::c::write(&p, "loops.jk"));
         FROM_SCRATCH.set(false);
         (result, PASSES.get())
     }

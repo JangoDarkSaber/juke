@@ -1,11 +1,11 @@
-//! What a game's own Bevy code meets: what the player presses, the file that is watched, and what there is to tell.
-use crate::{Juke, ffi::Refusal};
-use bevy::prelude::*;
-use std::{
-    fs,
-    path::{Path, PathBuf},
-    time::SystemTime,
+//! What a game's own Bevy code meets: what the player presses, and what there is to tell.
+use crate::{
+    GameFile, Juke,
+    ffi::{File, Refusal},
+    files::ms_since,
 };
+use bevy::prelude::*;
+use std::time::SystemTime;
 
 /// Direction is held. Jump and dash are seen by exactly one tick, however many run in a frame.
 #[derive(Resource, Default)]
@@ -23,9 +23,18 @@ pub struct Change {
 /// What happened to a save. `ms` runs from the file being written to the change being in place.
 #[derive(Message)]
 pub enum Saved {
-    Live { ms: f64, changes: Vec<Change> },
+    Live {
+        ms: f64,
+        changes: Vec<Change>,
+    },
     Waiting(String),
-    Refused { ms: f64, line: u32, message: String },
+    /// `file` is empty if the game is in one file.
+    Refused {
+        ms: f64,
+        file: String,
+        line: u32,
+        message: String,
+    },
 }
 /// A message or error from the gameplay code.
 #[derive(Message)]
@@ -57,56 +66,18 @@ impl Plugin for HostPlugin {
     }
 }
 
-/// The game's file, watched while the game runs.
-#[derive(Resource)]
-pub struct GameFile {
-    pub path: PathBuf,
-    seen: Option<Stamp>,
-    taken: Option<Stamp>,
-}
-type Stamp = (SystemTime, u64);
-impl GameFile {
-    /// Opens the file and returns its text, if it can be read.
-    pub fn open(path: &Path) -> (Self, Option<String>) {
-        let taken = stamp(path);
-        (GameFile { path: path.into(), seen: taken, taken }, fs::read_to_string(path).ok())
-    }
-    /// Report the file again on the next look, because what it held at the start could not be used.
-    pub fn retry(mut self) -> Self {
-        self.taken = None;
-        self
-    }
-    /// The new text and when it was written, once per save. Editors often write in two steps, so the file must look the
-    /// same twice running.
-    pub fn new_text(&mut self) -> Option<(String, SystemTime)> {
-        let now = stamp(&self.path);
-        let settled = now.is_some() && now == self.seen && now != self.taken;
-        self.seen = now;
-        let text = settled.then(|| fs::read_to_string(&self.path).ok()).flatten().filter(|t| !t.is_empty())?;
-        self.taken = now;
-        Some((text, now?.0))
-    }
-}
-fn stamp(p: &Path) -> Option<Stamp> {
-    let m = fs::metadata(p).ok()?;
-    Some((m.modified().ok()?, m.len()))
-}
-fn ms_since(t: SystemTime) -> f64 {
-    t.elapsed().map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
-}
-
-/// A save that only running code is blocking: its text, when it was written, and what it is waiting for.
+/// A save that only running code is blocking: its files, when they were written, and what it is waiting for.
 #[derive(Resource, Default)]
-pub(crate) struct Held(Option<(String, SystemTime, Refusal)>);
+pub(crate) struct Held(Option<(Vec<File>, SystemTime, Refusal)>);
 
-/// Takes in the file after it was saved. It knows nothing about the game.
+/// Takes in the game after one of its files was saved. It knows nothing about the game.
 pub(crate) fn watch(
     mut juke: NonSendMut<Juke>,
     mut file: ResMut<GameFile>,
     mut held: ResMut<Held>,
     mut out: MessageWriter<Saved>,
 ) {
-    let (text, when, told) = match file.new_text() {
+    let (files, when, told) = match file.new_files() {
         Some((t, w)) => (t, w, None),
         None => match held.0.take() {
             Some((t, w, why)) => (t, w, Some(why)),
@@ -115,7 +86,7 @@ pub(crate) fn watch(
     };
     held.0 = None;
     let before = juke.tuning();
-    let result = juke.reload(&text);
+    let result = juke.reload_files(&files);
     let ms = ms_since(when);
     match result {
         Ok(()) => {
@@ -136,10 +107,10 @@ pub(crate) fn watch(
                     why.message.replace("Save again when it finishes", "This will go in when it finishes."),
                 ));
             }
-            held.0 = Some((text, when, why))
+            held.0 = Some((files, when, why))
         }
         Err(why) => {
-            out.write(Saved::Refused { ms, line: why.line, message: why.message });
+            out.write(Saved::Refused { ms, file: why.file, line: why.line, message: why.message });
         }
     }
 }

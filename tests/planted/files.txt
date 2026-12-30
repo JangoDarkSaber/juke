@@ -1,0 +1,112 @@
+# Mistakes with several files (compiler/files.rs, and whoever says which file a line is in). tests/planted.rs says how to read and to
+# run them.
+
+A file that the main file names has no place there, and comes last like all others
+compiler/files.rs, files::the_main_file_decides_who_acts_first
+-            Top::Use(to, _) => tree.extend(rest[named(&to)].take().into_iter().flat_map(things)),
++            Top::Use(to, _) => _ = named(&to),
+
+Files that only others name are left out
+compiler/files.rs, files::the_main_file_decides_who_acts_first
+-    tree.extend(rest.into_iter().flatten().flat_map(things));
++    drop(rest);
+
+Files that only others name follow depth-first: each one right behind whoever names it
+compiler/files.rs, files::files_that_only_others_name_come_last_and_breadth_first
+-                found.push(j)
++                found.insert((read.len() + uses.len()).min(found.len()), j)
+
+A file has its place where it is named last
+compiler/files.rs, files::files_that_only_others_name_come_last_and_breadth_first
+-            if !found.contains(&j) {
+-                found.push(j)
+-            }
++            if !found[..=read.len()].contains(&j) {
++                found.retain(|f| *f != j);
++                found.push(j)
++            }
+
+Everybody knows everybody
+compiler/files.rs, files::a_file_only_knows_what_it_names
+-            if let Some(h) = home.get(name).filter(|h| *h != i && !uses.contains(h)) {
++            if let Some(h) = home.get(name).filter(|h| *h != i && !uses.contains(h) && false) {
+
+Two files can have the same name, and one of them is lost
+compiler/files.rs, files::mistakes_say_which_file_they_are_in
+-                && let Some(other) = home.insert(t.name.clone(), *i).filter(|o| o != i)
++                && let Some(other) = home.insert(t.name.clone(), *i).filter(|_| false)
+
+An empty file is taken, although somebody is just saving it
+compiler/files.rs, files::mistakes_say_which_file_they_are_in
+-        if i > 0 && all.all.is_empty() {
++        if i > 0 && all.all.is_empty() && false {
+
+Lines do not go on counting from file to file
+compiler/files.rs, files::a_divided_game_is_the_same_game
+-        before += text.lines().count().max(1) as u32;
++        before += text.lines().count().min(1) as u32;
+
+What is after a comment counts when somebody looks for the files
+compiler/files.rs, files::a_file_says_whom_it_names
+-        let rest = line.split("//").next()?.trim_start().strip_prefix("use")?;
++        let rest = line.trim_start().strip_prefix("use")?;
+
+Small and capital letters are left to the disk
+compiler/files.rs, command::a_game_in_several_files_is_found_from_its_main_file
+-        let found = std::fs::read_dir(here).is_ok_and(|all| all.flatten().any(|e| e.file_name() == *n));
++        let found = here.is_dir();
+
+`make Wolf` does not name a wolf
+compiler/syntax.rs, files::a_file_only_knows_what_it_names
+-                self.named.push((what.clone(), of));
++                let _ = of;
+
+`all(Wolf)` does not name a wolf
+compiler/syntax.rs, files::a_file_only_knows_what_it_names
+-                        self.named.push((n.clone(), *at));
++                        let _ = at;
+
+`Mark(worth: 2)` does not name a mark
+compiler/syntax.rs, files::a_file_only_knows_what_it_names
+-                self.named.push((n.clone(), x.at));
++                let _ = n;
+
+A debugger gets the line in the whole game, and not the one in the file
+compiler/c.rs, files::a_divided_game_is_the_same_game
+-        let _ = writeln!(self.out, "#line {} {file}\n{s}", line.max(1) - before);
++        let _ = writeln!(self.out, "#line {} {file}\n{s}", line.max(1) - before.min(&0));
+
+A running game names the line in the whole game, and not the one in the file
+runtime/juke_rt.c, files::the_running_game_says_which_file_it_means
+-    else snprintf(to.text, sizeof to.text, "line %d of %s", line - g->files[i].before, g->files[i].name);
++    else snprintf(to.text, sizeof to.text, "line %d of %s", line, g->files[i].name);
+
+A game in one file says every time which one it is
+compiler/c.rs, files::the_running_game_says_which_file_it_means
+-        let files = if p.lines.0.len() > 1 { &p.lines.0[..] } else { &[] };
++        let files = &p.lines.0[..];
+
+A refused edit names the line in the whole game
+compiler/world.rs, files::an_edit_in_one_file_reaches_the_running_game
+-            let (file, line) = code.lines.find(why.line as u32);
++            let (file, line) = (code.lines.find(why.line as u32).0, why.line as u32);
+
+Whoever moves something to another file has made another program
+compiler/world.rs, files::moving_something_to_another_file_changes_nothing
+-        self.files == other.files || self.id == other.id && written(self) == written(other)
++        self.files == other.files || self.lines == other.lines && self.id == other.id && written(self) == written(other)
+
+Somebody is told to write `use jump-lab`, and that is not possible
+compiler/files.rs, files::a_file_only_knows_what_it_names
+-                let how = if *h > 0 || fine == other {
++                let how = if *h > 0 || !fine.is_empty() {
+
+A file cannot be called like a word of the language
+compiler/syntax.rs, files::mistakes_say_which_file_they_are_in
+-        let mut path = self.any_name()?.to_string();
++        let mut path = self.name()?.to_string();
+
+A long name of a file is cut in the middle of a letter
+runtime/juke_rt.c, files::the_running_game_says_which_file_it_means
+-    whole_letters(to.text);
++    (void)to;

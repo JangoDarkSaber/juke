@@ -194,6 +194,72 @@ static int lists(void) {
     juke_world_destroy(w);
     return bad;
 }
+/* A game in three files, and one that nobody names. */
+#define FILE_OF(name, text) { name, strlen(name), text, strlen(text) }
+static int several_files(void) {
+    int bad = 0;
+    juke_world *w = NULL;
+    juke_diagnostic why;
+    juke_message msg;
+    juke_handle wolf, game;
+    size_t which = 9;
+    char name[16];
+    static const char wolf_old[] = "use game\nobject Wolf {\n  bites = 0\n  sad = 0\n  on update { bites += 1 }\n}\n";
+    static const char wolf_new[] = "use game\nobject Wolf {\n  bites = 0\n  sad = 0\n  on update { bites += 10 }\n}\n";
+    static const char wolf_wrong[] = "use game\nobject Wolf {\n  bites = 0\n  sad = 0\n  on update { bites += 1s }\n}\n";
+    static const char wolf_other[] = "use game\nobject Wolf {\n  bites = 0\n  sad = 0s\n  on update { bites += 1 }\n}\n";
+    static const char wolf_fails[] = "use game\nobject Wolf {\n  bites = 0\n  sad = 0\n  all: list of number\n  on update {\n    all.resize(-1)\n  }\n}\n";
+    static const char main_file[] = "use wolf // here\nobject Game { on update { } }\n";
+    juke_file files[] = { FILE_OF("game.jk", main_file), FILE_OF("notes.jk", "nobody names this"), FILE_OF("wolf.jk", wolf_old) };
+    EXPECT(juke_check_files(files, 3, &which, &why), JUKE_OK);
+    EXPECT(juke_check_files(files, 3, NULL, NULL), JUKE_OK);
+    EXPECT(juke_check_files(files, 2, &which, &why), JUKE_BAD_CODE);
+    EXPECT(which == 0 && why.line == 1 && !strcmp(why.message, "there is no file called wolf.jk"), 1);
+    EXPECT(juke_check_files(files, 0, &which, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_check_files(NULL, 1, &which, &why), JUKE_BAD_ARGUMENT);
+    juke_file broken[] = { files[0], { NULL, 3, wolf_old, 3 } };
+    EXPECT(juke_check_files(broken, 2, &which, &why), JUKE_BAD_ARGUMENT);
+    broken[1] = (juke_file){ "\xff.jk", 4, wolf_old, 3 };
+    EXPECT(juke_check_files(broken, 2, &which, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_open_files(files, 3, NULL, NULL, &which, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_open_files(files, 2, NULL, &w, &which, &why), JUKE_BAD_CODE);
+    EXPECT(juke_open_files(NULL, 3, NULL, &w, &which, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(w == NULL, 1);
+    EXPECT(juke_open_files(files, 3, NULL, &w, &which, &why), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("Game"), TEXT("Game"), 1, &game), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("Wolf"), TEXT("Wolf"), 2, &wolf), JUKE_OK);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    files[2] = (juke_file)FILE_OF("wolf.jk", wolf_new);
+    EXPECT(juke_reload_files(w, files, 3, &which, &why), JUKE_OK);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    EXPECT(number(w, wolf, "bites"), 11);
+    files[2] = (juke_file)FILE_OF("wolf.jk", wolf_wrong);
+    which = 9;
+    EXPECT(juke_reload_files(w, files, 3, &which, &why), JUKE_BAD_CODE);
+    EXPECT(which == 2 && why.line == 5, 1);
+    files[2] = (juke_file)FILE_OF("wolf.jk", wolf_other);
+    which = 9;
+    EXPECT(juke_reload_files(w, files, 3, &which, &why), JUKE_REFUSED); /* a field with another type */
+    EXPECT(which == 2 && why.line == 4, 1);
+    EXPECT(juke_reload_files(w, NULL, 3, &which, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_reload_files(NULL, files, 3, &which, &why), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    EXPECT(number(w, wolf, "bites"), 21); /* the old code goes on */
+    files[2] = (juke_file)FILE_OF("wolf.jk", wolf_fails);
+    EXPECT(juke_reload_files(w, files, 3, NULL, NULL), JUKE_OK);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    EXPECT(juke_next_message(w, &msg), 1);
+    EXPECT(strcmp(msg.text, "Wolf.update stopped at line 7 of wolf.jk: A list cannot be this long"), 0);
+    juke_world_destroy(w);
+    EXPECT(juke_use_at(TEXT(main_file), 0, name, sizeof name), JUKE_OK);
+    EXPECT(strcmp(name, "wolf.jk"), 0);
+    EXPECT(juke_use_at(TEXT(main_file), 1, name, sizeof name), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_use_at(TEXT(main_file), 0, name, 7), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_use_at(TEXT(main_file), 0, name, 8), JUKE_OK);
+    EXPECT(juke_use_at(TEXT(main_file), 0, NULL, 8), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_use_at(NULL, 4, 0, name, 8), JUKE_BAD_ARGUMENT);
+    return bad;
+}
 static size_t file(const char *path, char *into, size_t room) {
     FILE *f = path ? fopen(path, "rb") : NULL;
     if (!f) return 0;
@@ -205,7 +271,7 @@ int main(int argc, char **argv) {
     static char player[1 << 16], game[1 << 16];
     const size_t n = file(argc > 2 ? argv[1] : NULL, player, sizeof player), m = file(argc > 2 ? argv[2] : NULL, game, sizeof game);
     if (!n || !m) return fprintf(stderr, "misuse examples/player.jk examples/gems/gems.jk\n"), 2;
-    const int bad = one_player(player, n) + whole_game(game, m) + lists();
+    const int bad = one_player(player, n) + whole_game(game, m) + lists() + several_files();
     puts(bad ? "FAILED" : "Every wrong call through juke.h was refused.");
     return bad != 0;
 }

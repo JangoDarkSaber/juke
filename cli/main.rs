@@ -1,8 +1,11 @@
-//! The command `juke`: `juke check FILE` says what is wrong with a file, and `juke c FILE` prints the C that it becomes.
+//! The command `juke`: `juke check FILE` says what is wrong with a game, and `juke c FILE` prints the C that it becomes. FILE is
+//! its main file. The others are found from there.
+use juke::Files;
 use std::io::{ErrorKind, Write, stdout};
+use std::path::Path;
 use std::process::ExitCode;
 
-const USE: &str = "juke check FILE    says whether the file is fine, or what is wrong with it and where
+const USE: &str = "juke check FILE    says whether the game is fine, or what is wrong with it and where
 juke c FILE        prints the C that it becomes
 juke steps FILE    prints the form between the language and C, and which shortcuts were taken in it";
 
@@ -15,19 +18,24 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
-    let src = match std::fs::read_to_string(file) {
-        Ok(s) => s,
+    let files = match Files::read(Path::new(file)) {
+        Ok(f) => f,
         Err(e) => {
-            eprintln!("cannot read {file}: {e}");
+            eprintln!("{e}");
             return ExitCode::from(2);
         }
     };
-    let text = match juke::check::check(&src) {
+    let text = match juke::check::check(&files) {
         Err(e) => {
-            eprintln!("{file}:{}:{}: {}", e.at.line, e.at.col, e.message);
+            // the others are in the folder of the main file
+            let of = if e.file == files.0[0].0 { file.into() } else { Path::new(file).with_file_name(&e.file) };
+            eprintln!("{}:{}:{}: {}", of.display(), e.at.line, e.at.col, e.message);
             return ExitCode::FAILURE;
         }
-        Ok(_) if what == "check" => format!("{file} is fine\n"),
+        Ok(_) if what == "check" => match files.0.len() {
+            1 => format!("{file} is fine\n"),
+            n => format!("{file} is fine, with {} more file{}\n", n - 1, if n > 2 { "s" } else { "" }),
+        },
         Ok(mut p) => {
             let loops = juke::shortcuts::take(&mut p, juke::shortcuts::MANY);
             match what {
