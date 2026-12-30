@@ -129,6 +129,9 @@ fn the_main_file_decides_who_acts_first() {
     let (a, b, c) = (("a.jk", "A"), ("b.jk", "B"), ("c.jk", "C"));
     assert_eq!(order(&[("main.jk", "use a, M, use b, N"), a, b]), "AMBN");
     assert_eq!(order(&[("main.jk", "M, use b, use a"), a, b]), "MBA");
+    // what is in one file stays together. So it is another order if something else has been between A and B
+    assert_eq!(order(&[("main.jk", "A, M, B")]), "AMB");
+    assert_eq!(order(&[("main.jk", "use a, M"), ("a.jk", "A, B")]), "ABM");
     // in which order a host hands over the files does not matter, only which one is the main file
     assert_eq!(order(&[("main.jk", "M, use b, use a"), b, a]), "MBA");
     // the main file decides, even if another file names somebody before
