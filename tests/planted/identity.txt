@@ -95,13 +95,13 @@ runtime/juke_rt.c, lines::a_task_keeps_what_it_remembers
 
 They go over to another program as well
 compiler/world.rs, lines::only_the_same_program_is_the_same
--        self.files == other.files || self.id == other.id && written(self) == written(other)
-+        self.id == other.id || written(self) != written(other)
+-        self.files == other.files || self.id == other.id && self.names.is_same(&other.names)
++        self.id == other.id || !self.names.is_same(&other.names)
 
 The numbers from before are not asked for
 compiler/world.rs, lines::a_game_from_before_goes_by_the_numbers_from_then
--        self.files == other.files || self.id == other.id && written(self) == written(other)
-+        written(self) == written(other)
+-        self.files == other.files || self.id == other.id && self.names.is_same(&other.names)
++        self.names.is_same(&other.names)
 
 # What messages and debuggers go by
 A statement is said to be one line further up

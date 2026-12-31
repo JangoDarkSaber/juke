@@ -49,8 +49,8 @@ compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_n
 
 The number of a program goes by the own names, so it does not tell two parts apart
 compiler/identity.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
--        self.text(place(name).map_or(name, |i| &tree[i].called))
-+        self.text(&crate::names::plain(name))
+-                self.text(&tree[i].called)
++                self.text(&crate::names::plain(&tree[i].name))
 
 A call of a function is taken for a part that no list keeps
 compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
@@ -88,6 +88,87 @@ compiler/check/places.rs, names::two_files_can_have_the_same_name_for_something
 -        let shown = plain(&ty.show());
 +        let shown = ty.show();
 
+In a list, it does so as well
+compiler/check/places.rs, names::a_field_far_inside_never_changes_whom_it_leads_to
+-                fields.push(ir::Field { name: format!("{}{a}", f.name), store, first, shown: plain(&ty.show()) })
++                fields.push(ir::Field { name: format!("{}{a}", f.name), store, first, shown: ty.show() })
+
+In a live edit, whoever has the same name is the same one, whatever file they are in
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-        let now: Vec<_> = self.all.iter().map(|s| there.get(&s.id).copied().or_else(|| moved(s))).collect();
++        let by_name = |s: &Somebody| new.all.iter().position(|n| n.id.name == s.id.name);
++        let now: Vec<_> = self.all.iter().map(|s| by_name(s).or_else(|| moved(s))).collect();
+
+Two had the name before, and whoever is left is taken for both of them
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-        let moved = |s: &Somebody| before.get(&s.id.name).and(after.get(&s.id.name)).copied();
++        let moved = |s: &Somebody| before.get(&s.id.name).or(after.get(&s.id.name)).and(after.get(&s.id.name)).copied();
+
+Whoever moves can be another one at the same time
+compiler/names.rs, names::whoever_has_a_name_alone_can_move
+-            if is != was || !whom_before.iter().map(|w| now[*w]).eq(whom.iter().map(|w| Some(*w))) {
++            if !whom_before.iter().map(|w| now[*w]).eq(whom.iter().map(|w| Some(*w))) {
+
+Whoever moves can name somebody else than before
+compiler/names.rs, names::whoever_has_a_name_alone_can_move
+-            if is != was || !whom_before.iter().map(|w| now[*w]).eq(whom.iter().map(|w| Some(*w))) {
++            if is != was || whom_before.len() != whom.len() {
+
+Nobody can move while the game runs
+compiler/names.rs, names::whoever_has_a_name_alone_can_move
+-        let now: Vec<_> = self.all.iter().map(|s| there.get(&s.id).copied().or_else(|| moved(s))).collect();
++        let now: Vec<_> = self.all.iter().map(|s| there.get(&s.id).copied().or_else(|| moved(s).and(None))).collect();
+
+A name of the host can come to mean another object
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-                Some(i) => (now[*i] != Some(j)).then(|| &self.all[*i].id),
++                Some(i) => (now[*i] != Some(j) && in_level(called)).then(|| &self.all[*i].id),
+
+A name that the host had once can come to mean another object
+compiler/names.rs, names::a_name_that_the_host_had_once_never_means_somebody_else
+-                None => known.get(called).filter(|was| !was.can_be(id)),
++                None => known.get(called).filter(|was| was.name != id.name),
+
+A world forgets the names that the host had
+compiler/world.rs, names::a_name_that_the_host_had_once_never_means_somebody_else
+-        self.known.extend(taken.names.for_the_host());
++        self.known = taken.names.for_the_host().collect();
+
+An object can get another name while it is in the level
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-            if called != was && in_level(was) {
++            if called != was && in_level(called) {
+
+A field can lead to another one of the same name
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-            if was.name == is.name && now[i] != Some(f.who) {
++            if was.name == is.name && now[i] != Some(f.who) && in_level(&new.all[f.of].called.0) {
+
+Nobody looks at the fields of parts
+compiler/names.rs, names::a_field_far_inside_never_changes_whom_it_leads_to
+-                    open.push_back((of, who, format!("{path}.")))
++                    let _ = (who, is_link);
+
+A task goes over to a program with the same number, in which a name means somebody else
+compiler/names.rs, names::a_task_never_goes_over_to_somebody_else
+-            && self.now(new).is_ok_and(|now| now.into_iter().enumerate().all(|(i, now)| now == Some(i)))
++            && self.now(new).is_ok()
+
+Going back to an older version is not asked who everybody is
+compiler/world.rs, names::going_back_is_an_edit_like_any_other
+-            self.exchange(&self.code[i])?;
++            self.adopt(&self.code[i])?;
+
 The form of a program goes by the numbers behind the names
 compiler/check.rs, alone::nothing_of_it_is_in_the_game
 -    out.rows.iter_mut().for_each(|r| r.name = plain(&r.name).into());
+
+A game that was one text without a name can only come from files if nothing has changed
+compiler/names.rs, names::a_text_without_a_name_can_be_any_file
+-        self.name == other.name && (self.file == other.file || self.file.is_empty() || other.file.is_empty())
++        self == other
+
+An object that is a part now is said to have another name
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-            let Some(there) = now[i].map(|j| &new.all[j]).filter(|n| n.is_object) else { continue };
++            let Some(there) = now[i].map(|j| &new.all[j]) else { continue };

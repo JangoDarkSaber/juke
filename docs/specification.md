@@ -675,18 +675,29 @@ New code can replace the old one between two ticks. It is checked first, and goe
 | In the new code | What happens |
 | --- | --- |
 | Other code | Everything that begins from now on uses it. Tasks that are running finish with the code that they began with |
-| Only other comments, spaces or blank lines, or something is in another file now | It is the same program, if the order has stayed. Everything goes on, running tasks too, and messages name the lines and files as they are now |
+| Only other comments, spaces or blank lines | It is the same program. Everything goes on, running tasks too, and messages name the lines as they are now |
+| Something [is in another file now](#who-is-who), or a file has another name | The same, if the order has stayed. Messages name the files as they are now |
+| Another name that a file [gives](#two-files-one-name) to a part or an object | The same. But the world outside goes by the names that the main file gives to objects, so another one there is refused as long as one of them is in the level |
+| An object under a name that the world outside knew for another one | Refused |
 | Another tuning value | Counts at once, for everyone without a value of their own |
 | A new field or part | Everyone in the level gets it, with its first value |
 | Another first value of a field, or another radius or gravity in `Body(...)` | Only counts for those who are made from now on |
 | A field that is gone | It goes, if no running task uses it |
-| Another type for a field | Refused |
+| Another type for a field, also one with the same name in another file | Refused |
 | Tuning becomes a field, or the other way round | Refused |
 | A new kind of object | Works at once |
 | A kind that is gone | Refused, as long as one of them is in the level |
 | Another order of the objects | Counts from the next tick on |
 
 If only a running task is in the way, the message says so, and the same edit goes in once that task has ended. A field with another name is a new field: it does not keep its value.
+
+### Who is who
+
+An object or a part is the same one as before if it has the same name in the same file, whatever is written in it now.
+
+It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: nobody else has this name, neither before nor now, and everything in it is as it was. Spaces and comments do not count, and what another file calls somebody does not either. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that. (If the world outside hands over a text without the name of a file, nobody can tell whether it is another file. Then its own name is enough.)
+
+If others have the name as well, the old one counts as gone, and the one in the new code as somebody else. **Nobody is ever taken for somebody else because of a name.** So the edit is refused if a field would change over to somebody else of the same name, or if the world outside would find another object under a name that it knows. The second holds for as long as the game runs, also if nobody of that kind is in the level: the world outside can keep a name and come back to it later.
 
 ## 17. The same on every machine
 

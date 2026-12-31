@@ -1,6 +1,7 @@
 //! Who everybody in a game is, and what others call them. Three things are kept apart here:
 //!
-//! - **Who somebody is:** the file that an object or a part is written in, and its name there. No alias changes that.
+//! - **Who somebody is:** the file that an object or a part is written in, and its name there. No alias changes that, and live
+//!   edits go by it.
 //! - **What a file calls them:** that name, or the one that this file gives them with `as`. Nobody else knows it.
 //! - **What the host calls an object:** its name, or the one that the main file gives it.
 //!
@@ -8,17 +9,26 @@
 //! write that. So nobody is taken for somebody else, and a message can use the names of the file that it is about.
 use crate::check::is_taken;
 use crate::files::Uses;
+use crate::identity;
 use crate::syntax::{Alias, At, Ex, Expr, Name, Over, Res, St, Stmt, Thing, fail};
-use std::collections::{BTreeMap, BTreeSet};
+use crate::world::Refusal;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
 /// Who somebody is.
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Id {
     /// As the host calls the file, as in `enemies/wolf.jk`. Nothing if the game is one text without a name.
     pub file: Arc<str>,
     pub name: Name,
+}
+impl Id {
+    /// Whether this can be the same one, for all that anybody knows. A text without a name does not say which file it is, so
+    /// nobody in there can have come from another one.
+    fn can_be(&self, other: &Id) -> bool {
+        self.name == other.name && (self.file == other.file || self.file.is_empty() || other.file.is_empty())
+    }
 }
 impl Display for Id {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
@@ -26,6 +36,35 @@ impl Display for Id {
         if file.is_empty() { write!(f, "{name}") } else { write!(f, "{name} in {file}") }
     }
 }
+/// An object or a part.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Somebody {
+    pub id: Id,
+    pub is_object: bool,
+    pub at: At,
+    /// What the host calls an object, and where the game says so. The number of the program has this for parts as well.
+    pub called: (Name, At),
+    /// Everything that is written in there, as identity.rs writes it down, with a gap for everybody whom it names, and who
+    /// they are.
+    written: (Vec<u8>, Vec<usize>),
+}
+/// A field of an object that is a part, leads to somebody or keeps them.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Field {
+    /// Whose it is, by the place among all, and which one, as in `health.by`.
+    pub of: usize,
+    pub path: String,
+    /// Who is in there.
+    pub who: usize,
+    pub line: u32,
+}
+/// Everybody in a game, in the order of the game.
+#[derive(Clone, PartialEq, Debug, Default)]
+pub struct Names {
+    pub all: Vec<Somebody>,
+    pub fields: Vec<Field>,
+}
+
 /// A file of the game, as the parser has read it.
 pub(crate) struct Read<'f> {
     /// Its name with and without `.jk`.
@@ -50,12 +89,16 @@ pub(crate) struct Scopes {
 }
 
 /// Finds out whom every name means. After that, everybody has the same name everywhere. `home` has the file of each.
-pub(crate) fn settle(read: &[Read], home: &[usize], tree: &mut [Thing]) -> Res<Scopes> {
+pub(crate) fn settle(read: &[Read], home: &[usize], tree: &mut [Thing]) -> Res<(Names, Scopes)> {
     let scopes = look_up(read, home, tree)?;
     every_name_is_clear(read, home, &scopes)?;
-    name_for_the_host(read, home, tree, &scopes)?;
+    let given = name_for_the_host(read, home, tree, &scopes)?;
     rename(home, tree, &scopes);
-    Ok(scopes)
+    let one = |((t, id), at): ((&Thing, &Id), At)| {
+        let (id, called) = (id.clone(), (t.called.clone(), at));
+        Somebody { id, is_object: !t.is_part, at: t.at, called, written: identity::apart(t) }
+    };
+    Ok((Names { all: tree.iter().zip(&scopes.ids).zip(given).map(one).collect(), fields: vec![] }, scopes))
 }
 /// What each file calls whom: first what it says itself, and then what is in the files that it uses.
 fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
@@ -152,10 +195,10 @@ fn with_another(r: &Read, path: &str, name: &str) -> String {
     let others: String = others.map(|a| format!("{} as {}, ", a.from.0, a.to.0)).collect();
     format!("\"use {path} with {others}{name} as {}\"", another(path, name))
 }
-/// Finds out what the host calls everybody. The host has to tell objects apart, so nobody
+/// Finds out what the host calls everybody, and gives back where the game says so. The host has to tell objects apart, so nobody
 /// can have the name of another one. It never hears of parts. But the number of the program has to say which of them is meant,
 /// so one whose name is taken gets a number behind it.
-fn name_for_the_host(read: &[Read], home: &[usize], tree: &mut [Thing], scopes: &Scopes) -> Res<()> {
+fn name_for_the_host(read: &[Read], home: &[usize], tree: &mut [Thing], scopes: &Scopes) -> Res<Vec<At>> {
     let main = scopes.aliases.first();
     let mut taken: BTreeMap<Name, usize> = BTreeMap::new();
     for i in (0..tree.len()).filter(|i| !tree[*i].is_part).collect::<Vec<_>>() {
@@ -178,7 +221,11 @@ fn name_for_the_host(read: &[Read], home: &[usize], tree: &mut [Thing], scopes: 
         }
         taken.insert(t.called.clone(), i);
     }
-    Ok(())
+    let given = |t: &Thing| {
+        let alias = read[0].aliases.iter().find(|a| !t.is_part && a.to.0 == t.called);
+        alias.map_or(t.at, |a| a.to.1)
+    };
+    Ok(tree.iter().map(given).collect())
 }
 /// Gives everybody a name that is there once, wherever they are named.
 fn rename(home: &[usize], tree: &mut [Thing], scopes: &Scopes) {
@@ -313,5 +360,126 @@ impl Scopes {
             (_, None) if has_it_alone() => id.name.to_string(),
             _ => id.to_string(),
         }
+    }
+}
+
+impl Names {
+    /// Notes who is in the fields of every object, and of its parts. Only for a tree that has been checked: no part contains
+    /// itself there.
+    pub(crate) fn and_fields(mut self, tree: &[Thing]) -> Names {
+        // an object, or a part of it, and what the names of its fields begin with
+        let mut open: VecDeque<(usize, usize, String)> =
+            (0..tree.len()).filter(|i| !tree[*i].is_part).map(|i| (i, i, String::new())).collect();
+        while let Some((of, holds, before)) = open.pop_front() {
+            for f in &tree[holds].fields {
+                let Some((is_link, who)) = f.ty.as_ref().and_then(|t| Some((t.maybe, place(&t.name)?))) else {
+                    continue;
+                };
+                let path = format!("{before}{}", f.name);
+                if !is_link && tree[who].is_part {
+                    open.push_back((of, who, format!("{path}.")))
+                }
+                self.fields.push(Field { of, path, who, line: f.at.line })
+            }
+        }
+        self
+    }
+    /// Every object, with its place among all.
+    fn objects(&self) -> impl Iterator<Item = (usize, &Somebody)> {
+        self.all.iter().enumerate().filter(|(_, s)| s.is_object)
+    }
+    /// Whom the host knows, and by which name.
+    pub fn for_the_host(&self) -> impl Iterator<Item = (Name, Id)> {
+        self.objects().map(|(_, s)| (s.called.0.clone(), s.id.clone()))
+    }
+    /// Everybody whose name nobody else has.
+    fn only(&self) -> BTreeMap<&Name, usize> {
+        let mut all: BTreeMap<&Name, Option<usize>> = BTreeMap::new();
+        for (i, s) in self.all.iter().enumerate() {
+            all.entry(&s.id.name).and_modify(|n| *n = None).or_insert(Some(i));
+        }
+        all.into_iter().filter_map(|(name, i)| Some((name, i?))).collect()
+    }
+    /// Who everybody is in a newer version, by their places. Somebody who is in another file now, or whose file has another
+    /// name, is only known by their own name. So nobody else may have it, before and after, and nothing else may be written
+    /// in there, with the same others in every place. Gives back whoever has moved and is not the same any more.
+    fn now(&self, new: &Names) -> Result<Vec<Option<usize>>, (usize, usize)> {
+        let there: BTreeMap<&Id, usize> = new.all.iter().enumerate().map(|(i, s)| (&s.id, i)).collect();
+        let (before, after) = (self.only(), new.only());
+        let moved = |s: &Somebody| before.get(&s.id.name).and(after.get(&s.id.name)).copied();
+        let now: Vec<_> = self.all.iter().map(|s| there.get(&s.id).copied().or_else(|| moved(s))).collect();
+        for (i, s) in self.all.iter().enumerate() {
+            let Some(j) = now[i].filter(|j| !s.id.can_be(&new.all[*j].id)) else { continue };
+            let ((is, whom), (was, whom_before)) = (&new.all[j].written, &s.written);
+            if is != was || !whom_before.iter().map(|w| now[*w]).eq(whom.iter().map(|w| Some(*w))) {
+                return Err((i, j));
+            }
+        }
+        Ok(now)
+    }
+    /// Whether this is the same program: the same everybody, in the same order, and with the same in them.
+    pub fn is_same(&self, new: &Names) -> bool {
+        let is_same = |(a, b): (&Somebody, &Somebody)| a.called.0 == b.called.0 && a.written == b.written;
+        self.all.len() == new.all.len()
+            && self.all.iter().zip(&new.all).all(is_same)
+            && self.now(new).is_ok_and(|now| now.into_iter().enumerate().all(|(i, now)| now == Some(i)))
+    }
+    /// Whether a game that runs can go on with this version, as far as names go. No name may come to mean somebody else, and
+    /// neither may a field. `known` has every object that has been in the game, by the name that the host knows.
+    pub fn go_on(
+        &self,
+        new: &Names,
+        known: &BTreeMap<Name, Id>,
+        in_level: &dyn Fn(&str) -> bool,
+    ) -> Result<(), Refusal> {
+        let refuse = |field: &str, at: At, message: String| {
+            Err(Refusal { line: at.line, col: at.col, field: field.into(), message, ..Default::default() })
+        };
+        let now = match self.now(new) {
+            Ok(now) => now,
+            Err((i, j)) => {
+                let (was, s) = (&self.all[i].id, &new.all[j]);
+                let why = format!("{was} has become {}, and is not the same any more", s.id);
+                let how = "Save the move by itself first, and the change after that";
+                return refuse(&was.name, s.at, format!("{why}. {how}"));
+            }
+        };
+        let before: BTreeMap<&Name, usize> = self.objects().map(|(i, s)| (&s.called.0, i)).collect();
+        for (j, Somebody { id, called: (called, at), .. }) in new.objects() {
+            let was = match before.get(called) {
+                Some(i) => (now[*i] != Some(j)).then(|| &self.all[*i].id),
+                None => known.get(called).filter(|was| !was.can_be(id)),
+            };
+            if let Some(was) = was {
+                let why = format!("for the host, {called} is {was}, and it would be {id} now");
+                let how = "A name cannot come to mean another object while the game runs";
+                return refuse(called, *at, format!("{why}. {how}. Use another one, or start the game again"));
+            }
+        }
+        for (i, Somebody { id, called: (was, _), .. }) in self.objects() {
+            // an object that is gone, or a part now, is up to the runtime
+            let Some(there) = now[i].map(|j| &new.all[j]).filter(|n| n.is_object) else { continue };
+            let (called, at) = &there.called;
+            if called != was && in_level(was) {
+                let why = format!("for the host, {id} is {was}, and some of them are in the level");
+                return refuse(was, *at, format!("{why}. It can only be called {called} when they are gone"));
+            }
+        }
+        let fields: BTreeMap<(usize, &str), usize> =
+            self.fields.iter().filter_map(|f| Some(((now[f.of]?, &*f.path), f.who))).collect();
+        for f in &new.fields {
+            let Some(i) = fields.get(&(f.of, &*f.path)).copied() else { continue };
+            let (was, is) = (&self.all[i].id, &new.all[f.who].id);
+            // if they do not even have the same name, the runtime sees that
+            if was.name == is.name && now[i] != Some(f.who) {
+                let field = format!("{}.{}", new.all[f.of].called.0, f.path);
+                let mut why = format!("{field} changed from {was} to {is}, which needs a migration");
+                if new.all.iter().all(|s| s.id != *was) {
+                    why += ". Several have this name, so it is not certain that this is still the same one"
+                }
+                return refuse(&field, At { line: f.line, col: 0 }, why);
+            }
+        }
+        Ok(())
     }
 }

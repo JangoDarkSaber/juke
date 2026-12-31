@@ -2,6 +2,7 @@
 //! and a backend reads it. No names have to be looked up any more, no units are left, and every call that can change
 //! something is a statement of its own, so the order of things is spelled out.
 use crate::files::Lines;
+use crate::names::Names;
 use crate::syntax::Name;
 use std::collections::BTreeSet;
 
@@ -26,6 +27,8 @@ pub struct Program {
     pub id: u64,
     /// Which file each line is in. Lines go on counting from one file to the next.
     pub lines: Lines,
+    /// Who everybody is, for live edits. The code does not go by it.
+    pub names: Names,
 }
 /// A part as a list keeps it: every field in an array of its own, one array after the other. The widest come first, so
 /// that all of them begin where a processor wants them to.

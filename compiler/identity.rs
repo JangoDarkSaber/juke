@@ -26,10 +26,18 @@ pub fn hash(bytes: &[u8]) -> u64 {
 }
 /// The program as it is written down.
 pub fn bytes(tree: &[Thing]) -> Vec<u8> {
-    let mut to = Bytes(b"juke".to_vec(), tree);
+    let mut to = Bytes(b"juke".to_vec(), Who::Called(tree));
     to.whole(VERSION);
     to.list(tree, Bytes::thing);
     to.0
+}
+/// One object or part of it by itself. There is a gap wherever it names one, and they come behind it, one for each gap, by their
+/// places in the tree. So this stays the same as long as nobody writes something else in there, whatever happens to the others.
+pub fn apart(t: &Thing) -> (Vec<u8>, Vec<usize>) {
+    let mut to = Bytes(vec![], Who::Gaps(vec![]));
+    to.thing(t);
+    let Bytes(bytes, Who::Gaps(gaps)) = to else { unreachable!() };
+    (bytes, gaps)
 }
 /// How many there are, or how long something is. This takes four bytes on every machine. More than fit in there are refused,
 /// and never cut off.
@@ -43,7 +51,13 @@ pub fn number(v: f32) -> [u8; 4] {
 
 /// Everything in the tree also knows its line and column (`at`). Messages and debuggers need them, and they are in the compiled
 /// code. But they say nothing about the program, so they are the one thing that is left out here.
-struct Bytes<'t>(Vec<u8>, &'t [Thing]);
+struct Bytes<'t>(Vec<u8>, Who<'t>);
+/// How the name of an object or a part is written down.
+enum Who<'t> {
+    /// As the program calls them. This is the tree.
+    Called(&'t [Thing]),
+    Gaps(Vec<usize>),
+}
 impl Bytes<'_> {
     fn whole(&mut self, n: u32) {
         self.0.extend(n.to_le_bytes())
@@ -58,8 +72,18 @@ impl Bytes<'_> {
     }
     /// The name of an object or a part, if names.rs has found out who that is, and otherwise a name like any other.
     fn somebody(&mut self, name: &str) {
-        let tree = self.1;
-        self.text(place(name).map_or(name, |i| &tree[i].called))
+        match (place(name), &mut self.1) {
+            (None, _) => self.text(name),
+            (Some(i), Who::Called(tree)) => {
+                let tree = *tree;
+                self.text(&tree[i].called)
+            }
+            (Some(i), Who::Gaps(gaps)) => {
+                gaps.push(i);
+                // no text is as long as this
+                self.whole(u32::MAX)
+            }
+        }
     }
     fn list<T>(&mut self, all: &[T], one: impl Fn(&mut Self, &T)) {
         self.0.extend(count(all.len()));

@@ -149,7 +149,7 @@ pub fn library(files: impl Into<Files>) -> Res<ir::Program> {
     with_room(|| look_at(&files, false))
 }
 fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
-    let Game { tree, lines, scopes } = in_order(files)?;
+    let Game { tree, lines, names, scopes } = in_order(files)?;
     let done = look_through(&tree).and_then(|p| {
         if p.kinds.is_empty() && (is_game || tree.is_empty()) {
             // half-saved files look like this, and taking one would empty the level
@@ -159,7 +159,7 @@ fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
         Ok(p)
     });
     match done {
-        Ok(p) => Ok(ir::Program { lines, ..p }),
+        Ok(p) => Ok(ir::Program { lines, names: names.and_fields(&tree), ..p }),
         Err(e) => {
             let message = scopes.say(lines.which(e.at.line), &e.message);
             Err(lines.place(Error { message, ..e }))

@@ -1,7 +1,7 @@
 //! A game can be written in several files. Here they become one list of objects and parts again, so nothing that comes after
 //! this has to know about files. Lines go on counting from one file to the next, and `Lines` knows where each of them begins.
 //! names.rs finds out whom the names in each file mean.
-use crate::names::{Read, Scopes, settle};
+use crate::names::{Names, Read, Scopes, settle};
 use crate::room::with_room;
 use crate::syntax::{At, Error, Name, Res, Text, Thing, Top, fail, file, used};
 use std::collections::BTreeMap;
@@ -103,16 +103,17 @@ pub fn together(files: &Files) -> Res<(Vec<Thing>, Lines)> {
 pub(crate) struct Game {
     pub tree: Vec<Thing>,
     pub lines: Lines,
+    pub names: Names,
     pub scopes: Scopes,
 }
 pub(crate) fn in_order(files: &Files) -> Res<Game> {
     let mut lines = Lines::default();
     match gather(files, &mut lines) {
-        Ok((tree, scopes)) => Ok(Game { tree, lines, scopes }),
+        Ok((tree, (names, scopes))) => Ok(Game { tree, lines, names, scopes }),
         Err(e) => Err(lines.place(e)),
     }
 }
-fn gather(files: &Files, lines: &mut Lines) -> Res<(Vec<Thing>, Scopes)> {
+fn gather(files: &Files, lines: &mut Lines) -> Res<(Vec<Thing>, (Names, Scopes))> {
     let path = |i: usize| files.0[i].0.strip_suffix(".jk").unwrap_or(&files.0[i].0);
     // Breadth-first, as docs/specification.md says it: the main file, those that it names, those that they name, and so on.
     // Each has its place where it is named first. `read` has whom each of them uses
@@ -168,6 +169,6 @@ fn gather(files: &Files, lines: &mut Lines) -> Res<(Vec<Thing>, Scopes)> {
     };
     let read: Vec<Read> = found.iter().zip(read).map(one).collect();
     let home: Vec<usize> = tree.iter().map(|t| lines.which(t.at.line)).collect();
-    let scopes = settle(&read, &home, &mut tree)?;
-    Ok((tree, scopes))
+    let names = settle(&read, &home, &mut tree)?;
+    Ok((tree, names))
 }

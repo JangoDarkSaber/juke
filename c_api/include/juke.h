@@ -64,7 +64,10 @@ juke_status juke_reload(juke_world *world, const char *source, size_t length, ju
 
 /* A game in several files. The first one is the main file, and it names the others with `use`. A file is called as it is
  * found from the main file's folder: enemies.jk for `use enemies`, and enemies/wolf.jk for `use enemies/wolf`. Files that
- * nobody names are left out, so a host can hand over everything that it has. */
+ * nobody names are left out, so a host can hand over everything that it has.
+ * If two files have an object of the same name, the main file gives one of them another name, and that is its kind here:
+ * "DungeonDoor" after `use dungeon with Door as DungeonDoor`. While a world is open, such a name never comes to mean another
+ * object. An edit that would do that is refused. */
 typedef struct juke_file {
     const char *name;
     size_t name_length;

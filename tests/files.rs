@@ -64,7 +64,7 @@ fn wrong(all: &[(&str, &str)]) -> String {
 }
 /// Everything about a program that decides what becomes of it, with the text of each line instead of its number.
 fn all_of(f: &Files, p: &ir::Program) -> String {
-    let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once, id, lines } = p;
+    let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once, id, lines, names: _ } = p;
     let form = format!("{:?}", (kinds, funs, texts, rows, vectors, names_parts, at_once, id));
     let mut parts = form.split("line: ");
     let mut out = parts.next().unwrap().to_string();

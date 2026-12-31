@@ -98,8 +98,8 @@ compiler/world.rs, files::an_edit_in_one_file_reaches_the_running_game
 
 Whoever moves something to another file has made another program
 compiler/world.rs, files::moving_something_to_another_file_changes_nothing
--        self.files == other.files || self.id == other.id && written(self) == written(other)
-+        self.files == other.files || self.lines == other.lines && self.id == other.id && written(self) == written(other)
+-        self.files == other.files || self.id == other.id && self.names.is_same(&other.names)
++        self.files == other.files || self.lines == other.lines && self.id == other.id && self.names.is_same(&other.names)
 
 Somebody is told to write `use jump-lab`, and that is not possible
 compiler/names.rs, files::a_file_only_knows_what_it_names

@@ -1,8 +1,11 @@
 //! A running game: the native world, and the versions of the code that it has been given.
-use crate::files::{Files, Lines, together};
+use crate::files::{Files, Lines};
+use crate::names::{Id, Names};
+use crate::syntax::Name;
 use crate::toolchain::{Folder, Library, Speed, compile, put_back};
-use crate::{c, check, facts, identity, ir, shortcuts};
+use crate::{c, check, facts, ir, shortcuts};
 use std::arch::asm;
+use std::collections::BTreeMap;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::mem::{offset_of, size_of};
 use std::sync::{Arc, Mutex, Weak};
@@ -220,6 +223,7 @@ pub struct Tuning {
 struct Code {
     files: Files,
     lines: Lines,
+    names: Names,
     /// What the program is called.
     id: u64,
     tuning: Vec<Tuning>,
@@ -231,8 +235,7 @@ impl Code {
     /// Whether this is the same program, with other comments and spaces, or with something in another line or file. A task can only
     /// go on in it if that is certain. So after the numbers, everything that is written is compared as well.
     fn is_same_program(&self, other: &Code) -> bool {
-        let written = |c: &Code| together(&c.files).map(|(tree, _)| identity::bytes(&tree)).ok();
-        self.files == other.files || self.id == other.id && written(self) == written(other)
+        self.files == other.files || self.id == other.id && self.names.is_same(&other.names)
     }
 }
 /// How much a world keeps of all code that it has had. None of it grows with the number of edits.
@@ -316,8 +319,8 @@ fn build(files: Files, how: &Options) -> Result<Code, Refusal> {
         Ok((tuning.collect(), game, library, folder))
     };
     let made = make().map(|(tuning, game, _library, _folder)| {
-        let (id, lines) = (p.id, std::mem::take(&mut p.lines));
-        Code { files, lines, id, tuning, game, _library, _folder }
+        let (id, lines, names) = (p.id, std::mem::take(&mut p.lines), std::mem::take(&mut p.names));
+        Code { files, lines, names, id, tuning, game, _library, _folder }
     });
     made.map_err(|message| Refusal { code: true, message, ..Default::default() })
 }
@@ -391,6 +394,9 @@ pub struct World {
     /// One more that nothing runs in, so that it need not be compiled again: the one before, in case an edit is taken
     /// back, or one that has to wait for a task.
     spare: Option<Code>,
+    /// Every object that has been in the game, by the name that the host knows. It can keep such a name for as long as it likes,
+    /// so nobody else ever gets it. This is all that grows with edits: by one name when an object has a new one.
+    known: BTreeMap<Name, Id>,
     rt: Arc<Runtime>,
     how: Options,
 }
@@ -418,7 +424,7 @@ impl World {
         if raw.is_null() {
             return Err(wrong("cannot prepare the floating-point environment for a game"));
         }
-        let mut w = World { raw, code: vec![], spare: None, rt, how };
+        let mut w = World { raw, code: vec![], spare: None, known: code.names.for_the_host().collect(), rt, how };
         w.adopt(&code)?;
         w.code.push(code);
         Ok(w)
@@ -442,23 +448,33 @@ impl World {
         }
         Ok(())
     }
+    /// The same for a world that has code already. Everybody has to be who they were before.
+    fn exchange(&self, code: &Code) -> Result<(), Refusal> {
+        let old = &self.code.last().expect("the newest").names;
+        old.go_on(&code.names, &self.known, &|kind| !self.all(kind).is_empty()).map_err(|why| {
+            let (file, line) = code.lines.find(why.line);
+            Refusal { file: file.into(), line, ..why }
+        })?;
+        self.adopt(code)
+    }
     /// Replaces the code between two ticks. Code, state and tuning change together, or not at all.
     pub fn reload(&mut self, files: impl Into<Files>) -> Result<(), Refusal> {
         let files = files.into();
         let taken = if let Some(i) = self.code.iter().position(|c| c.files == files) {
-            self.adopt(&self.code[i])?;
+            self.exchange(&self.code[i])?;
             self.code.remove(i)
         } else {
             let code = match self.spare.take_if(|s| s.files == files) {
                 Some(spare) => spare,
                 None => build(files, &self.how)?,
             };
-            if let Err(why) = self.adopt(&code) {
+            if let Err(why) = self.exchange(&code) {
                 self.spare = Some(code);
                 return Err(why);
             }
             code
         };
+        self.known.extend(taken.names.for_the_host());
         self.code.push(taken);
         let now = self.code.last().expect("the one that was taken");
         for old in self.code.iter().filter(|c| c.is_same_program(now)) {

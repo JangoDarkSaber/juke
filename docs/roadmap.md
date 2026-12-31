@@ -14,13 +14,12 @@
 
 **Decided:** a module is one `.jk` file. There are no header files, and nothing is written down twice to declare it. What a file keeps to itself, it says in the file itself.
 
-**The first four steps are done.** A program that goes too deep has a message, and the compiler and the runtime are compared. A game can be written in several files, and the main file decides who acts first: see [the specification](specification.md#several-files). The checker is in several files as well, so that the next steps have room. A part is checked even if no object has it, so a library can have more than a game uses.
+**The first five steps are done.** A program that goes too deep has a message, and the compiler and the runtime are compared. A game can be written in several files, and the main file decides who acts first: see [the specification](specification.md#several-files). The checker is in several files as well, so that the next steps have room. A part is checked even if no object has it, so a library can have more than a game uses. And two files can have [the same name](specification.md#two-files-one-name) for something, so a library does not have to know what else is in a game.
 
 These are left, in this order. Each step is at least one change of its own, and [the architecture review](architecture-review.md) has the reasons.
 
 | Step | What it brings | What has to be settled first |
 | --- | --- | --- |
-| **5. Namespaces** | Two files can have the same name for a thing | How such a name is written, and how the world outside names what is in a file |
 | **6. Public and private** | A file can keep something to itself | What a file promises to those who use it |
 | **7. Reusable local libraries** | Several games can use the same files | Where they are, and how a game names them. And whether a recorded game still fits if a library gets something new that the game does not use: today it [does not](../compiler/identity.md#what-makes-another-program-of-it) |
 
