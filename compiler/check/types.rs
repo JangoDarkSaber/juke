@@ -2,6 +2,7 @@
 use super::Checker;
 use super::library::LIB;
 use crate::ir;
+use crate::names::{plain, private_in};
 use crate::syntax::{At, Name, Res, Type, fail};
 
 /// A type as the language knows it. Numbers carry their unit as powers of metres and seconds.
@@ -98,6 +99,10 @@ impl Ty {
     pub(super) fn who(&self) -> Option<&Name> {
         if let Ty::Link(n) | Ty::Maybe(n) | Ty::Part(n) = self { Some(n) } else { None }
     }
+    /// The object or the part whose fields and functions this has, also if it is in a list.
+    pub(super) fn thing(&self) -> Option<&Name> {
+        if let Ty::Item(n) = self { Some(n) } else { self.who() }
+    }
 }
 fn named(n: &str) -> Option<Ty> {
     NAMED.iter().find(|x| x.0 == n).map(|x| x.1.clone())
@@ -126,6 +131,29 @@ impl<'a> Checker<'a> {
             Some(t) => Ok(t),
         }
     }
+    /// Whether the code in this line may use something of an object or a part, or if it is in another file, why not. That is a
+    /// field, a tuning value, a function or a task, or several behind each other, as in `foe.health`. Without any, it is about
+    /// the whole thing: whether this code may make, change or destroy one.
+    ///
+    /// **This goes by what something is, and never by the way there.** Code can come to something private through a field that
+    /// is public, a call, a list or a local. It may keep that, compare it and hand it back, and nothing else. So whoever
+    /// writes a new way to use something of somebody else has to ask here.
+    pub(super) fn may_use(&self, of: &Name, path: &str, at: At) -> Res<()> {
+        let (mut t, here) = (self.things[of], self.lines.which(at.line));
+        for name in path.split('.') {
+            let field = t.tuning.iter().chain(&t.fields).find(|f| *f.name == *name);
+            let fun = t.funs.iter().find(|f| *f.name == *name);
+            let hides = field.is_some_and(|f| f.is_private) || fun.is_some_and(|f| f.is_private);
+            let home = self.lines.which(t.at.line);
+            if home != here && (t.is_private || hides) {
+                let what = if t.is_private { plain(&t.name) } else { name.into() };
+                return fail(private_in(&what, &self.lines.0[home].0), at);
+            }
+            let Some(next) = field.and_then(|f| self.things.get(&f.ty.as_ref()?.name)) else { break };
+            t = next
+        }
+        Ok(())
+    }
     pub(super) fn fits(&self, want: &Ty, got: &Ty, at: At, what: &str) -> Res<()> {
         let ok = want == got
             || match (want, got) {
@@ -141,17 +169,14 @@ impl<'a> Checker<'a> {
             && !self.things[g].is_part
         {
             let k = self.kinds.iter().position(|k| k == g).expect("kind");
-            return match self.has.get(w).into_iter().flatten().find(|h| h.0 == k) {
-                Some((_, p)) => fail(
-                    format!(
-                        "{what} needs {}, but this is {}. Hand over its {}",
-                        one(w),
-                        one(g),
-                        p.trim_end_matches('.')
-                    ),
-                    at,
-                ),
-                None => fail(format!("{what} needs {}, but this is {}, and that has none", one(w), one(g)), at),
+            let both = format!("{what} needs {}, but this is {}", one(w), one(g));
+            let Some((_, path)) = self.has.get(w).into_iter().flatten().find(|h| h.0 == k) else {
+                return fail(format!("{both}, and that has none"), at);
+            };
+            let path = path.trim_end_matches('.');
+            return match self.may_use(g, path, at) {
+                Ok(()) => fail(format!("{both}. Hand over its {path}"), at),
+                Err(e) => fail(format!("{both}, and {}", e.message), at),
             };
         }
         fail(format!("{what} needs {}, but this is {}", want.show(), got.show()), at)

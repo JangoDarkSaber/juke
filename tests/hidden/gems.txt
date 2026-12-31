@@ -1,0 +1,57 @@
+# What the objects and parts of examples/gems/gems.jk use of each other: a name, and whoever else has it in their code.
+#
+# It does not come from the compiler's own idea of what is private. Each of the 101 names was given another one in its own
+# object or part, and wherever the game did not compile then, somebody else had used the old one.
+
+Game: Foe Hero Shot
+Game.width: Hero
+Game.height: Hero
+Game.input: Hero
+Game.hero: Foe
+Game.playing: Hero
+Game.score: Foe Hero
+Game.finish: Hero
+Game.is_far_outside: Shot
+Hero: Archer Arrow Foe Game Gem Wolf
+Hero.pull: Gem
+Hero.body: Wolf Archer Gem
+Hero.health: Wolf Arrow
+Hero.game: Game
+Hero.is_playing: Gem
+Hero.dash: Game
+Wolf: Game
+Wolf.foe: Game
+Archer: Game
+Archer.foe: Game
+Bolt: Hero
+Bolt.shot: Hero
+Arrow: Archer
+Arrow.shot: Archer
+Gem: Foe Hero
+Foe: Archer Bolt Game Hero Wolf
+Foe.speed: Wolf Archer
+Foe.lives: Wolf Archer
+Foe.body: Hero Wolf Archer
+Foe.game: Archer
+Foe.hero: Wolf Archer
+Foe.busy: Wolf Archer
+Foe.stunned: Wolf Archer
+Foe.join: Game
+Foe.is_free: Wolf Archer
+Foe.walk: Wolf Archer
+Foe.hurt: Hero Bolt
+Foe.stun: Hero
+Health: Foe Hero
+Health.most: Hero Foe
+Health.left: Hero Foe
+Health.safe: Hero
+Health.hurt: Foe Wolf Arrow
+Shot: Arrow Bolt Game
+Shot.speed: Bolt Arrow
+Shot.prop: Game
+Shot.throw: Hero Archer
+Shot.fly: Bolt Arrow
+Prop: Foe Game Gem Hero Shot
+Prop.leave: Game
+Dice: Game
+Dice.roll: Game

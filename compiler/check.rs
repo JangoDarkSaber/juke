@@ -4,7 +4,7 @@
 //! that needs is next to it, in `check/`. `types` knows what a value is, `places` where it is kept, `library` what Juke
 //! brings with it, and `here` who is certain to be there. `statements` and `expressions` go through the code, and write
 //! the form. `alone` looks after the parts that no object has.
-use crate::files::{Files, Game, in_order};
+use crate::files::{Files, Game, Lines, in_order};
 use crate::ir::{self, First, Place, Role};
 use crate::names::plain;
 use crate::room::{DEEPEST, with_room};
@@ -49,6 +49,8 @@ struct Known {
 }
 struct Checker<'a> {
     things: BTreeMap<Name, &'a Thing>,
+    /// Which file each line is in. What is private can only be used there. See `may_use` in types.rs.
+    lines: &'a Lines,
     kinds: Vec<Name>,
     fields: BTreeMap<(usize, String), Known>,
     /// Which objects have a part, and under which name.
@@ -150,7 +152,7 @@ pub fn library(files: impl Into<Files>) -> Res<ir::Program> {
 }
 fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
     let Game { tree, lines, names, scopes } = in_order(files)?;
-    let done = look_through(&tree).and_then(|p| {
+    let done = look_through(&tree, &lines).and_then(|p| {
         if p.kinds.is_empty() && (is_game || tree.is_empty()) {
             // half-saved files look like this, and taking one would empty the level
             let all = if files.0.len() > 1 { "game" } else { "file" };
@@ -166,9 +168,10 @@ fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
         }
     }
 }
-fn look_through(tree: &[Thing]) -> Res<ir::Program> {
+fn look_through(tree: &[Thing], lines: &Lines) -> Res<ir::Program> {
     let mut c = Checker {
         things: BTreeMap::new(),
+        lines,
         kinds: vec![],
         fields: BTreeMap::new(),
         has: BTreeMap::new(),

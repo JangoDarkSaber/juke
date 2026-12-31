@@ -14,14 +14,13 @@
 
 **Decided:** a module is one `.jk` file. There are no header files, and nothing is written down twice to declare it. What a file keeps to itself, it says in the file itself.
 
-**The first five steps are done.** A program that goes too deep has a message, and the compiler and the runtime are compared. A game can be written in several files, and the main file decides who acts first: see [the specification](specification.md#several-files). The checker is in several files as well, so that the next steps have room. A part is checked even if no object has it, so a library can have more than a game uses. And two files can have [the same name](specification.md#two-files-one-name) for something, so a library does not have to know what else is in a game.
+**The first six steps are done.** A program that goes too deep has a message, and the compiler and the runtime are compared. A game can be written in several files, and the main file decides who acts first: see [the specification](specification.md#several-files). The checker is in several files as well, so that the next steps have room. A part is checked even if no object has it, so a library can have more than a game uses. Two files can have [the same name](specification.md#two-files-one-name) for something, so a library does not have to know what else is in a game. And a file can keep something [to itself](specification.md#public-and-private), so it can change without breaking the code of others.
 
-These are left, in this order. Each step is at least one change of its own, and [the architecture review](architecture-review.md) has the reasons.
+This one is left. It is at least one change of its own, and [the architecture review](architecture-review.md) has the reasons.
 
 | Step | What it brings | What has to be settled first |
 | --- | --- | --- |
-| **6. Public and private** | A file can keep something to itself | What a file promises to those who use it |
-| **7. Reusable local libraries** | Several games can use the same files | Where they are, and how a game names them. And whether a recorded game still fits if a library gets something new that the game does not use: today it [does not](../compiler/identity.md#what-makes-another-program-of-it) |
+| **7. Reusable local libraries** | Several games can use the same files | Where they are, and how a game names them. Whether a recorded game still fits if a library gets something new that the game does not use: today it [does not](../compiler/identity.md#what-makes-another-program-of-it). And how a library in several files keeps something to itself: what its files show each other, a game can use as well |
 
 After these, and without an order yet:
 
@@ -36,6 +35,7 @@ After these, and without an order yet:
 
 - Handing a list, or a part that a list keeps, to a function. Who owns it, who may change it and how long it lasts has to be settled before. The same rules will say whether a name for a place in a list has to be refused once the list has been cleared and filled again. For now it means whatever is there.
 - Lists that start with something in them, and taking one part out of the middle of a list.
+- Fields that others can read and not change. Now they can do both, or neither if the field is [private](specification.md#public-and-private). This is only an idea so far, and nothing about it is decided. One number speaks for it: in the gem game, objects and parts use 19 fields of each other, and set only one of them.
 - Live edits that rename a field, or turn one type into another.
 - `needs` with a condition, such as "as long as I am not stunned".
 - Text that is put together from other text and numbers.

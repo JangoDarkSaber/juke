@@ -93,14 +93,16 @@ impl Bytes<'_> {
         self.which(x.is_some() as u8);
         x.iter().for_each(|x| one(self, x))
     }
-    fn thing(&mut self, Thing { name, called: _, is_part, tuning, fields, funs, at: _ }: &Thing) {
+    // Whether something is private only decides which code compiles. If a name comes to mean somebody else because of it, that
+    // is in here: names.rs has settled who everybody is before
+    fn thing(&mut self, Thing { name, called: _, is_part, is_private: _, tuning, fields, funs, at: _ }: &Thing) {
         self.which(if *is_part { 2 } else { 1 });
         self.somebody(name);
         self.list(tuning, Self::field);
         self.list(fields, Self::field);
         self.list(funs, Self::fun)
     }
-    fn field(&mut self, Field { name, ty, value, given, at: _ }: &Field) {
+    fn field(&mut self, Field { name, is_private: _, ty, value, given, at: _ }: &Field) {
         self.text(name);
         self.maybe(ty, Self::ty);
         self.maybe(value, Self::expr);
@@ -115,7 +117,7 @@ impl Bytes<'_> {
         self.which(*maybe as u8);
         self.which(*list as u8)
     }
-    fn fun(&mut self, Fun { kind, name, params, body, at: _ }: &Fun) {
+    fn fun(&mut self, Fun { kind, name, is_private: _, params, body, at: _ }: &Fun) {
         self.which(match kind {
             FunKind::On => 1,
             FunKind::Task => 2,

@@ -1,4 +1,5 @@
 //! Divides a game at random into several files, so that it stays the same game.
+#![allow(dead_code)] // not every test needs all of it
 use juke::{Files, check::check};
 
 pub struct Rng(pub u64);

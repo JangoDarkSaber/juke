@@ -7,7 +7,10 @@
 //!
 //! replay.txt is the same game from before programs had the numbers in compiler/identity.md. It still has to come out, if the
 //! world is told what these programs were called then. Nothing records that one again.
-use juke::{Event, Input, Link, Options, Speed, World};
+use juke::{Event, Files, Input, Link, Options, Speed, World};
+
+mod divide;
+mod hidden;
 
 const GAME: &str = include_str!("replay.jk");
 const EDITS: [(&str, &str); 5] = [
@@ -74,8 +77,13 @@ impl Player {
     }
 }
 fn play(speed: Speed, called: Option<fn(&str) -> u64>) -> String {
-    let mut w = World::new(GAME, Options { speed, called, ..Default::default() })
-        .unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
+    play_with(Options { speed, called, ..Default::default() }, &mut |src| src.into(), 0)
+}
+/// The same, with something to do to each version before the world gets it. If `again` is not 0, it gets the version that runs once
+/// more every so many ticks.
+fn play_with(how: Options, hand_over: &mut dyn FnMut(&str) -> Files, again: u64) -> String {
+    let mut now = GAME.to_string();
+    let mut w = World::new(hand_over(&now), how).unwrap_or_else(|e| panic!("line {}: {}", e.line, e.message));
     let mut p = Player(0x5eed_0fa1_17e5);
     let (mut runners, mut guards): (Vec<Link>, Vec<Link>) = (vec![], vec![]);
     let mut out = String::from("tick state moves\n");
@@ -98,10 +106,18 @@ fn play(speed: Speed, called: Option<fn(&str) -> u64>) -> String {
             6 if p.below(4) == 0 => {
                 let chosen = p.below(1 << EDITS.len());
                 // some are refused, because a task is still using what they take away
-                let _ = w.reload(&edited(chosen));
+                let next = edited(chosen);
+                if w.reload(hand_over(&next)).is_ok() {
+                    now = next
+                }
             }
             7 if w.all("Pod").len() < 3 => assert!(w.spawn("Pod", "P", t).is_some()),
             _ => {}
+        }
+        if again > 0 && t % again == 0 {
+            let versions = w.kept().versions;
+            w.reload(hand_over(&now)).unwrap_or_else(|e| panic!("tick {t}: {e:?}"));
+            assert_eq!(w.kept().versions, versions, "tick {t}: the same program was taken for another one")
         }
         for g in &guards {
             if p.below(40) == 0 && !runners.is_empty() {
@@ -181,4 +197,37 @@ fn a_game_from_before_goes_the_same_way() {
     let now = include_str!("replay-ids-1.txt");
     assert_eq!(without_state(recorded), without_state(now));
     assert!(recorded.lines().zip(now.lines()).skip(1).take(30).all(|(a, b)| a != b), "the numbers are other ones")
+}
+
+/// The same recording once more. Now every object and part has a file of its own, and hides what no other file uses. With every
+/// edit, and once more in between, other names are private. If a world noticed anything of that, it would come to other numbers.
+#[test]
+fn no_recording_knows_what_is_private() {
+    use divide::{Rng, things};
+    use hidden::{Uses, hide, names};
+    let (mut rng, uses) = (Rng(0x2545_f491_4f6c_dd1d), Uses::read(include_str!("hidden/replay.txt")));
+    let files = |src: &str| {
+        let is_first = |l: &&str| l.starts_with("object ") || l.starts_with("part ");
+        let name = |t: &String| t.lines().find(is_first).unwrap().split(' ').nth(1).unwrap().to_lowercase();
+        let all: Vec<(String, String)> = things(src).iter().map(|t| (name(t), t.clone())).collect();
+        let uses = |but: &str| all.iter().filter(|f| f.0 != but).map(|f| format!("use {}\n", f.0)).collect::<String>();
+        let main = ("main.jk".to_string(), uses(""));
+        Files([main].into_iter().chain(all.iter().map(|(n, t)| (format!("{n}.jk"), uses(n) + t))).collect())
+    };
+    let (mut hidden, mut most) = (0, 0);
+    let mut hand_over = |src: &str| {
+        let open = files(src);
+        let chosen: Vec<String> =
+            names(&open).into_iter().filter(|n| rng.below(3) > 0 && !uses.elsewhere(&open, n)).collect();
+        (hidden, most) = (hidden + chosen.len(), most.max(chosen.len()));
+        hide(&open, &chosen)
+    };
+    let now = play_with(Options::default(), &mut hand_over, 150);
+    // an error that keeps happening is told once more after every edit, whatever is in it
+    let without = |text: &str| {
+        let (start, errors) = text.rsplit_once(" messages, ").unwrap();
+        format!("{start}{}", errors.split_once(' ').unwrap().1)
+    };
+    same(&without(&now), &without(include_str!("replay-ids-1.txt")), "in files that hide something");
+    assert!(hidden > 500 && most > 20, "{hidden} names, and {most} at once")
 }

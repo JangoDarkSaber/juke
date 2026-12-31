@@ -165,6 +165,9 @@ pub struct Type {
 #[derive(Clone, Debug)]
 pub struct Field {
     pub name: Name,
+    /// Only the file that it is in can use it. The same goes for functions, tasks, objects and parts. This decides which code
+    /// compiles, and never what a game does, as long as every name means who it did.
+    pub is_private: bool,
     pub ty: Option<Type>,
     pub value: Option<Expr>,
     /// Tuning values for this one use of a part, as in `Health(max: 60)`.
@@ -181,6 +184,7 @@ pub enum FunKind {
 pub struct Fun {
     pub kind: FunKind,
     pub name: Name,
+    pub is_private: bool,
     pub params: Vec<(Name, Type)>,
     pub body: Vec<Stmt>,
     pub at: At,
@@ -193,6 +197,7 @@ pub struct Thing {
     /// or the main file gives another one. See names.rs.
     pub called: Name,
     pub is_part: bool,
+    pub is_private: bool,
     pub tuning: Vec<Field>,
     pub fields: Vec<Field>,
     pub funs: Vec<Fun>,
@@ -248,7 +253,8 @@ pub fn file(src: &str, before: u32) -> Res<Text> {
             return Ok(Text { all, named: p.named, aliases: p.aliases });
         }
         let at = p.at();
-        // it only means something here, so everywhere else it is a name like any other. The same goes for `with` and `as`
+        // it only means something here, so everywhere else it is a name like any other. The same goes for `with`, `as` and
+        // `private`
         all.push(if p.take("use") { Top::Use(p.uses()?, at) } else { Top::Thing(p.thing()?) })
     }
 }
@@ -377,22 +383,35 @@ impl Parser {
         self.named.push((name.clone(), at));
         Ok(Type { name, maybe: self.take("?"), list, at })
     }
+    /// Whether `private` stands in front of a name here. It is no reserved word, so something can be called that as well: then
+    /// `:`, `=` or a bracket follows.
+    fn private(&mut self) -> bool {
+        self.is("private") && matches!(self.toks[self.i + 1].0, Tok::Name(_)) && self.take("private")
+    }
     fn thing(&mut self) -> Res<Thing> {
+        let is_private = self.take("private");
         let at = self.at();
         let is_part = self.take("part");
         if !is_part && !self.take("object") {
-            return fail(format!("a file holds objects and parts, but this is {}", self.found()), at);
+            let what = if is_private { "private belongs in front of" } else { "a file holds" };
+            let and = if is_private { "an object or a part" } else { "objects and parts" };
+            return fail(format!("{what} {and}, but this is {}", self.found()), at);
         }
         let name = self.name()?;
-        let mut t = Thing { called: name.clone(), name, is_part, tuning: vec![], fields: vec![], funs: vec![], at };
+        let (called, tuning, fields, funs) = (name.clone(), vec![], vec![], vec![]);
+        let mut t = Thing { name, called, is_part, is_private, tuning, fields, funs, at };
         self.want("{")?;
         loop {
             self.lines();
+            let is_private = self.private();
             let at = self.at();
             if self.take("}") {
                 let is_part = |n: &Name| t.funs.iter().all(|f| f.name != *n);
                 self.named.extend(self.either.drain(..).filter(|n| is_part(&n.0)));
                 return Ok(t);
+            }
+            if self.is("tuning") && is_private {
+                return fail("private belongs in front of each value in tuning that is to be private", at);
             }
             if self.take("tuning") {
                 self.want("{")?;
@@ -401,10 +420,11 @@ impl Parser {
                     if self.take("}") {
                         break;
                     }
+                    let is_private = self.private();
                     let at = self.at();
                     let name = self.name()?;
                     self.want("=")?;
-                    t.tuning.push(Field { name, ty: None, value: Some(self.expr()?), given: vec![], at });
+                    t.tuning.push(Field { name, is_private, ty: None, value: Some(self.expr()?), given: vec![], at });
                     self.end_of_line()?
                 }
                 continue;
@@ -414,6 +434,9 @@ impl Parser {
                 .find(|k| self.is(k.0) && matches!(self.toks[self.i + 1].0, Tok::Name(_)));
             if let Some((_, kind)) = kind {
                 self.i += 1;
+                if kind == FunKind::On && is_private {
+                    return fail("nobody calls an event by its name, so it cannot be private", at);
+                }
                 let name = self.name()?;
                 let params = if self.take("(") {
                     self.list(")", |p| {
@@ -424,11 +447,11 @@ impl Parser {
                 } else {
                     vec![]
                 };
-                t.funs.push(Fun { kind, name, params, body: self.block()?, at });
+                t.funs.push(Fun { kind, name, is_private, params, body: self.block()?, at });
                 self.end_of_line()?;
                 continue;
             }
-            let mut f = Field { name: self.name()?, ty: None, value: None, given: vec![], at };
+            let mut f = Field { name: self.name()?, is_private, ty: None, value: None, given: vec![], at };
             if self.take(":") {
                 f.ty = Some(self.ty()?);
                 f.given = self.given()?;

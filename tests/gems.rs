@@ -5,6 +5,7 @@
 use juke::{Event, Files, Input, Link, Options, Speed, Value, World};
 
 mod divide;
+mod hidden;
 
 const GAME: &str = include_str!("../examples/gems/gems.jk");
 const KINDS: [&str; 7] = ["Game", "Hero", "Wolf", "Archer", "Bolt", "Arrow", "Gem"];
@@ -248,14 +249,21 @@ fn two_recorded_evenings_go_the_same_way_on_every_machine() {
     assert_eq!(recorded, quick, "compiled for editing");
     assert_eq!(recorded, evenings(GAME, Speed::Play, None), "compiled for playing");
 }
-/// Whoever divides the game into files has not changed it, so the recording of the game in one file is one of this as well.
+/// Whoever divides the game into files has not changed it, so the recording of the game in one file is one of this as well. It
+/// does not matter either whether these files hide what no other one uses.
 #[test]
 fn in_several_files_it_is_the_same_game() {
     let recorded = include_str!("../examples/gems/recorded-ids-1.txt");
+    let uses = hidden::Uses::read(include_str!("hidden/gems.txt"));
     let mut rng = divide::Rng(0x1234_5678_9abc_def1);
-    for speed in [Speed::Edit, Speed::Play] {
-        let files = divide::divided(GAME, &mut rng);
+    for (speed, hides) in [(Speed::Edit, false), (Speed::Play, true)] {
+        let mut files = divide::divided(GAME, &mut rng);
         assert!(files.0.len() > 3, "{files:?}");
+        if hides {
+            let all = hidden::names(&files).into_iter().filter(|n| !uses.elsewhere(&files, n)).collect::<Vec<_>>();
+            assert!(all.len() > 40, "{all:?}");
+            files = hidden::hide(&files, &all)
+        }
         assert_eq!(recorded, evenings(&files, speed, None), "{files:?}")
     }
 }

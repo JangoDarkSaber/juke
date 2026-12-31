@@ -310,6 +310,83 @@ static int several_files(void) {
     EXPECT(juke_use_at(NULL, 4, 0, name, 8), JUKE_BAD_ARGUMENT);
     return bad;
 }
+/* What a file keeps to itself is a matter for code. A host finds all of it, as if that word were not there: objects, fields,
+ * lists and tuning. */
+#define WAND(hide) "use game\npart Wand {\n  tuning { " hide "most = 2 }\n  " hide "made = 0\n  " hide "lit: bool\n  " hide "bits: list of Bit\n" \
+    "  function cast() { if made < most { spark() } }\n  " hide "function spark() {\n    made += 1\n    lit = true\n" \
+    "    bits.add(Bit(size: made))\n    let new = make Spark\n    new.glow.left = made\n  }\n}\n" \
+    hide "part Bit { size = 0 }\npart Glow { left = 0 }\n" \
+    hide "object Spark {\n  tuning { " hide "heat = 3 }\n  " hide "glow: Glow\n  " hide "body: Body(radius: 0.5m)\n}\n"
+static int private_things(void) {
+    int bad = 0;
+    juke_world *w = NULL;
+    juke_diagnostic why;
+    juke_handle game, spark;
+    const juke_object *o;
+    const juke_event *e;
+    const float *x, *at[3], new[1] = { 7 };
+    size_t which = 9, k;
+    float v;
+    uint32_t own;
+    static const char main_file[] = "use fire\nuse wand with Spark as MagicSpark\nobject Game {\n  wand: Wand\n  n = 0\n  on update { wand.cast() }\n}\n";
+    static const char reads[] = "use fire\nuse wand with Spark as MagicSpark\nobject Game {\n  wand: Wand\n  n = 0\n  on update { n = wand.made }\n}\n";
+    static const char makes[] = "use fire\nuse wand with Spark as MagicSpark\nobject Game {\n  wand: Wand\n  n = 0\n  on update { make MagicSpark }\n}\n";
+    static const char hidden[] = WAND("private "), open[] = WAND("");
+    juke_file files[] = { FILE_OF("game.jk", main_file), FILE_OF("fire.jk", "object Spark { n = 1 }"), FILE_OF("wand.jk", hidden) };
+    EXPECT(juke_open_files(files, 3, NULL, &w, &which, &why), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("Game"), TEXT("Game"), 1, &game), JUKE_OK);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    EXPECT(juke_events(w, &e, &k), JUKE_OK);
+    EXPECT(k == 1 && e[0].what == JUKE_MADE && !strcmp(e[0].text, "MagicSpark"), 1);
+    EXPECT(juke_tick(w, NULL, 0) || juke_tick(w, NULL, 0), JUKE_OK);
+    /* fields, a list of private parts, and everybody of a private kind */
+    EXPECT(number(w, game, "wand.made"), 2);
+    EXPECT(number(w, game, "wand.lit"), 1);
+    EXPECT(juke_list(w, game, TEXT("wand.bits.size"), &x, &k), JUKE_OK);
+    EXPECT(k == 2 && x[0] == 1 && x[1] == 2, 1);
+    EXPECT(juke_set_list(w, game, TEXT("wand.bits.size"), new, 1), JUKE_OK);
+    EXPECT(juke_numbers(w, TEXT("MagicSpark"), TEXT("glow.left"), &x, &k), JUKE_OK);
+    EXPECT(k == 2 && x[0] == 1 && x[1] == 2, 1);
+    EXPECT(juke_places(w, TEXT("MagicSpark"), at, &k), JUKE_OK);
+    EXPECT(k, 2);
+    EXPECT(juke_radii(w, TEXT("MagicSpark"), &x, &k), JUKE_OK);
+    EXPECT(k == 2 && x[0] == 0.5f, 1);
+    EXPECT(juke_objects(w, TEXT("Spark"), &o, &k), JUKE_OK); /* that is the other one */
+    EXPECT(k, 0);
+    EXPECT(juke_spawn(w, TEXT("MagicSpark"), TEXT("one more"), 5, &spark), JUKE_OK);
+    EXPECT(juke_set(w, spark, TEXT("glow.left"), 9), JUKE_OK);
+    EXPECT(number(w, spark, "glow.left"), 9);
+    /* tuning: all of it is there to be shown, and to be changed */
+    int found = 0;
+    for (size_t i = 0; i < juke_tuning_count(w); i++) {
+        juke_tuning t;
+        EXPECT(juke_tuning_at(w, i, &t), JUKE_OK);
+        found += !strcmp(t.name, "wand.most") + !strcmp(t.name, "heat");
+    }
+    EXPECT(found, 2);
+    EXPECT(juke_set_override(w, spark, TEXT("heat"), 4), JUKE_OK);
+    EXPECT(juke_get_tuning(w, spark, TEXT("heat"), &v, &own), JUKE_OK);
+    EXPECT(v == 4 && own == 1, 1);
+    EXPECT(juke_set_override(w, game, TEXT("wand.most"), 3), JUKE_OK);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    EXPECT(number(w, game, "wand.made"), 3);
+    /* it is the same program whether the word is there or not, and nothing has happened after an edit that is turned down */
+    const uint64_t before = juke_state_hash(w);
+    files[2] = (juke_file)FILE_OF("wand.jk", open);
+    EXPECT(juke_reload_files(w, files, 3, &which, &why), JUKE_OK);
+    EXPECT(juke_state_hash(w) == before, 1);
+    files[2] = (juke_file)FILE_OF("wand.jk", hidden);
+    EXPECT(juke_reload_files(w, files, 3, &which, &why), JUKE_OK);
+    files[0] = (juke_file)FILE_OF("game.jk", reads);
+    EXPECT(juke_reload_files(w, files, 3, &which, &why), JUKE_BAD_CODE);
+    EXPECT(which == 0 && why.line == 6 && !strcmp(why.message, "made is private in wand.jk, so only that file can use it"), 1);
+    files[0] = (juke_file)FILE_OF("game.jk", makes);
+    EXPECT(juke_check_files(files, 3, &which, &why), JUKE_BAD_CODE);
+    EXPECT(which == 0 && why.line == 6 && !strncmp(why.message, "MagicSpark is only a name for the host. ", 40), 1);
+    EXPECT(juke_state_hash(w) == before, 1);
+    juke_world_destroy(w);
+    return bad;
+}
 static size_t file(const char *path, char *into, size_t room) {
     FILE *f = path ? fopen(path, "rb") : NULL;
     if (!f) return 0;
@@ -321,7 +398,7 @@ int main(int argc, char **argv) {
     static char player[1 << 16], game[1 << 16];
     const size_t n = file(argc > 2 ? argv[1] : NULL, player, sizeof player), m = file(argc > 2 ? argv[2] : NULL, game, sizeof game);
     if (!n || !m) return fprintf(stderr, "misuse examples/player.jk examples/gems/gems.jk\n"), 2;
-    const int bad = one_player(player, n) + whole_game(game, m) + lists() + several_files();
+    const int bad = one_player(player, n) + whole_game(game, m) + lists() + several_files() + private_things();
     puts(bad ? "FAILED" : "Every wrong call through juke.h was refused.");
     return bad != 0;
 }

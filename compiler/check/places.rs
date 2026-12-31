@@ -24,6 +24,7 @@ impl<'a> Checker<'a> {
             if !t.tuning.iter().any(|f| f.name == *n) {
                 return fail(format!("{} has no tuning called {n}", t.name), *at);
             }
+            self.may_use(&t.name, n, *at)?
         }
         for f in &t.tuning {
             let (ty, mut v) = constant(f.value.as_ref().expect("value"), &tuning)?;

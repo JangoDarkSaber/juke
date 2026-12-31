@@ -92,7 +92,7 @@ object Wolf {
 ```
 
 - **`use hero` makes the objects and parts in `hero.jk` known in this file,** and in no other. So every file names what it needs itself, and a reader sees where a name comes from. What `hero.jk` uses is its own business. Two files can use each other.
-- **There is nothing else to write.** No file repeats what is in another one, and nothing has to be exported.
+- **There is nothing else to write.** No file repeats what is in another one, and nothing has to be exported. A file can keep something to itself, and says so with [`private`](#public-and-private).
 - **Files are looked for in the folder of the main file,** whoever names them: `use enemies/wolf` is `enemies/wolf.jk`. The names of files and folders have letters, digits and `_` in them and do not begin with a digit, and small and capital letters differ on every machine. A file that nobody names is not part of the game.
 - **The main file decides the order.** Whatever goes [by the order of the files](#10-time-and-order) goes through the main file from top to bottom, and through each file that it names at the place where it names it. What other files name changes nothing about that. Files that only others name come [after everything in the main file](#files-that-only-others-name).
 - **Two files can have the same name for something.** Whoever needs both [gives one of them another name](#two-files-one-name).
@@ -157,13 +157,77 @@ part Health {
 }
 ```
 
-- **What the file says itself comes first:** its own objects and parts, and the names that it gives. After that comes what is in the files that it uses.
+- **What the file says itself comes first:** its own objects and parts, and the names that it gives. After that comes what is public in the files that it uses.
 - **Juke does not choose.** If two of those files have the name, it is an error to write it, and only then: `Health is in combat.jk and in crops.jk. Give one of them another name, as in "use crops with Health as CropsHealth"`.
 - **The new name takes the place of the old one, in this file and in no other.** It is still the same part or object, so whoever calls it something else can be handed a link to it. The order stays as it was, too.
 - **Several names** follow each other: `use crops with Health as PlantHealth, Seed as Corn`.
 - **A new name has to be free:** it cannot be the name of something in this file, of something else that this file gives a name, or of a type that Juke brings with it.
 
 **The main file also decides what the [world outside](#18-the-world-outside) calls an object.** That is the name that it gives, or else the name of the object itself. No two objects can be called the same there. So if there is a `Door` in two files, the main file says `use dungeon with Door as DungeonDoor`, and otherwise the game does not compile. Messages from a running game call it that as well. What other files call an object is their own business, and nobody outside asks for a part.
+
+#### Public and private
+
+Everything in a file is public: whoever uses the file can use all of it. What has `private` in front can only be used by the code in the file itself.
+
+```juke
+// garden.jk
+use crops
+
+object Pumpkin {
+    plant: Plant
+    ripe: bool
+
+    on update {
+        plant.grow()
+        if plant.height > 3 { ripe = true }
+    }
+}
+```
+
+```juke
+// crops.jk
+part Plant {
+    tuning { private thirst = 0.5 }
+    height = 0
+    private water = 10
+    roots: Roots
+
+    function pour(liters: number) { water += liters }
+    function grow() {
+        if drink() { height += dt / 1s }
+    }
+    private function drink() {
+        if water <= 0 { return false }
+        water -= thirst * dt / 1s
+        return true
+    }
+}
+private part Roots { depth = 1 }
+```
+
+If `garden.jk` said `plant.water = 5`, the game would not compile: `water is private in crops.jk, so only that file can use it`.
+
+- **It can stand in front of an object, a part, a field, a tuning value, a function or a task,** in the same line. An event has no name that anybody could use, so it cannot be private.
+- **Only code in the same file can use it.** That is reading and changing, calling, starting and stopping, making one, and giving it a value by its name, as in `Plant(thirst: 1)`. It does not matter which object the code belongs to, or whether the file is the main file.
+- **What is in something private is private too.** Nobody else can use `plant.roots.depth`, although `roots` is public.
+- **Others can have the same name for something.** A private name is not known to them, so it never makes one unclear.
+- **By itself, it never changes what a game does.** As long as every name still means who it did, the game is the same program with it or without it, with the same [number](#17-the-same-on-every-machine). So it can come and go while the game runs. But if one file hides a name and another one shows it, that name can mean somebody else from then on. That is another program, and a running game treats it [like any other edit](#16-live-edits-and-tuning).
+- **The [world outside](#18-the-world-outside) sees everything,** also what is private.
+
+**Something private can come into the hands of others:** out of a public field, a link, a list, or as what a function gives back. That is allowed, and it opens nothing. What code can do with it depends on what it is, and not on how the code has come to it:
+
+| With something of a private type, another file can | It cannot |
+| --- | --- |
+| Keep it in a local, as in `let some = plant.roots` | Write the type. So it has no field, no parameter and no list for it |
+| Ask whether somebody is there, with `if` and `needs`, and compare it with `==` | Use anything in it: fields, tuning, functions and tasks |
+| Hand it back: to a function of that file, or into a public field that is a link | Make, change, copy or destroy one |
+| Count a list of them, and go through it. In a list of private objects are only links, so it can also be changed | Change a list of private parts. They belong to their list, so that would make them or throw them away |
+
+**A public part is found wherever it is.** `all(Health)`, `on touch(prey: Health)` and a link to a `Health` go by the part, and not by the name of a field. So they find a `Health` in a private field too, and that of a private object. Whoever finds it can use it like every other one, and that includes destroying who has it. If nobody else should find a part, the part itself has to be private. So it is never a secret which public parts somebody has: if an object has [the same one twice](#5-parts), code that asks for that part is unclear, also if both are in private fields.
+
+**The world outside needs a name for a private object as well.** If two objects would be called the same there, the main file gives one of them [another name](#two-files-one-name), also if that one is private: `use dungeon with Door as DungeonDoor`. Then this name is only for the world outside. Code cannot use it, not in the main file either, and the main file cannot call anything else that. No other file can give a private object another name, and nobody can give one to a private part.
+
+`private` is no reserved word. Wherever it does not stand in front of one of these names, it is a name itself, so a field can be called `private`.
 
 ## 3. Types and units
 
@@ -677,6 +741,7 @@ New code can replace the old one between two ticks. It is checked first, and goe
 | Other code | Everything that begins from now on uses it. Tasks that are running finish with the code that they began with |
 | Only other comments, spaces or blank lines | It is the same program. Everything goes on, running tasks too, and messages name the lines as they are now |
 | Something [is in another file now](#who-is-who), or a file has another name | The same, if the order has stayed. Messages name the files as they are now |
+| Something else is [private](#public-and-private) | The same, if every name still means who it did. If another file uses what is private now, the edit does not compile. If one file hides a name and another one shows it, the name can mean [somebody else](#who-is-who) from then on, and that is other code |
 | Another name that a file [gives](#two-files-one-name) to a part or an object | The same. But the world outside goes by the names that the main file gives to objects, so another one there is refused as long as one of them is in the level |
 | An object under a name that the world outside knew for another one | Refused |
 | Another tuning value | Counts at once, for everyone without a value of their own |
@@ -695,7 +760,7 @@ If only a running task is in the way, the message says so, and the same edit goe
 
 An object or a part is the same one as before if it has the same name in the same file, whatever is written in it now. With another name there, it is somebody else.
 
-It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: one had this name before, one has it now, and everything in it is as it was. Spaces and comments do not count, and what another file calls somebody does not either. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that.
+It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: one had this name before, one has it now, and everything in it is as it was. Spaces and comments do not count. Neither does what another file calls somebody, or whether something is private. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that.
 
 It can be taken out as well, and come back to the same file later. If nobody else has had its name since the game began, it is the same one. Otherwise everything in it has to be as it was, because another one could be in its place.
 
@@ -715,7 +780,7 @@ When Juke loads or edits a game, works out the length of a tick, or runs one, it
 
 A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits, whatever they have been through before. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
 
-For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines, and the line and the file in which something stands do not, and neither does a name that a file [gives to somebody else](#two-files-one-name), unless the main file gives it to an object. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
+For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines, and the line and the file in which something stands do not, and neither does a name that a file [gives to somebody else](#two-files-one-name), unless the main file gives it to an object. Whether something is [private](#public-and-private) does not either. But whom a name means does: if the same text means somebody else because of that, it is another program. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
 
 ## 18. The world outside
 
@@ -731,20 +796,20 @@ The host hears of a step only when it is over. Juke never calls the host.
 
 A message names the line, and the file if the game has several: `Wolf.update stopped at line 9 of enemies/wolf.jk`.
 
-From outside, an object has the name that [the main file](#two-files-one-name) has for it, and a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`.
+From outside, an object has the name that [the main file](#two-files-one-name) has for it, and a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`. It does not matter whether something is [private](#public-and-private). That is between files, and from outside, everything can be read, changed, tuned and made as if the word were not there.
 
 ## 19. Grammar
 
-`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `use`, `with`, `as`, `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. After a dot or `use`, every word is only a name, as in `pause.start(1s)`.
+`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `use`, `with`, `as`, `private`, `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. `private` and what it stands in front of are in the same line. After a dot or `use`, every word is only a name, as in `pause.start(1s)`.
 
 ```
-file       = { use | object | part } .
+file       = { use | [ "private" ] ( object | part ) } .
 use        = "use" name { "/" name } [ "with" other { "," other } ] LINE .
 other      = name "as" name .
 object     = "object" name "{" { member } "}" .
 part       = "part" name "{" { member } "}" .
-member     = tuning | field | event | task | function .
-tuning     = "tuning" "{" { name "=" expression LINE } "}" .
+member     = tuning | event | [ "private" ] ( field | task | function ) .
+tuning     = "tuning" "{" { [ "private" ] name "=" expression LINE } "}" .
 field      = name ":" type [ values ] [ "=" expression ] LINE
            | name "=" expression LINE .
 type       = [ "list" "of" ] name [ "?" ] .
@@ -788,4 +853,4 @@ The last thing in a block needs no `LINE` before `}`. Code can be nested 100 dee
 
 ## 20. What is not in the language
 
-So that nobody looks for it here: `public` and `private`, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.
+So that nobody looks for it here: a word for what is public, fields that others can read and not change, names that only the files of one library know, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.

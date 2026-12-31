@@ -1,0 +1,21 @@
+# What the objects and parts of tests/replay.jk use of each other: a name, and whoever else has it in their code.
+#
+# It does not come from the compiler's own idea of what is private. Each of the 42 names was given another one in its own
+# object or part, and wherever the game did not compile then, somebody else had used the old one.
+
+Health: Guard Runner
+Health.max: Runner
+Health.amount: Runner
+Health.speed: Runner Guard
+Health.stunned: Runner Guard
+Health.hurt: Guard
+Health.regain: Runner
+Runner: Guard
+Runner.health: Guard
+Pod: Spark
+Pod.body: Spark
+Spark: Pod
+Spark.body: Pod
+Spark.home: Pod
+Spark.rest: Pod
+Spark.heat: Pod

@@ -325,3 +325,66 @@ cd cc cc 3d                          0.1
 03 01 00 00 00 69 01 04 03 04 00 00 00 62 6f 64 79 05 00 00 00 70 6c 61
 63 65 0e 09 03 00 00 00 47 65 6d 00 00 00 00 00
 = 53587c752abaeed5
+
+# `private` in front of a name is not in the bytes. Where it is a name itself, it is there like every other one.
+> private part Purse {
+>     private coins = 3
+> }
+> object Shop {
+>     tuning { private price = 2 }
+>     private purse: Purse
+>     private = 1
+>     private function sell() { private += price }
+> }
+6a 75 6b 65                          juke
+01 00 00 00                          version 1
+02 00 00 00                          things: 2
+02                                   part
+05 00 00 00 50 75 72 73 65           called Purse
+00 00 00 00                          tuning values: 0
+01 00 00 00                          fields: 1
+05 00 00 00 63 6f 69 6e 73           called coins
+00                                   no type
+01                                   a value
+01                                   number
+00 00 40 40                          3
+00 00                                metres to the 0, seconds to the 0
+00 00 00 00                          given values: 0
+00 00 00 00                          functions: 0
+01                                   object
+04 00 00 00 53 68 6f 70              called Shop
+01 00 00 00                          tuning values: 1
+05 00 00 00 70 72 69 63 65           called price
+00                                   no type
+01                                   a value
+01                                   number
+00 00 00 40                          2
+00 00                                metres to the 0, seconds to the 0
+00 00 00 00                          given values: 0
+02 00 00 00                          fields: 2
+05 00 00 00 70 75 72 73 65           called purse
+01                                   a type
+05 00 00 00 50 75 72 73 65           type Purse
+00                                   is there
+00                                   no list
+00                                   no value
+00 00 00 00                          given values: 0
+07 00 00 00 70 72 69 76 61 74 65     called private
+00                                   no type
+01                                   a value
+01                                   number
+00 00 80 3f                          1
+00 00                                metres to the 0, seconds to the 0
+00 00 00 00                          given values: 0
+01 00 00 00                          functions: 1
+03                                   function
+04 00 00 00 73 65 6c 6c              called sell
+00 00 00 00                          parameters: 0
+01 00 00 00                          statements: 1
+02                                   change
+03                                   name
+07 00 00 00 70 72 69 76 61 74 65     is private
+02 00 00 00 2b 3d                    sign +=
+03                                   name
+05 00 00 00 70 72 69 63 65           is price
+= 81c51fb2b7427190

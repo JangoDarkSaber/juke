@@ -112,11 +112,12 @@ impl Reader<'_> {
         };
         let name = self.text();
         let [tuning, fields] = [(); 2].map(|_| self.list(Self::field));
-        Thing { called: name.clone(), name, is_part, tuning, fields, funs: self.list(Self::fun), at: AT }
+        let (called, funs) = (name.clone(), self.list(Self::fun));
+        Thing { name, called, is_part, is_private: false, tuning, fields, funs, at: AT }
     }
     fn field(&mut self) -> Field {
         let (name, ty, value) = (self.text(), self.maybe(Self::ty), self.maybe(Self::expr));
-        Field { name, ty, value, given: self.list(Self::given), at: AT }
+        Field { name, is_private: false, ty, value, given: self.list(Self::given), at: AT }
     }
     fn given(&mut self) -> (Name, Expr) {
         (self.text(), self.expr())
@@ -133,7 +134,7 @@ impl Reader<'_> {
         };
         let name = self.text();
         let params = self.list(|r| (r.text(), r.ty()));
-        Fun { kind, name, params, body: self.list(Self::stmt), at: AT }
+        Fun { kind, name, is_private: false, params, body: self.list(Self::stmt), at: AT }
     }
     fn sign(&mut self) -> &'static str {
         self.text().to_string().leak()
@@ -211,10 +212,11 @@ fn without(text: &str, word: &str) -> String {
     parts.for_each(|p| out += p.trim_start_matches(|c: char| c.is_ascii_digit()));
     out
 }
-/// A tree as Rust prints it, without what the bytes leave out: where something stands, how a number is spelled, and the `#3` in
-/// `Health#3`. Nobody else is called the same as the one that has it.
+/// A tree as Rust prints it, without what the bytes leave out: where something stands, how a number is spelled, whether something
+/// is private, and the `#3` in `Health#3`. Nobody else is called the same as the one that has it.
 fn printed(tree: &[Thing]) -> String {
-    let out = without(&without(&without(&format!("{tree:?}"), "line: "), "col: "), "#");
+    let all = format!("{tree:?}").replace("is_private: true", "is_private: false");
+    let out = without(&without(&without(&all, "line: "), "col: "), "#");
     let mut parts = out.split("Num(");
     let mut out = parts.next().unwrap().to_string();
     for p in parts {
@@ -331,6 +333,13 @@ fn what_counts_and_what_does_not() {
         ("{ life.hurt(1.0 + eggs * 2) }", "{\n            life.hurt(1.0 +\n                eggs * 2)\n        }"),
         ("(max: 60)", "(\n        max: 60\n    )"),
         ("tuning { max = 100 }", "\n    tuning {\n\n        max = 100 }"),
+        // what other files may use. Here is only one, and tests/private.rs has several
+        ("part Health", "private part Health"),
+        ("object Fox", "private object Fox"),
+        ("max = 100 }", "private max = 100 }"),
+        ("eggs = 0", "private eggs = 0"),
+        ("life: Health", "private life: Health"),
+        ("function best()", "private function best()"),
     ] {
         assert_eq!(id(&changed(from, to)), id(HEN), "{to}")
     }
@@ -342,6 +351,7 @@ fn what_counts_and_what_does_not() {
         // names, whoever knows them
         ("Health", "Vigor"),
         ("eggs", "count"),
+        ("eggs", "private"),
         ("gap", "gap2"),
         ("(by: number) {\n        left = max(left - by", "(some: number) {\n        left = max(left - some"),
         ("function best()", "function worst()"),
