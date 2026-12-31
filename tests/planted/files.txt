@@ -28,7 +28,7 @@ compiler/files.rs, files::files_that_only_others_name_come_last_and_breadth_firs
 
 Nobody hears in which file somebody is, and what to write
 compiler/names.rs, files::a_file_only_knows_what_it_names
--                (Some(Found::One(_)), _) | (None, []) => continue,
+-                (Some(Found::One(_)), _) => continue,
 +                (Some(Found::One(_)), _) | (None, _) => continue,
 
 An empty file is taken, although somebody is just saving it

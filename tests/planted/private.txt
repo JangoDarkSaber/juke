@@ -1,0 +1,215 @@
+# Mistakes with what a file keeps to itself. tests/planted.rs says how to read and to run them.
+
+Nothing can be called private any more
+compiler/syntax.rs, private::private_is_still_a_name_like_any_other
+-const WORDS: [&str; 23] = [
++const WORDS: [&str; 24] = [
++    "private",
+
+A field that is called private is taken for the word
+compiler/syntax.rs, private::private_is_still_a_name_like_any_other
+-        self.is("private") && matches!(self.toks[self.i + 1].0, Tok::Name(_)) && self.take("private")
++        self.take("private")
+
+The word means nothing in front of an object or a part
+compiler/syntax.rs, private::only_its_own_file_can_use_what_is_private
+-        let is_private = self.take("private");
++        let is_private = self.take("private") && false;
+
+The word means nothing in front of a tuning value
+compiler/syntax.rs, private::only_its_own_file_can_use_what_is_private
+-                    let is_private = self.private();
+-                    let at = self.at();
++                    let is_private = self.private() && false;
++                    let at = self.at();
+
+The word means nothing in front of a field
+compiler/syntax.rs, private::only_its_own_file_can_use_what_is_private
+-            let mut f = Field { name: self.name()?, is_private, ty: None, value: None, given: vec![], at };
++            let mut f = Field { name: self.name()?, is_private: false, ty: None, value: None, given: vec![], at };
+
+The word means nothing in front of a function or a task
+compiler/syntax.rs, private::only_its_own_file_can_use_what_is_private
+-                t.funs.push(Fun { kind, name, is_private, params, body: self.block()?, at });
++                t.funs.push(Fun { kind, name, is_private: false, params, body: self.block()?, at });
+
+An event can be private, and nobody says that this means nothing
+compiler/syntax.rs, private::it_stands_in_front_of_a_name
+-                if kind == FunKind::On && is_private {
++                if kind == FunKind::On && is_private && false {
+
+All tuning can be private at once, and nobody says that this means nothing
+compiler/syntax.rs, private::it_stands_in_front_of_a_name
+-            if self.is("tuning") && is_private {
++            if self.is("tuning") && is_private && false {
+
+Other files know private parts and objects
+compiler/names.rs, private::only_its_own_file_can_use_what_is_private
+-        let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
++        let is_open = |i: &usize| !aliases.contains_key(i);
+
+Any file can give a private object another name, and use it under that
+compiler/names.rs, private::a_private_name_is_never_in_the_way
+-            if tree[i].is_private && (f > 0 || tree[i].is_part) {
++            if tree[i].is_private && tree[i].is_part {
+
+The main file can give a private part another name
+compiler/names.rs, private::a_private_name_is_never_in_the_way
+-            if tree[i].is_private && (f > 0 || tree[i].is_part) {
++            if tree[i].is_private && f > 0 {
+
+The main file cannot say what the host calls a private object
+compiler/names.rs, private::a_name_for_the_host_opens_nothing
+-            if tree[i].is_private && (f > 0 || tree[i].is_part) {
++            if tree[i].is_private {
+
+Code of the main file can use a name that is for the host
+compiler/names.rs, private::a_name_for_the_host_opens_nothing
+-            let is_for_code = home[i] == f || !tree[i].is_private;
++            let is_for_code = home[i] == f || !tree[i].is_private || f == 0;
+
+A name for the host can mean somebody else in code
+compiler/names.rs, private::a_name_for_the_host_opens_nothing
+-            knows.insert(name, if is_for_code { Found::One(i) } else { Found::Host(i) });
++            is_for_code.then(|| knows.insert(name, Found::One(i)));
+
+Advice names a file that keeps it to itself
+compiler/names.rs, private::a_private_name_is_never_in_the_way
+-            let there: Vec<usize> = all.iter().copied().filter(|i| !tree[*i].is_private).collect();
++            let there: Vec<usize> = all.to_vec();
+
+Whoever writes a private name only hears that there is no such type
+compiler/names.rs, private::only_its_own_file_can_use_what_is_private
+-                    Some(i) => hidden(*i),
++                    Some(_) => continue,
+
+Advice changes a name that code needs, instead of one that only the host does
+compiler/names.rs, private::a_name_for_the_host_opens_nothing
+-            let who = if home[i] == 0 || has_one || hides(other) && !hides(i) { other } else { i };
++            let who = if home[i] == 0 || has_one { other } else { i };
+
+Everything in something private is public
+compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
+-            if home != here && (t.is_private || hides) {
++            if home != here && hides {
+
+Nothing in something public is private
+compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
+-            if home != here && (t.is_private || hides) {
++            if home != here && t.is_private {
+
+The main file can use everything
+compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
+-            if home != here && (t.is_private || hides) {
++            if home != here && here > 0 && (t.is_private || hides) {
+
+What is private in the main file can be used everywhere
+compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
+-            if home != here && (t.is_private || hides) {
++            if home != here && home > 0 && (t.is_private || hides) {
+
+Functions and tasks are always public
+compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
+-            let hides = field.is_some_and(|f| f.is_private) || fun.is_some_and(|f| f.is_private);
++            let hides = field.is_some_and(|f| f.is_private) || fun.is_some_and(|f| f.is_private && false);
+
+Whoever hands over an object is told to hand over something private of it
+compiler/check/types.rs, private::a_public_part_is_found_wherever_it_is
+-                Err(e) => fail(format!("{both}, and {}", e.message), at),
++                Err(_) => fail(format!("{both}. Hand over its {path}"), at),
+
+Only the first step on the way to a part is looked at
+compiler/check/types.rs, private::a_public_part_is_found_wherever_it_is
+-            t = next
++            t = next;
++            break
+
+A field of somebody else is read and written without asking
+compiler/check/expressions.rs, private::only_its_own_file_can_use_what_is_private
+-            self.may_use(n, f, at)?
++            _ = self.may_use(n, f, at)
+
+A field of a part in a list is read and written without asking
+compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
+-        if let Ty::Item(n) = self { Some(n) } else { self.who() }
++        self.who()
+
+A function or a task of somebody else is used without asking
+compiler/check/expressions.rs, private::only_its_own_file_can_use_what_is_private
+-                    self.may_use(t, n, f.at)?
++                    _ = self.may_use(t, n, f.at)
+
+Whoever makes an object can give any of its values
+compiler/check/expressions.rs, private::only_its_own_file_can_use_what_is_private
+-            self.may_use(name, n, v.at)?;
++
+
+Whoever makes a part for a list can give any of its values
+compiler/check/expressions.rs, private::only_its_own_file_can_use_what_is_private
+-            self.may_use(n, f, x.at)?;
++
+
+Whoever has a part can give any of its tuning
+compiler/check/places.rs, private::only_its_own_file_can_use_what_is_private
+-            self.may_use(&t.name, n, *at)?
++
+
+A private object can be destroyed from another file
+compiler/check/statements.rs, private::only_its_own_file_can_use_what_is_private
+-                self.may_use(n, "", x.at)?;
++                let _ = n;
+
+A private part in a list can be replaced from another file
+compiler/check/statements.rs, private::only_its_own_file_can_use_what_is_private
+-            self.may_use(n, "", to.at)?;
++
+
+A list of private parts can be changed from another file
+compiler/check/library.rs, private::only_its_own_file_can_use_what_is_private
+-            self.may_use(t, "", at)?
++            _ = self.may_use(t, "", at)
+
+Something private cannot even be compared or handed back
+compiler/check/expressions.rs, private::what_is_private_can_be_kept_and_handed_back
+-            Ty::Part(n) => {
+-                if b.seat.is_item() {
++            Ty::Part(n) => {
++                self.may_use(&n, "", x.at)?;
++                if b.seat.is_item() {
+
+A private field hides a part from those who look for the part
+compiler/check/places.rs, private::a_public_part_is_found_wherever_it_is
+-                self.has.entry(p.name.clone()).or_default().push((k, format!("{full}.")));
++                if !f.is_private {
++                    self.has.entry(p.name.clone()).or_default().push((k, format!("{full}.")));
++                }
+
+A private object is another program than a public one
+compiler/identity.rs, private::hiding_and_showing_goes_unnoticed_in_a_running_game
+-    fn thing(&mut self, Thing { name, called: _, is_part, is_private: _, tuning, fields, funs, at: _ }: &Thing) {
+-        self.which(if *is_part { 2 } else { 1 });
++    fn thing(&mut self, Thing { name, called: _, is_part, is_private, tuning, fields, funs, at: _ }: &Thing) {
++        self.which(if *is_part { 2 } else { 1 } + 2 * *is_private as u8);
+
+A private field makes another program of it
+compiler/identity.rs, private::a_game_is_the_same_whatever_it_hides
+-    fn field(&mut self, Field { name, is_private: _, ty, value, given, at: _ }: &Field) {
+-        self.text(name);
++    fn field(&mut self, Field { name, is_private, ty, value, given, at: _ }: &Field) {
++        self.text(name);
++        self.0.extend(is_private.then_some(1));
+
+A private function makes another program of it
+compiler/identity.rs, private::a_game_is_the_same_whatever_it_hides
+-    fn fun(&mut self, Fun { kind, name, is_private: _, params, body, at: _ }: &Fun) {
++    fn fun(&mut self, Fun { kind, name, is_private, params, body, at: _ }: &Fun) {
++        self.0.extend(is_private.then_some(1));
+
+The number of a program does not say whom a name means if the other one is private
+compiler/names.rs, private::if_two_files_change_places_in_hiding_a_name_means_the_other_one
+-    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
+-        let mut n = 1;
+-        while taken.contains_key(&t.called) {
++    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
++        let mut n = 1;
++        while taken.contains_key(&t.called) && !scopes.knows.iter().any(|k| matches!(k.get(&t.name), Some(Found::One(_)))) {

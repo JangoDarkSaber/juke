@@ -3,18 +3,18 @@
 
 What is in another file comes before what this file says itself
 compiler/names.rs, names::every_file_has_its_own_names
--        knows.extend(says.into_iter().map(|(name, i)| (name, Found::One(i))));
-+        says.into_iter().for_each(|(name, i)| _ = knows.entry(name).or_insert(Found::One(i)));
+-            knows.insert(name, if is_for_code { Found::One(i) } else { Found::Host(i) });
++            knows.entry(name).or_insert(if is_for_code { Found::One(i) } else { Found::Host(i) });
 
 If two files have a name, the first one is taken
 compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
--                Some(Found::One(o) | Found::Two(o, _)) => Found::Two(*o, *i),
-+                Some(Found::One(o) | Found::Two(o, _)) => Found::One(*o),
+-                Some(Found::One(o) | Found::Two(o, _) | Found::Host(o)) => Found::Two(*o, *i),
++                Some(Found::One(o) | Found::Two(o, _) | Found::Host(o)) => Found::One(*o),
 
 Whoever has another name in this file has the old one as well
 compiler/names.rs, names::every_file_has_its_own_names
--        for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]).filter(|n| !aliases.contains_key(n.1)) {
-+        for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]) {
+-        let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
++        let is_open = |i: &usize| !tree[*i].is_private;
 
 The last of two aliases with the same name is taken
 compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
