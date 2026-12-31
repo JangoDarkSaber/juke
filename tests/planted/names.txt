@@ -214,9 +214,9 @@ compiler/names.rs, names::a_name_that_the_host_had_once_never_means_somebody_els
 +            let is_back = |g: &&Gone| was_here(g.who, &g.id) && ever.len() == 1;
 
 Whoever comes back can name somebody else than before
-compiler/names.rs, who::an_edit_does_what_the_specification_says
--                    back.push((from, j, &g.written.1))
-+                    let _ = &mut back;
+compiler/names.rs, names::whoever_comes_back_names_the_same_ones
+-                if ever.len() > 1 {
++                if ever.len() > 1 && false {
 
 Whoever was taken out is forgotten with the next edit
 compiler/names.rs, names::whoever_is_certain_keeps_their_name
@@ -224,10 +224,15 @@ compiler/names.rs, names::whoever_is_certain_keeps_their_name
 +        past.gone.clear();
 
 Whoever names somebody else than before is not back, but whoever names that one is
-compiler/names.rs, who::an_edit_does_what_the_specification_says
+compiler/names.rs, names::whoever_comes_back_names_the_same_ones
 -            who[j] = None
 +            who[j] = None;
 +            break
+
+Whom somebody named is kept by the place in the game, and not by who that is
+compiler/names.rs, names::whoever_comes_back_names_the_same_ones
+-            past.gone.push(Gone { who: old.who[i], id: id.clone(), written: (written.0.clone(), old.whom(i)) })
++            past.gone.push(Gone { who: old.who[i], id: id.clone(), written: written.clone() })
 
 Of two who were taken out of the same file one after the other, the first one comes back
 compiler/names.rs, who::an_edit_does_what_the_specification_says

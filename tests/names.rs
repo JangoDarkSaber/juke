@@ -1044,6 +1044,41 @@ fn whoever_is_certain_keeps_their_name() {
     both.takes(&town);
     both.takes(&text(&[2]))
 }
+/// If others have had the name, everything has to be as it was. That includes whom somebody names, and whom those name in turn. It
+/// does not matter if one of them has moved in the meantime.
+#[test]
+fn whoever_comes_back_names_the_same_ones() {
+    let three = "object Door {\n    key: Key?\n}\npart Key {\n    lock: Lock?\n}\npart Lock {\n    n = 1\n}\n";
+    let main = "use town\nuse cellar with Door as Hatch\nobject Keeper { }\n";
+    let f = files(&[("main.jk", main), ("town.jk", three), ("cellar.jk", three)]);
+    let mut w = world(&f);
+    w.reload(with(&f, "main.jk", "use town\n", "")).unwrap();
+    let not_the_same = [
+        // the door and the key are written as before, but the key is for another lock
+        with(&f, "town.jk", "n = 1", "n = 2"),
+        // the door is for the key in the cellar
+        with(&with(&f, "town.jk", "key: Key?", "key: Its?"), "town.jk", "object", "use cellar with Key as Its\nobject"),
+    ];
+    for f in &not_the_same {
+        let why = w.reload(f).expect_err("this is another door").message;
+        let want = "for the host, Door is Door in town.jk, which was taken out, and is not the same any more";
+        assert!(why.starts_with(want), "{why}")
+    }
+    w.reload(&f).unwrap();
+
+    let town = "use keys\nobject Door {\n    key: Key?\n}\n";
+    let main = "use town\nuse cellar with Door as Hatch\nuse keys\nobject Keeper {\n    key: Key?\n}\n";
+    let [cellar, first] = [("cellar.jk", "object Door { }\n"), ("first.jk", "object First { }\n")];
+    let f = files(&[("main.jk", main), ("town.jk", town), cellar, ("keys.jk", "part Key {\n    n = 1\n}\n"), first]);
+    let mut w = world(&f);
+    // somebody new comes in front, so everybody has another place than before
+    let f = with(&f, "main.jk", "use town\n", "use first\nuse town\n");
+    let later = moved(&f, "keys.jk", "chest.jk");
+    let gone = |f: &Files| with(f, "main.jk", "use town\n", "");
+    for f in [f.clone(), gone(&f), gone(&later), later] {
+        w.reload(&f).unwrap_or_else(|e| panic!("{e:?}\n{f:?}"))
+    }
+}
 
 /// One Health and one Door, and a part that speaks of somebody else.
 fn village() -> Files {
