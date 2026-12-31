@@ -1,0 +1,93 @@
+# Mistakes with names in several files (compiler/names.rs, and whoever goes by them). tests/planted.rs says how to read and to run
+# them.
+
+What is in another file comes before what this file says itself
+compiler/names.rs, names::every_file_has_its_own_names
+-        knows.extend(says.into_iter().map(|(name, i)| (name, Found::One(i))));
++        says.into_iter().for_each(|(name, i)| _ = knows.entry(name).or_insert(Found::One(i)));
+
+If two files have a name, the first one is taken
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-                Some(Found::One(o) | Found::Two(o, _)) => Found::Two(*o, *i),
++                Some(Found::One(o) | Found::Two(o, _)) => Found::One(*o),
+
+Whoever has another name in this file has the old one as well
+compiler/names.rs, names::every_file_has_its_own_names
+-        for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]).filter(|n| !aliases.contains_key(n.1)) {
++        for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]) {
+
+The last of two aliases with the same name is taken
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-                Some(o) => format!("{to} is {} in this file", all.ids[o]),
++                Some(_) => continue,
+
+An alias can have the name of a type that Juke brings with it
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-                None if is_taken(to) => format!("{to} is something that Juke brings with it"),
++                None if is_taken(to) && false => format!("{to} is something that Juke brings with it"),
+
+Any file can say what the host calls somebody
+compiler/names.rs, names::every_file_has_its_own_names
+-        let name = main.and_then(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
++        let name = scopes.aliases.iter().find_map(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
+
+The host gets two objects with one name
+compiler/names.rs, files::mistakes_say_which_file_they_are_in
+-        if let Some(other) = taken.insert(name.clone(), i).filter(|o| scopes.ids[*o] != scopes.ids[i]) {
++        if let Some(other) = taken.insert(name.clone(), i).filter(|_| false) {
+
+The number of a program does not say which of two parts is meant
+compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
+-            t.called = format!("{} {n}", t.name).into()
++            break;
+
+A part can have the name of an object in the number of a program
+compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
+-    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
++    taken.clear();
++    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
+
+The number of a program goes by the own names, so it does not tell two parts apart
+compiler/identity.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
+-        self.text(place(name).map_or(name, |i| &tree[i].called))
++        self.text(&crate::names::plain(name))
+
+A call of a function is taken for a part that no list keeps
+compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
+-            if let Some(i) = who(*f, n).filter(|i| !can_be_a_call || kept.contains(i)) {
++            if let Some(i) = who(*f, n).filter(|_| !can_be_a_call || !kept.is_empty()) {
+
+A call that stands by itself is taken for a new part
+compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
+-            St::Do(Expr { kind: Ex::Call(f, with), .. }) | St::Start(Expr { kind: Ex::Call(f, with), .. }) => {
++            St::Do(Expr { kind: Ex::Call(f, with), .. }) if !with.is_empty() => {
+
+A field with the name of a part is taken for that part, so an edit does not know it in another file
+compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
+-        Ex::Num(..) | Ex::Text(_) | Ex::Name(_) => {}
++        Ex::Num(..) | Ex::Text(_) => {}
++        Ex::Name(n) => one(n, false),
+
+A message says `Health` for two of them
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-            _ => id.to_string(),
++            _ => id.name.to_string(),
+
+A message does not say what this file calls somebody
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-            (Some(name), _) => name.to_string(),
++            (Some(_), _) => id.name.to_string(),
+
+A message says "a Energy"
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-                    out += crate::check::one(&name).strip_suffix(&*name).unwrap_or_default();
++                    out += a;
+
+The runtime gets the name with its number
+compiler/check/places.rs, names::two_files_can_have_the_same_name_for_something
+-        let shown = plain(&ty.show());
++        let shown = ty.show();
+
+The form of a program goes by the numbers behind the names
+compiler/check.rs, alone::nothing_of_it_is_in_the_game
+-    out.rows.iter_mut().for_each(|r| r.name = plain(&r.name).into());

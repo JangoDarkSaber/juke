@@ -4,10 +4,11 @@
 //! that needs is next to it, in `check/`. `types` knows what a value is, `places` where it is kept, `library` what Juke
 //! brings with it, and `here` who is certain to be there. `statements` and `expressions` go through the code, and write
 //! the form. `alone` looks after the parts that no object has.
-use crate::files::{Files, in_order};
+use crate::files::{Files, Game, in_order};
 use crate::ir::{self, First, Place, Role};
+use crate::names::plain;
 use crate::room::{DEEPEST, with_room};
-use crate::syntax::{At, Expr, Fun, FunKind, Name, Res, Thing, fail};
+use crate::syntax::{At, Error, Expr, Fun, FunKind, Name, Res, Thing, fail};
 use crate::{facts, identity};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -18,8 +19,9 @@ mod library;
 mod places;
 mod statements;
 mod types;
-use library::{BUILT, LIB};
-use types::{Ty, named, one};
+use library::BUILT;
+use types::Ty;
+pub(crate) use types::{is_taken, one};
 
 /// Where the code is: an object, a part that some object has, or a part in a list that some object has.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -147,7 +149,7 @@ pub fn library(files: impl Into<Files>) -> Res<ir::Program> {
     with_room(|| look_at(&files, false))
 }
 fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
-    let (tree, lines) = in_order(files)?;
+    let Game { tree, lines, scopes } = in_order(files)?;
     let done = look_through(&tree).and_then(|p| {
         if p.kinds.is_empty() && (is_game || tree.is_empty()) {
             // half-saved files look like this, and taking one would empty the level
@@ -158,7 +160,10 @@ fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
     });
     match done {
         Ok(p) => Ok(ir::Program { lines, ..p }),
-        Err(e) => Err(lines.place(e)),
+        Err(e) => {
+            let message = scopes.say(lines.which(e.at.line), &e.message);
+            Err(lines.place(Error { message, ..e }))
+        }
     }
 }
 fn look_through(tree: &[Thing]) -> Res<ir::Program> {
@@ -179,7 +184,7 @@ fn look_through(tree: &[Thing]) -> Res<ir::Program> {
         sets: BTreeMap::new(),
     };
     for t in tree {
-        if named(&t.name).is_some() || LIB.contains(&&*t.name) || c.things.insert(t.name.clone(), t).is_some() {
+        if is_taken(&plain(&t.name)) || c.things.insert(t.name.clone(), t).is_some() {
             return fail(format!("there is already something called {}", t.name), t.at);
         }
         let mut seen: BTreeSet<&Name> = BTreeSet::new();
@@ -247,6 +252,7 @@ fn look_through(tree: &[Thing]) -> Res<ir::Program> {
     if out.kinds.len() > c.objects {
         alone::leave_out(&mut out, c.objects, rows)
     }
+    out.rows.iter_mut().for_each(|r| r.name = plain(&r.name).into());
     facts::find(&mut out);
     Ok(out)
 }
@@ -259,7 +265,7 @@ impl<'a> Checker<'a> {
         let k = self.kinds.len();
         self.kinds.push(t.name.clone());
         self.out.kinds.push(ir::Kind {
-            name: t.name.clone(),
+            name: t.called.clone(),
             columns: vec![],
             update: None,
             touches: vec![],
@@ -292,7 +298,7 @@ impl<'a> Checker<'a> {
         let id = self.out.funs.len();
         self.depth_of.push(0);
         let (from, before) = (self.deep, std::mem::replace(&mut self.deepest, self.deep));
-        let name = format!("{}.{}{}", self.kinds[seat.kind], seat.prefix, f.name);
+        let name = format!("{}.{}{}", self.out.kinds[seat.kind].name, seat.prefix, f.name);
         let is_task = f.kind == FunKind::Task;
         self.out.funs.push(ir::Fun {
             kind: Some(seat.kind),

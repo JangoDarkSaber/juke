@@ -189,6 +189,9 @@ pub struct Fun {
 #[derive(Clone, Debug)]
 pub struct Thing {
     pub name: Name,
+    /// What the host calls an object, and what the number of the program has for both. That is the name, unless several have it
+    /// or the main file gives another one. See names.rs.
+    pub called: Name,
     pub is_part: bool,
     pub tuning: Vec<Field>,
     pub fields: Vec<Field>,
@@ -201,6 +204,14 @@ pub struct Text {
     pub all: Vec<Top>,
     /// Every type that it names, and where. Some of these are in other files.
     pub named: Vec<(Name, At)>,
+    pub aliases: Vec<Alias>,
+}
+/// `Health as PlantHealth`, behind `use crops with`.
+pub struct Alias {
+    /// The file, as `use` names it.
+    pub of: Name,
+    pub from: (Name, At),
+    pub to: (Name, At),
 }
 pub enum Top {
     /// `use enemies`, or `use enemies/wolf`.
@@ -217,6 +228,7 @@ struct Parser {
     named: Vec<(Name, At)>,
     /// `Coin()` in the object or part that we are in: a new part for a list, or a call of a function of its own.
     either: Vec<(Name, At)>,
+    aliases: Vec<Alias>,
 }
 const MAX_DEPTH: u32 = 100;
 const MAX_TERMS: u32 = 1000;
@@ -227,20 +239,29 @@ pub fn parse(src: &str) -> Res<Vec<Thing>> {
 }
 /// One file of a game. Its lines go on counting from the files before it.
 pub fn file(src: &str, before: u32) -> Res<Text> {
-    let mut p = Parser { toks: lex(src, before)?, i: 0, depth: 0, terms: 0, named: vec![], either: vec![] };
+    let mut p = Parser::new(lex(src, before)?);
     let mut all = vec![];
     loop {
         p.lines();
         if *p.tok() == Tok::End {
             p.named.sort_by_key(|n| (n.1.line, n.1.col));
-            return Ok(Text { all, named: p.named });
+            return Ok(Text { all, named: p.named, aliases: p.aliases });
         }
         let at = p.at();
-        // it only means something here, so everywhere else it is a name like any other
-        all.push(if p.take("use") { Top::Use(p.path()?, at) } else { Top::Thing(p.thing()?) })
+        // it only means something here, so everywhere else it is a name like any other. The same goes for `with` and `as`
+        all.push(if p.take("use") { Top::Use(p.uses()?, at) } else { Top::Thing(p.thing()?) })
     }
 }
+/// The file that a line names with `use`, if it does.
+pub fn used(line: &str) -> Option<Name> {
+    let mut p = Parser::new(lex(line, 0).ok()?);
+    let path = p.take("use").then(|| p.path().ok())?;
+    path.filter(|_| p.is("with") || *p.tok() == Tok::Line)
+}
 impl Parser {
+    fn new(toks: Vec<(Tok, At)>) -> Parser {
+        Parser { toks, i: 0, depth: 0, terms: 0, named: vec![], either: vec![], aliases: vec![] }
+    }
     fn tok(&self) -> &Tok {
         &self.toks[self.i].0
     }
@@ -312,8 +333,23 @@ impl Parser {
         if self.is(".") {
             return fail(how, at);
         }
-        self.end_of_line()?;
         Ok(path.into())
+    }
+    /// `enemies/wolf with Fur as Coat, Bite as Sting`: what follows `use`.
+    fn uses(&mut self) -> Res<Name> {
+        let of = self.path()?;
+        let mut more = self.take("with");
+        while more {
+            let at = self.at();
+            let from = (self.name()?, at);
+            self.want("as")?;
+            let at = self.at();
+            let to = (self.name()?, at);
+            self.aliases.push(Alias { of: of.clone(), from, to });
+            more = self.take(",")
+        }
+        self.end_of_line()?;
+        Ok(of)
     }
     /// A comma or a new line between the things in brackets.
     fn list<T>(&mut self, end: &'static str, mut one: impl FnMut(&mut Self) -> Res<T>) -> Res<Vec<T>> {
@@ -347,7 +383,8 @@ impl Parser {
         if !is_part && !self.take("object") {
             return fail(format!("a file holds objects and parts, but this is {}", self.found()), at);
         }
-        let mut t = Thing { name: self.name()?, is_part, tuning: vec![], fields: vec![], funs: vec![], at };
+        let name = self.name()?;
+        let mut t = Thing { called: name.clone(), name, is_part, tuning: vec![], fields: vec![], funs: vec![], at };
         self.want("{")?;
         loop {
             self.lines();

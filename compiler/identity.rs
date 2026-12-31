@@ -11,6 +11,7 @@
 //! 2. What is new gets a number of its own, and what was there before keeps its bytes.
 //! 3. If that is not possible, or if the same text comes to mean something else, `VERSION` goes up. Then every program is
 //!    called something else, and every game has to be recorded again. That is for a person to decide.
+use crate::names::place;
 use crate::syntax::{Ex, Expr, Field, Fun, FunKind, Name, Over, St, Stmt, Thing, Type, worth};
 
 pub const VERSION: u32 = 1;
@@ -25,7 +26,7 @@ pub fn hash(bytes: &[u8]) -> u64 {
 }
 /// The program as it is written down.
 pub fn bytes(tree: &[Thing]) -> Vec<u8> {
-    let mut to = Bytes(b"juke".to_vec());
+    let mut to = Bytes(b"juke".to_vec(), tree);
     to.whole(VERSION);
     to.list(tree, Bytes::thing);
     to.0
@@ -42,8 +43,8 @@ pub fn number(v: f32) -> [u8; 4] {
 
 /// Everything in the tree also knows its line and column (`at`). Messages and debuggers need them, and they are in the compiled
 /// code. But they say nothing about the program, so they are the one thing that is left out here.
-struct Bytes(Vec<u8>);
-impl Bytes {
+struct Bytes<'t>(Vec<u8>, &'t [Thing]);
+impl Bytes<'_> {
     fn whole(&mut self, n: u32) {
         self.0.extend(n.to_le_bytes())
     }
@@ -55,6 +56,11 @@ impl Bytes {
         self.0.extend(count(s.len()));
         self.0.extend(s.as_bytes())
     }
+    /// The name of an object or a part, if names.rs has found out who that is, and otherwise a name like any other.
+    fn somebody(&mut self, name: &str) {
+        let tree = self.1;
+        self.text(place(name).map_or(name, |i| &tree[i].called))
+    }
     fn list<T>(&mut self, all: &[T], one: impl Fn(&mut Self, &T)) {
         self.0.extend(count(all.len()));
         all.iter().for_each(|x| one(self, x))
@@ -63,9 +69,9 @@ impl Bytes {
         self.which(x.is_some() as u8);
         x.iter().for_each(|x| one(self, x))
     }
-    fn thing(&mut self, Thing { name, is_part, tuning, fields, funs, at: _ }: &Thing) {
+    fn thing(&mut self, Thing { name, called: _, is_part, tuning, fields, funs, at: _ }: &Thing) {
         self.which(if *is_part { 2 } else { 1 });
-        self.text(name);
+        self.somebody(name);
         self.list(tuning, Self::field);
         self.list(fields, Self::field);
         self.list(funs, Self::fun)
@@ -81,7 +87,7 @@ impl Bytes {
         self.expr(value)
     }
     fn ty(&mut self, Type { name, maybe, list, at: _ }: &Type) {
-        self.text(name);
+        self.somebody(name);
         self.which(*maybe as u8);
         self.which(*list as u8)
     }
@@ -193,7 +199,7 @@ impl Bytes {
             }
             Ex::Name(name) => {
                 self.which(3);
-                self.text(name)
+                self.somebody(name)
             }
             Ex::Dot(on, name) => {
                 self.which(4);
@@ -222,7 +228,7 @@ impl Bytes {
             }
             Ex::Make(name, given, place) => {
                 self.which(9);
-                self.text(name);
+                self.somebody(name);
                 self.list(given, Self::given);
                 self.maybe(place, |to, x| to.expr(x))
             }
@@ -233,7 +239,7 @@ impl Bytes {
             }
             Ex::New(name, given) => {
                 self.which(11);
-                self.text(name);
+                self.somebody(name);
                 self.list(given, Self::given)
             }
         }

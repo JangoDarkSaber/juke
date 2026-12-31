@@ -37,7 +37,7 @@ const NAMED: [(&str, Ty); 9] = [
     ("Velocity", Ty::Vec(1, -1)),
 ];
 /// "a Wolf" and "an Archer".
-pub(super) fn one(n: &str) -> String {
+pub(crate) fn one(n: &str) -> String {
     format!("{} {n}", if n.starts_with(['A', 'E', 'I', 'O', 'U', 'a', 'e', 'i', 'o', 'u']) { "an" } else { "a" })
 }
 impl Ty {
@@ -99,8 +99,12 @@ impl Ty {
         if let Ty::Link(n) | Ty::Maybe(n) | Ty::Part(n) = self { Some(n) } else { None }
     }
 }
-pub(super) fn named(n: &str) -> Option<Ty> {
+fn named(n: &str) -> Option<Ty> {
     NAMED.iter().find(|x| x.0 == n).map(|x| x.1.clone())
+}
+/// Whether Juke itself has something of this name, so that nobody else can have it.
+pub(crate) fn is_taken(n: &str) -> bool {
+    named(n).is_some() || LIB.contains(&n)
 }
 
 impl<'a> Checker<'a> {

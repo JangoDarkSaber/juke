@@ -112,7 +112,7 @@ impl Reader<'_> {
         };
         let name = self.text();
         let [tuning, fields] = [(); 2].map(|_| self.list(Self::field));
-        Thing { name, is_part, tuning, fields, funs: self.list(Self::fun), at: AT }
+        Thing { called: name.clone(), name, is_part, tuning, fields, funs: self.list(Self::fun), at: AT }
     }
     fn field(&mut self) -> Field {
         let (name, ty, value) = (self.text(), self.maybe(Self::ty), self.maybe(Self::expr));
@@ -211,9 +211,10 @@ fn without(text: &str, word: &str) -> String {
     parts.for_each(|p| out += p.trim_start_matches(|c: char| c.is_ascii_digit()));
     out
 }
-/// A tree as Rust prints it, without what the bytes leave out: where something stands, and how a number is spelled.
+/// A tree as Rust prints it, without what the bytes leave out: where something stands, how a number is spelled, and the `#3` in
+/// `Health#3`. Nobody else is called the same as the one that has it.
 fn printed(tree: &[Thing]) -> String {
-    let out = without(&without(&format!("{tree:?}"), "line: "), "col: ");
+    let out = without(&without(&without(&format!("{tree:?}"), "line: "), "col: "), "#");
     let mut parts = out.split("Num(");
     let mut out = parts.next().unwrap().to_string();
     for p in parts {
