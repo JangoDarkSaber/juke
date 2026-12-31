@@ -205,12 +205,17 @@ compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
 
 Whoever is in the file of somebody who was taken out is that one, although others have had the name
 compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
--            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || g.written.0 == s.written.0);
+-            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || is_as_it_was(g));
 +            let is_back = |g: &&Gone| was_here(g.who, &g.id);
+
+Whoever is in a text without a name is back if everything is as it was, although others have had the name
+compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
+-            let is_as_it_was = |g: &Gone| s.id.file.is_some() && g.written.0 == s.written.0;
++            let is_as_it_was = |g: &Gone| g.written.0 == s.written.0;
 
 Whoever was taken out cannot come back if others have had the name
 compiler/names.rs, names::a_name_that_the_host_had_once_never_means_somebody_else
--            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || g.written.0 == s.written.0);
+-            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || is_as_it_was(g));
 +            let is_back = |g: &&Gone| was_here(g.who, &g.id) && ever.len() == 1;
 
 Whoever comes back can name somebody else than before

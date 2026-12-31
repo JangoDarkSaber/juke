@@ -699,7 +699,7 @@ It can also move to another file, or its file can get another name. Then only it
 
 It can be taken out as well, and come back to the same file later. If nobody else has had its name since the game began, it is the same one. Otherwise everything in it has to be as it was, because another one could be in its place.
 
-The world outside can also hand over the whole game as one text without the name of a file. Nobody can say where somebody in there comes from. So the own name has to do, and only if nobody else has had it since the game began. Whoever was in a file before is still known by that.
+The world outside can also hand over the whole game as one text without the name of a file. If another such text comes right after it, whoever is still in there is the same one. Otherwise, nobody can say where somebody in there comes from. It does not help if everything is as it was, because another one can look the same. So the own name has to do, and only if nobody else has had it since the game began. Whoever was in a file before is still known by that.
 
 In all other cases, the old one counts as gone, and the one in the new code as somebody else. **Nobody is ever taken for somebody else because of a name.** So the edit is refused if a field would change over to somebody else of the same name, or if the world outside would find another object under a name that it knows.
 

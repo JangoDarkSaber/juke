@@ -260,7 +260,7 @@ impl Story {
             let is_alone = new.all.iter().filter(|o| o.name == name).count() == 1;
             let have_files = |k: usize| place.is_some() && self.file(k).is_some();
             let has_moved = is_alone && before.len() == 1 && have_files(before[0]);
-            let is_back = gone.iter().find(|k| was_here(k) && (ever.len() == 1 || looks_like(**k)));
+            let is_back = gone.iter().find(|k| was_here(k) && (ever.len() == 1 || place.is_some() && looks_like(**k)));
             who[j] = if let Some(k) = before.iter().find(|k| was_here(k)) {
                 *k
             } else if has_moved && looks_like(before[0]) {
@@ -415,6 +415,8 @@ struct Truth {
     next: usize,
     /// Otherwise no two of them ever have the same name.
     share_names: bool,
+    /// Whether two of them can have the same written in them.
+    look_alike: bool,
     /// How many names there are to choose from.
     names: usize,
     /// Whom the host has known first by which name.
@@ -426,6 +428,9 @@ impl Truth {
     fn new_one(&mut self) -> usize {
         self.next += 1;
         self.next - 1
+    }
+    fn new_text(&mut self, r: &mut Rng) -> usize {
+        if self.look_alike { r.below(2) } else { self.new_one() }
     }
     /// The version in which this one was last, and where. Nothing if they are there now.
     fn gone(&self, who: usize) -> Option<(&Drawn, usize)> {
@@ -452,7 +457,7 @@ impl Truth {
                 }
             }
             1 | 2 => d.all[i].file = r.below(n),
-            3 => d.all[i].text = self.new_one(),
+            3 => d.all[i].text = self.new_text(r),
             // any name that the host has ever heard is tempting
             4 | 5 => {
                 let heard = &self.story[r.below(self.story.len())];
@@ -497,7 +502,7 @@ impl Truth {
             }
             _ => {
                 let mut one = d.one(r, self.names);
-                (one.truly, one.text) = (self.new_one(), self.new_one());
+                (one.truly, one.text) = (self.new_one(), self.new_text(r));
                 let named =
                     |d: &Drawn| d.all.iter().filter(|o| o.name == one.name).map(|o| o.truly).collect::<Vec<_>>();
                 let had: BTreeSet<usize> = self.story.iter().flat_map(named).collect();
@@ -521,16 +526,27 @@ impl Truth {
 }
 impl Truth {
     /// A new game with a few of them.
-    fn begin(share_names: bool, names: usize, r: &mut Rng) -> (Truth, Drawn) {
-        let mut truth = Truth { share_names, names, ..Default::default() };
+    fn begin(share_names: bool, look_alike: bool, names: usize, r: &mut Rng) -> (Truth, Drawn) {
+        let mut truth = Truth { share_names, look_alike, names, ..Default::default() };
         let mut now = Drawn::new([How::Named, How::Named, How::OneText][r.below(3)]);
         for _ in 0..2 + r.below(4) {
             let one = now.one(r, names);
             if share_names || now.all.iter().all(|o| o.name != one.name) {
-                now.all.push(One { truly: truth.new_one(), text: truth.new_one(), ..one })
+                now.all.push(One { truly: truth.new_one(), text: truth.new_text(r), ..one })
             }
         }
         (truth, now)
+    }
+    /// Whether somebody is in a file with a name where another one of the same name has been. If the two look alike, the file says
+    /// that this is the other one, and nobody could tell a difference. So such games are not played. A text without a name says
+    /// nothing like that.
+    fn follows_another(&self, new: &Drawn) -> bool {
+        let was_there = |d: &Drawn, j: usize| {
+            let is_it = |i: usize| d.all[i].name == new.all[j].name && d.all[i].truly != new.all[j].truly;
+            (0..d.all.len()).any(|i| is_it(i) && d.place(i) == new.place(j))
+        };
+        let another = |j: usize| new.place(j).is_some() && self.story.iter().any(|d| was_there(d, j));
+        self.look_alike && (0..new.all.len()).any(another)
     }
     /// Whether nobody is taken for somebody else in this version: every name of the host still means the first one who had it, and
     /// no field leads to another one of the same name than before.
@@ -571,17 +587,20 @@ impl Truth {
 #[test]
 fn whoever_makes_the_edits_knows_who_is_who() {
     let mut r = Rng(0x9e37_79b9_7f4a_7c15);
-    // without shared names and with them
-    for share_names in [false, true] {
+    // without shared names, with them, and if those who share them can look alike as well
+    for (share_names, look_alike, names) in [(false, false, 12), (true, false, 12), (true, true, 6)] {
         let (mut taken, mut refused, mut for_safety, mut new_numbers) = (0, 0, 0, 0);
         for _ in 0..games(250) {
-            let (mut truth, now) = Truth::begin(share_names, NAMES.len(), &mut r);
+            let (mut truth, now) = Truth::begin(share_names, look_alike, names, &mut r);
             let Some((mut p, mut past)) = first(&now) else { continue };
             truth.learn(now, &p.names.who);
             for _ in 0..80 {
                 let now = truth.story.last().unwrap();
                 let mut new = now.clone();
                 truth.edit(&mut new, &mut r);
+                if truth.follows_another(&new) {
+                    continue;
+                }
                 let Ok(mut q) = check(&new.files()) else { continue };
                 let (got, is_right) = (p.names.go_on(&q.names, &past, &nobody), truth.is_right(&new));
                 assert!(got.is_err() || is_right, "{:#?}\n{new:?}", truth.story);
@@ -614,7 +633,7 @@ fn a_refused_edit_leaves_nothing_behind() {
     let mut r = Rng(0xd1b5_4a32_d192_ed03);
     let (mut taken, mut by_name, mut by_runtime) = (0, 0, 0);
     while taken < 20 || by_name < 8 || by_runtime < 8 {
-        let (mut truth, now) = Truth::begin(true, 4, &mut r);
+        let (mut truth, now) = Truth::begin(true, false, 4, &mut r);
         let Some((mut p, mut past)) = first(&now) else { continue };
         let [mut w, mut twin] = [(); 2].map(|_| World::new(now.files(), Options::default()).unwrap());
         truth.learn(now, &p.names.who);

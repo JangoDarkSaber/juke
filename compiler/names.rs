@@ -425,7 +425,9 @@ impl Names {
     /// - Whoever has the same name in the same file as before is the same one, whatever is written in there now.
     /// - If one had a name before, and one has it now, but in another file, that one has moved. Nothing else may have changed.
     /// - Whoever was taken out can come back to that file. If others have ever had the name, everything has to be as it was.
-    /// - A text without a name does not say where anybody is. So the name has to do, and nobody else may ever have had it.
+    /// - A text without a name does not say where anybody is, unless they were in one right before it. So the name has to do, and
+    ///   nobody else may ever have had it. It does not help if everything is as it was: another one can look the same, and there
+    ///   is no file to tell the two apart.
     ///
     /// Gives back whoever has moved and is not the same any more.
     fn who(&self, new: &Names, past: &Past) -> Result<Vec<usize>, (usize, usize)> {
@@ -440,7 +442,8 @@ impl Names {
                 ([i], [_]) if have_files(self.who[*i]) => Some(*i),
                 _ => None,
             };
-            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || g.written.0 == s.written.0);
+            let is_as_it_was = |g: &Gone| s.id.file.is_some() && g.written.0 == s.written.0;
+            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || is_as_it_was(g));
             who.push(if let Some(i) = before.iter().find(|i| was_here(self.who[**i], &self.all[**i].id)) {
                 Some(self.who[*i])
             } else if let Some(i) = from.filter(|i| self.all[*i].written.0 == s.written.0) {
@@ -507,12 +510,13 @@ impl Names {
         for (j, Somebody { id, called: (called, at), .. }) in new.objects() {
             let Some(first) = past.host.get(called).filter(|k| **k != who[j]) else { continue };
             let was = &past.last[*first];
-            let (is, how) = if was == id {
+            let (is, how) = if was == id && id.file.is_some() {
                 let how = "Bring it back as it was first, and save the change after that. If this is another one, it needs another name";
-                ("which was taken out, and is not the same any more".to_string(), how)
+                ("which was taken out, and it is not certain that this is the same one".to_string(), how)
             } else {
                 let how = "A name cannot come to mean another object while the game runs. Use another one, or start the game again";
-                (format!("and it would be {id} now"), how)
+                let is = if was == id { "this could be another one".into() } else { format!("it would be {id}") };
+                (format!("and {is} now"), how)
             };
             return refuse(called, *at, format!("for the host, {called} is {was}, {is}. {how}"));
         }

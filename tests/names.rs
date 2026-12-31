@@ -815,10 +815,13 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
     };
     let changed = |called: &str, file: &str| {
         format!(
-            "for the host, {called} is Door in {file}, which was taken out, and is not the same any more. Bring it back as it was first, and save the change after that. If this is another one, it needs another name"
+            "for the host, {called} is Door in {file}, which was taken out, and it is not certain that this is the same one. Bring it back as it was first, and save the change after that. If this is another one, it needs another name"
         )
     };
     let no_name = "a file without a name";
+    let [town, none] = [doors(&[("town", "Door", 1)]), doors(&[])];
+    // from here on, nobody has a door, and the first one was in a text without a name when it was taken out
+    let taken_out = |more: &[Files]| [&[town.clone(), text(&[1]), text(&[])], more].concat();
     // the worlds with somebody in them take the most time, so not everything is tried there as well
     for (in_level, what, edits, last, called, message) in [
         (
@@ -943,6 +946,54 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
         ),
         (
             false,
+            "the one that was taken out in the town is back, but the one in the castle looks the same and could have moved there",
+            vec![doors(&[("town", "Door", 1), ("castle", "Gate", 1)]), doors(&[("castle", "Gate", 1)])],
+            town.clone(),
+            "Door",
+            changed("Door", "town.jk"),
+        ),
+        (
+            true,
+            "the castle has one that is written in the same way, and the text could mean either of them",
+            taken_out(&[doors(&[("castle", "Gate", 1)])]),
+            text(&[1]),
+            "Door",
+            is_now("Door", "town.jk", no_name),
+        ),
+        (
+            false,
+            "the one in the castle is only written in the same way since the last save",
+            taken_out(&[doors(&[("castle", "Gate", 2)]), doors(&[("castle", "Gate", 1)])]),
+            text(&[1]),
+            "Door",
+            is_now("Door", "town.jk", no_name),
+        ),
+        (
+            false,
+            "the one in the castle is written in another way, but it has the name as well",
+            taken_out(&[doors(&[("castle", "Gate", 2)])]),
+            text(&[1]),
+            "Door",
+            is_now("Door", "town.jk", no_name),
+        ),
+        (
+            false,
+            "the one in the castle is gone again",
+            taken_out(&[doors(&[("castle", "Gate", 1)]), none.clone()]),
+            text(&[1]),
+            "Door",
+            is_now("Door", "town.jk", no_name),
+        ),
+        (
+            false,
+            "it has only been in a text without a name, and two others that are written in the same way have come and gone",
+            vec![text(&[1]), text(&[]), doors(&[("town", "TownDoor", 1), ("castle", "Gate", 1)]), none],
+            text(&[1]),
+            "Door",
+            format!("for the host, Door is Door in {no_name}, and this could be another one now. {other}"),
+        ),
+        (
+            false,
             "it was in the town before it was in a text without a name, and there it is again",
             vec![doors(&[("town", "Door", 1)]), text(&[1])],
             doors(&[("castle", "Door", 1), ("town", "TownDoor", 1)]),
@@ -1009,6 +1060,35 @@ fn whoever_is_certain_keeps_their_name() {
             ],
         ),
         (
+            "the one in the castle moves to the town, where one was taken out that had been written in the same way",
+            vec![
+                doors(&[("town", "Door", 1), ("castle", "Gate", 1)]),
+                doors(&[("castle", "Gate", 1)]),
+                doors(&[("town", "Gate", 1)]),
+            ],
+        ),
+        (
+            "the same, but the one that was taken out comes back, and then the other one goes",
+            vec![
+                doors(&[("town", "Door", 1), ("castle", "Gate", 1)]),
+                doors(&[("castle", "Gate", 1)]),
+                doors(&[("town", "Door", 1), ("castle", "Gate", 1)]),
+                town.clone(),
+            ],
+        ),
+        (
+            "the castle has one that is written in the same way. The file says which one comes back",
+            vec![
+                town.clone(),
+                text(&[1]),
+                text(&[]),
+                doors(&[("castle", "Gate", 1)]),
+                doors(&[("castle", "Gate", 1), ("town", "Door", 1)]),
+                doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
+            ],
+        ),
+        ("one text without a name after the other", vec![text(&[1]), text(&[2]), text(&[]), text(&[3])]),
+        (
             "one comes back while the other one goes",
             vec![
                 doors(&[("town", "Door", 1), ("castle", "Gate", 2)]),
@@ -1042,7 +1122,10 @@ fn whoever_is_certain_keeps_their_name() {
     both.goes_on_in(&files(&[("main.jk", &text(&[1]).0[0].1)]));
     both.goes_on_in(&text(&[1]));
     both.takes(&town);
-    both.takes(&text(&[2]))
+    both.takes(&text(&[2]));
+    let mut both = Both::new(&doors(&[("town", "Door", 1), ("castle", "Gate", 1)]), &["Gate"]);
+    both.both_take(&doors(&[("castle", "Gate", 1)]));
+    both.goes_on_in(&doors(&[("town", "Gate", 1)]))
 }
 /// If others have had the name, everything has to be as it was. That includes whom somebody names, and whom those name in turn. It
 /// does not matter if one of them has moved in the meantime.
@@ -1061,7 +1144,7 @@ fn whoever_comes_back_names_the_same_ones() {
     ];
     for f in &not_the_same {
         let why = w.reload(f).expect_err("this is another door").message;
-        let want = "for the host, Door is Door in town.jk, which was taken out, and is not the same any more";
+        let want = "for the host, Door is Door in town.jk, which was taken out, and it is not certain that this is the same one";
         assert!(why.starts_with(want), "{why}")
     }
     w.reload(&f).unwrap();
