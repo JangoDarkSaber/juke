@@ -221,6 +221,83 @@ fn two_files_can_have_an_object_of_the_same_name() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// What a file keeps to itself is a matter for code. Bevy sees a private bird under the name that the main file has for it, reads
+/// and tunes what is private, and notices nothing if more or less of it is.
+#[test]
+fn bevy_sees_what_is_private() {
+    let folder = std::env::temp_dir().join(format!("juke-game-{}-private", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let nest = "use bird with Bird as WildBird
+object Nest {
+    body: Body(radius: 1m)
+    input: Input
+    flock: Flock
+    left = 0
+    on update { if input.jump.pressed { flock.grow(self) } }
+}
+";
+    let bird = "use nest
+part Flock {
+    tuning { private most = 1 }
+    private made = 0
+    function grow(home: Nest) {
+        if made < most {
+            made += 1
+            make Bird(nest: home) at home.body.place + vec(0m, 2m, 0m)
+        }
+    }
+}
+private object Bird {
+    private body: Body(radius: 0.2m)
+    nest: Nest?
+    on update { body.velocity.y = 3m/s }
+}
+";
+    let bird_file = folder.join("bird.jk");
+    std::fs::write(&bird_file, bird).unwrap();
+    let mut g = Game::at(folder.join("nest.jk"), nest);
+    let birds = |g: &mut Game| {
+        let w = g.app.world_mut();
+        let mut all = w.query::<(&Object, &Place)>();
+        all.iter(w).filter(|b| b.0.kind == "WildBird").map(|b| b.1.now.y).collect::<Vec<_>>()
+    };
+    let first = |g: &Game| g.app.world().resource::<First>().0;
+    let made = |g: &Game| g.app.world().non_send::<Juke>().get(first(g), "flock.made");
+    g.tick(0.0, true);
+    g.tick(0.0, false);
+    assert_eq!((birds(&mut g).len(), made(&g)), (1, Some(1.0)));
+    // it can be shown and changed from outside like every other value
+    let who = first(&g);
+    {
+        let juke = g.app.world().non_send::<Juke>();
+        assert!(juke.tuning().iter().any(|t| t.name == "flock.most"));
+        assert_eq!(juke.tuned(who, "flock.most").map(|t| t.0), Some(1.0));
+    }
+    assert!(g.app.world_mut().non_send_mut::<Juke>().set_own(who, "flock.most", Some(2.0)));
+    g.tick(0.0, true);
+    assert_eq!((birds(&mut g).len(), made(&g)), (2, Some(2.0)));
+
+    // the word goes and comes, and the birds fly on
+    let height = birds(&mut g)[0];
+    for text in [bird.replace("private ", ""), bird.to_string()] {
+        let saved = g.save_to(&bird_file, &text);
+        assert!(matches!(&saved[..], [Saved::Live { changes, .. }] if changes.is_empty()), "{text}");
+        assert_eq!((birds(&mut g).len(), made(&g)), (2, Some(2.0)))
+    }
+    assert!(birds(&mut g)[0] > height);
+    // code of another file gets no further than before
+    let reads = nest.replace("flock.grow(self)", "left = flock.made");
+    match &g.save(&reads)[..] {
+        [Saved::Refused { file, line, message, .. }] => assert!(
+            file == "nest.jk" && *line == 7 && message == "made is private in bird.jk, so only that file can use it",
+            "{file}:{line}: {message}"
+        ),
+        s => panic!("{} answers", s.len()),
+    }
+    assert_eq!(birds(&mut g).len(), 2);
+    std::fs::remove_dir_all(&folder).unwrap()
+}
+
 /// The game begins with the text that the program has brought with it, because there is a mistake in the file. Once that is right,
 /// two files have a Bird, and nobody can say which of them the one from the beginning is.
 #[test]

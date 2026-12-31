@@ -43,6 +43,8 @@ struct One {
     fields: BTreeMap<usize, (usize, usize)>,
     /// What the main file calls them, if that is not their name.
     other: Option<String>,
+    /// Whether they are private. That says nothing about who they are.
+    hides: bool,
 }
 struct Rng(u64);
 impl Rng {
@@ -70,7 +72,7 @@ impl Drawn {
             fields.insert(fields.len(), (if self.all[who].is_object { 0 } else { r.below(3) }, who));
         }
         let (name, file) = (NAMES[r.below(names)], r.below(self.files.len()));
-        One { truly: 0, is_object, name, file, text: r.below(3), fields, other: None }
+        One { truly: 0, is_object, name, file, text: r.below(3), fields, other: None, hides: false }
     }
     fn take_out(&mut self, i: usize) {
         self.all.remove(i);
@@ -84,6 +86,34 @@ impl Drawn {
         let o = &self.all[i];
         let other = o.other.as_deref().filter(|_| self.how != How::OneText && o.file != 0);
         other.unwrap_or(o.name)
+    }
+    /// Whether nobody names somebody who is private in another file. In one text, everybody can.
+    fn is_open(&self) -> bool {
+        let sees = |o: &One, who: usize| self.all[who].file == o.file || !self.all[who].hides;
+        self.how == How::OneText || self.all.iter().all(|o| o.fields.values().all(|f| sees(o, f.1)))
+    }
+    /// Somebody hides now, or shows up again. It can also be that two of the same name change places in that. Then whoever could
+    /// only mean the one means the other one from now on, without writing anything else.
+    fn hide_or_show(&mut self, i: usize, r: &mut Rng) {
+        let is_other = |o: &One| (o.name, o.is_object) == (self.all[i].name, self.all[i].is_object);
+        let others = (0..self.all.len()).filter(|k| self.all[*k].file != self.all[i].file && is_other(&self.all[*k]));
+        let others: Vec<usize> = others.collect();
+        if others.is_empty() || r.below(3) == 0 {
+            self.all[i].hides ^= true;
+            if self.is_open() || r.below(8) == 0 {
+                return;
+            }
+            self.all[i].hides = false
+        } else {
+            let k = others[r.below(others.len())];
+            (self.all[i].hides, self.all[k].hides) = (true, false);
+            let file = self.all[i].file;
+            for f in self.all.iter_mut().filter(|o| o.file != file).flat_map(|o| o.fields.values_mut()) {
+                if f.1 == i {
+                    f.1 = k
+                }
+            }
+        }
     }
     /// The file that somebody is in, for all that the host says.
     fn place(&self, i: usize) -> Option<String> {
@@ -105,7 +135,8 @@ impl Drawn {
             _ => o.file == 0 && o.name == name,
         };
         let o = &self.all[i];
-        let mut out = format!("{} {} {{\n    n = {}\n", ["part", "object"][o.is_object as usize], o.name, o.text);
+        let sort = ["part", "object"][o.is_object as usize];
+        let mut out = format!("{}{sort} {} {{\n    n = {}\n", ["", "private "][o.hides as usize], o.name, o.text);
         for (k, (how, who)) in &o.fields {
             let to = &self.all[*who];
             let name = match o.file {
@@ -114,6 +145,8 @@ impl Drawn {
                 0 if self.all.iter().enumerate().any(|(k, o)| k != *who && goes_first(o, self.called(*who))) => {
                     "Nobody".into()
                 }
+                // that would be somebody public of the same name, if there is one
+                0 if to.hides && to.other.is_none() => "Nobody".into(),
                 0 => self.called(*who).to_string(),
                 _ => format!("Its{who}"),
             };
@@ -136,9 +169,13 @@ impl Drawn {
             let needs_main = all(f).any(|i| self.all[i].fields.values().any(|(_, who)| self.all[*who].file == 0));
             for g in (0..self.files.len()).filter(|g| *g != f && (*g > 0 || needs_main)) {
                 let as_in_main = |i: usize| self.all[i].other.clone().map(|o| format!("{} as {o}", self.all[i].name));
+                // Of private ones, only the main file can say what the host calls them. Another name is still tried for them if this
+                // file needs one
+                let needs = |i: usize| all(f).any(|k| self.all[k].fields.values().any(|(_, who)| *who == i));
+                let shows = |i: &usize| !self.all[*i].hides || f == 0 && self.all[*i].is_object || needs(*i);
                 let names: Vec<String> = match f {
-                    0 => all(g).filter_map(as_in_main).collect(),
-                    _ => all(g).map(|i| format!("{} as Its{i}", self.all[i].name)).collect(),
+                    0 => all(g).filter(shows).filter_map(as_in_main).collect(),
+                    _ => all(g).filter(shows).map(|i| format!("{} as Its{i}", self.all[i].name)).collect(),
                 };
                 let with = if names.is_empty() { String::new() } else { format!(" with {}", names.join(", ")) };
                 out += &format!("use {}{with}\n", self.files[g])
@@ -181,12 +218,18 @@ impl Debug for Drawn {
 fn nobody(_: &str) -> bool {
     false
 }
+/// Nothing if it does not compile. If somebody names a private one in another file, it may not.
+fn compiled(d: &Drawn) -> Option<Program> {
+    let p = check(&d.files()).ok();
+    assert!(p.is_none() || d.is_open(), "somebody is private: {d:?}\n{:?}", d.files());
+    p
+}
 fn games(usual: usize) -> usize {
     std::env::var("GAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
 }
 /// The first version of a game, with a number for everybody.
 fn first(now: &Drawn) -> Option<(Program, Past)> {
-    let mut p = check(&now.files()).ok()?;
+    let mut p = compiled(now)?;
     let past;
     (p.names.who, past) = Names::default().go_on(&p.names, &Past::default(), &nobody).expect("nobody was here before");
     Some((p, past))
@@ -325,7 +368,7 @@ impl Drawn {
     fn edit(&mut self, r: &mut Rng, story: &Story) {
         let n = self.files.len();
         let i = r.below(self.all.len().max(1));
-        match if self.all.is_empty() { 13 } else { r.below(16) } {
+        match if self.all.is_empty() { 13 } else { r.below(18) } {
             0 => self.files[r.below(n)] = format!("more/f{}", r.below(9)),
             1 => self.files.swap(r.below(n), r.below(n)),
             2..=4 => self.all[i].file = r.below(n),
@@ -335,6 +378,7 @@ impl Drawn {
             9 | 10 => self.take_out(i),
             11 => self.how = [How::Named, How::MainWithout, How::OneText][r.below(3)],
             12 => *self = story.0[r.below(story.0.len())].0.clone(),
+            16 | 17 => self.hide_or_show(i, r),
             _ => {
                 let one = self.one(r, 6);
                 self.all.push(one)
@@ -347,7 +391,7 @@ impl Drawn {
 #[test]
 fn an_edit_does_what_the_specification_says() {
     let mut r = Rng(0x2545_f491_4f6c_dd1d);
-    let (mut edits, mut taken, mut same, mut moved, mut back, mut texts) = (0, 0, 0, 0, 0, 0);
+    let (mut edits, mut taken, mut same, mut moved, mut back, mut texts, mut hiding) = (0, 0, 0, 0, 0, 0, 0);
     for _ in 0..games(600) {
         let mut now = Drawn::new([How::Named, How::Named, How::OneText][r.below(3)]);
         for _ in 0..3 + r.below(5) {
@@ -360,7 +404,7 @@ fn an_edit_does_what_the_specification_says() {
         for _ in 0..60 {
             let mut new = now.clone();
             (0..1 + r.below(3)).for_each(|_| new.edit(&mut r, &story));
-            let Ok(mut q) = check(&new.files()) else { continue };
+            let Some(mut q) = compiled(&new) else { continue };
             let there: Vec<String> = p.kinds.iter().map(|k| k.name.to_string()).filter(|_| r.below(3) == 0).collect();
             let got = p.names.go_on(&q.names, &past, &|kind| there.iter().any(|t| t == kind));
             let want = story.who(&new).filter(|who| story.can_become(&new, who, &there));
@@ -383,6 +427,8 @@ fn an_edit_does_what_the_specification_says() {
             assert!(!want_same || p.id == q.id);
             same += want_same as u32;
             taken += 1;
+            // the same game, and only other things are private
+            hiding += (want_same && now.all.iter().zip(&new.all).any(|(a, b)| a.hides != b.hides)) as u32;
             for (j, k) in want.iter().enumerate() {
                 match was.iter().position(|w| w == k) {
                     Some(i) => moved += (now.place(i) != new.place(j)) as u32,
@@ -400,10 +446,17 @@ fn an_edit_does_what_the_specification_says() {
         }
     }
     println!(
-        "{edits} edits, {taken} taken, {same} the same program, {moved} have moved, {back} are back, {texts} in another way"
+        "{edits} edits, {taken} taken, {same} the same program, {moved} have moved, {back} are back, {texts} in another way, {hiding} only hide something else"
     );
     assert!(
-        edits > 3000 && taken > 1000 && edits - taken > 1000 && same > 100 && moved > 100 && back > 100 && texts > 100
+        edits > 3000
+            && taken > 1000
+            && edits - taken > 1000
+            && same > 100
+            && moved > 100
+            && back > 100
+            && texts > 100
+            && hiding > 100
     )
 }
 
@@ -449,7 +502,7 @@ impl Truth {
     fn edit(&mut self, d: &mut Drawn, r: &mut Rng) {
         let n = d.files.len();
         let i = r.below(d.all.len().max(1));
-        match if d.all.is_empty() { 11 } else { r.below(13) } {
+        match if d.all.is_empty() { 11 } else { r.below(15) } {
             0 => {
                 let (f, name) = (r.below(n), format!("more/f{}", r.below(9)));
                 if !d.files.contains(&name) {
@@ -477,6 +530,7 @@ impl Truth {
                     *f = (0, to[r.below(to.len())])
                 }
             }
+            13 | 14 => d.hide_or_show(i, r),
             // somebody comes back as they were, and maybe to another file
             10 => {
                 let who = r.below(self.next);
@@ -601,7 +655,7 @@ fn whoever_makes_the_edits_knows_who_is_who() {
                 if truth.follows_another(&new) {
                     continue;
                 }
-                let Ok(mut q) = check(&new.files()) else { continue };
+                let Some(mut q) = compiled(&new) else { continue };
                 let (got, is_right) = (p.names.go_on(&q.names, &past, &nobody), truth.is_right(&new));
                 assert!(got.is_err() || is_right, "{:#?}\n{new:?}", truth.story);
                 let Ok((who, after)) = got else {
@@ -650,7 +704,7 @@ fn a_refused_edit_leaves_nothing_behind() {
             assert_eq!(state(&w), state(&twin));
             let mut new = truth.story.last().unwrap().clone();
             truth.edit(&mut new, &mut r);
-            let Ok(mut q) = check(&new.files()) else { continue };
+            let Some(mut q) = compiled(&new) else { continue };
             let fits = p.names.go_on(&q.names, &past, &|kind| !w.all(kind).is_empty());
             // compiling takes the time here, so most of those that nobody could mind are left out
             let stays = |k: &Kind| w.all(&k.name).is_empty() || q.kinds.iter().any(|o| o.name == k.name);

@@ -68,7 +68,9 @@ juke_status juke_reload(juke_world *world, const char *source, size_t length, ju
  * an edit, the files say who is who, and a game that was one text without a name could be from any of them.
  * If two files have an object of the same name, the main file gives one of them another name, and that is its kind here:
  * "DungeonDoor" after `use dungeon with Door as DungeonDoor`. While a world is open, such a name never comes to mean another
- * object. An edit that would do that is refused. */
+ * object. An edit that would do that is refused.
+ * `private` in a file is about the code of other files, and never about the host: it finds private objects, fields, lists and
+ * tuning like all others, by the same names, and can make, read, change and tune them. */
 typedef struct juke_file {
     const char *name;
     size_t name_length;
