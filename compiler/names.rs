@@ -508,7 +508,7 @@ impl Names {
             let Some(first) = past.host.get(called).filter(|k| **k != who[j]) else { continue };
             let was = &past.last[*first];
             let (is, how) = if was == id {
-                let how = "Others have had this name, so bring it back as it was first, and save the change after that";
+                let how = "Bring it back as it was first, and save the change after that. If this is another one, it needs another name";
                 ("which was taken out, and is not the same any more".to_string(), how)
             } else {
                 let how = "A name cannot come to mean another object while the game runs. Use another one, or start the game again";

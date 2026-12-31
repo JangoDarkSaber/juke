@@ -693,7 +693,7 @@ If only a running task is in the way, the message says so, and the same edit goe
 
 ### Who is who
 
-An object or a part is the same one as before if it has the same name in the same file, whatever is written in it now.
+An object or a part is the same one as before if it has the same name in the same file, whatever is written in it now. With another name there, it is somebody else.
 
 It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: one had this name before, one has it now, and everything in it is as it was. Spaces and comments do not count, and what another file calls somebody does not either. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that.
 

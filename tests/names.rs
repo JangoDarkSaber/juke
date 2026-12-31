@@ -815,7 +815,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
     };
     let changed = |called: &str, file: &str| {
         format!(
-            "for the host, {called} is Door in {file}, which was taken out, and is not the same any more. Others have had this name, so bring it back as it was first, and save the change after that"
+            "for the host, {called} is Door in {file}, which was taken out, and is not the same any more. Bring it back as it was first, and save the change after that. If this is another one, it needs another name"
         )
     };
     let no_name = "a file without a name";
