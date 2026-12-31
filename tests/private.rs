@@ -817,6 +817,170 @@ part Wand {
     assert_eq!(wrong(&lamps("for each l in all(Lamp) { }").clone()), why.replace("14:22", "14:27"))
 }
 
+/// Does what the message proposes. That is a whole line of the main file in quotes, or another name at the place that it is about.
+fn do_what_it_says(f: &Files) -> Files {
+    let Err(Error { at, message, .. }) = check(f) else { panic!("this should not compile: {f:?}") };
+    let mut lines: Vec<String> = f.0[0].1.lines().map(Into::into).collect();
+    if let Some((_, line)) = message.split_once("as in \"") {
+        let line = line.trim_end_matches('"');
+        let file = |l: &str| l.split(" with ").next().unwrap().to_string();
+        match lines.iter_mut().find(|l| file(l) == file(line)) {
+            Some(l) => *l = line.to_string(),
+            // at the end, because the files that only others name come after everything in the main file
+            None => lines.push(line.to_string()),
+        }
+    } else {
+        let (_, name) = message.rsplit_once("such as ").unwrap_or_else(|| panic!("{message}"));
+        let (line, col) = (&mut lines[at.line as usize - 1], at.col as usize - 1);
+        let end = line[col..].find([' ', ',']).map_or(line.len(), |n| col + n);
+        line.replace_range(col..end, name)
+    }
+    let mut f = f.clone();
+    f.0[0].1 = lines.join("\n") + "\n";
+    f
+}
+
+/// If a private object and a public one would have the same name for the host, the message proposes another name for the private
+/// one. The code of the main file cannot use that one anyway, but it can use the public one, also under a name that this file has
+/// given it. So whoever does what the message says has not changed whom a name means. It does not matter which file comes first.
+#[test]
+fn what_is_private_makes_way_for_a_name_that_code_uses() {
+    // this says `Spark` in every way that there is, and always means the public one
+    let main = "object Main {
+    mine: Spark?
+    others: list of Spark
+    body: Body(radius: 1m)
+    there = 0
+    sum = 0
+    touched = 0
+    on update {
+        if not mine { begin() }
+        there = all(Spark).count
+        for each s in all(Spark) { sum += s.heat }
+    }
+    on touch(who: Spark) { touched += 1 }
+    function begin() {
+        let s = make Spark(heat: 3)
+        mine = s
+        others.add(s)
+        start watch(s)
+    }
+    function warm(it: Spark) { it.heat += 1 }
+    task watch(it: Spark) {
+        while true {
+            needs it
+            warm(it)
+            wait 10ms
+        }
+    }
+}
+";
+    let flame = "object Flame { heat = 7
+    body: Body(radius: 1m) }
+";
+    let magic = "private object Spark { glow = 1
+    body: Body(radius: 1m) }
+object Wand {
+    last: Spark?
+    on update { if not last { last = make Spark } }
+}
+";
+    let of_two = "as in \"use magic with Spark as MagicSpark\"";
+    // what the main file says about two files, the name that its code uses, and how the message ends
+    let games = [
+        (["use fire with Flame as Spark", "use magic"], "Spark", of_two),
+        (["use sparks", "use magic"], "Spark", of_two),
+        // only another file uses magic.jk
+        (["use fire with Flame as Spark", "use wands"], "Spark", of_two),
+        // something else in there has another name already
+        (
+            ["use fire with Flame as Spark", "use magic with Wand as Staff"],
+            "Spark",
+            "as in \"use magic with Wand as Staff, Spark as MagicSpark\"",
+        ),
+        // the main file has given both the same name
+        (
+            ["use fire with Flame as Glow", "use magic with Spark as Glow"],
+            "Glow",
+            ": Glow is Flame in fire.jk in this file, so Spark in magic.jk needs another name here, such as MagicSpark",
+        ),
+    ];
+    for (uses, name, how) in games {
+        for order in [[0, 1], [1, 0]] {
+            let game = |uses: [&str; 2], magic: &str| {
+                files(&[
+                    ("main.jk", &(order.map(|i| uses[i]).join("\n") + "\n" + &main.replace("Spark", name))),
+                    ("fire.jk", flame),
+                    ("sparks.jk", &flame.replace("Flame", "Spark")),
+                    ("magic.jk", magic),
+                    ("wands.jk", "use magic\n"),
+                ])
+            };
+            let clash = game(uses, magic);
+            let why = wrong(&clash);
+            assert!(why.ends_with(how), "{uses:?}, {order:?}: {why}");
+            let fixed = do_what_it_says(&clash);
+
+            // The same game, if that object had had this name from the beginning and never been in the way. Nobody can doubt whom
+            // a name means in there
+            let calm = [uses[0], &uses[1].replace(" with Spark as Glow", "")];
+            assert_eq!(program(&fixed).id, program(&game(calm, &magic.replace("Spark", "MagicSpark"))).id, "{fixed:?}");
+
+            // Somebody writes the private object while the game runs. That edit is refused, and goes in with what the message
+            // proposes. Whoever is in the level keeps their name, the task goes on, and the code of the main file finds the same
+            // ones as in the game that nobody edits
+            let wand = if how.contains("Staff") { "Staff" } else { "Wand" };
+            let mut game = Both::new(&game(calm, "object Wand { }\n"), &["Main", wand]);
+            game.go_on(5);
+            assert!(why.ends_with(&game.refuses(&clash).message));
+            game.go_on(5);
+            game.w.reload(&fixed).unwrap_or_else(|e| panic!("{e:?}\n{fixed:?}"));
+            for _ in 0..5 {
+                assert!(game.w.tick(&[]) && game.twin.tick(&[]));
+                let look = |w: &World| {
+                    let sums = ["there", "sum", "touched"].map(|f| num(w, w.all("Main")[0], f));
+                    (w.all(name), num(w, w.all(name)[0], "heat"), sums, w.live_tasks())
+                };
+                assert_eq!(look(&game.w), look(&game.twin), "{uses:?}, {order:?}")
+            }
+            assert_eq!([name, "MagicSpark"].map(|k| game.w.all(k).len()), [1, 1])
+        }
+    }
+    // the other way round, that code would not compile any more
+    let turned = files(&[
+        ("main.jk", &format!("use fire with Flame as FireFlame\nuse magic\n{main}")),
+        ("fire.jk", flame),
+        ("magic.jk", magic),
+    ]);
+    assert_eq!(wrong(&turned), "main.jk:4:11: Spark is private in magic.jk, so only that file can use it");
+
+    // If both are private, the code of the main file can use neither. Then it is the one that has got its name here, or the later
+    // one if both have. And what is in the main file has to keep its name, also if it is private
+    let flame = "as in \"use fire with Flame as FireFlame\"";
+    let glow =
+        "Glow is Flame in fire.jk in this file, so Spark in magic.jk needs another name here, such as MagicSpark";
+    let own = "there is an object Spark in this file, so Flame in fire.jk needs another name here, such as FireFlame";
+    for (main, fire, magic, how) in [
+        ("use fire with Flame as Spark\nuse magic", "private object Flame { }", "private object Spark { }", flame),
+        ("use magic\nuse fire with Flame as Spark", "private object Flame { }", "private object Spark { }", flame),
+        (
+            "use fire with Flame as Glow\nuse magic with Spark as Glow",
+            "private object Flame { }",
+            "private object Spark { }",
+            glow,
+        ),
+        ("use magic\nprivate object Spark { }", "", "object Spark { }", of_two),
+        ("private object Spark { }\nuse magic", "", "object Spark { }", of_two),
+        ("private object Spark { }\nuse magic", "", "private object Spark { }", of_two),
+        ("use fire with Flame as Spark\nprivate object Spark { }", "object Flame { }", "", own),
+    ] {
+        let f = files(&[("main.jk", &format!("{main}\nobject Main {{ }}\n")), ("fire.jk", fire), ("magic.jk", magic)]);
+        let why = wrong(&f);
+        assert!(why.ends_with(how), "{main}: {why}");
+        program(&do_what_it_says(&f));
+    }
+}
+
 /// Real games, divided at random, with names hidden at random. Whether another file uses one of them is known from somewhere else.
 /// If so, the game is refused, and the message names it and the place. If not, it is the same game to the last letter of its C.
 #[test]

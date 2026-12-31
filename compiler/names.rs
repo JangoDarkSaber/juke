@@ -154,11 +154,16 @@ fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
                 let host = if tree[i].is_part { "" } else { ". The main file can say what the host calls it" };
                 return fail(private_in(from, read[of].file) + host, *from_at);
             }
-            let who = &all.ids[i];
             if let Some(name) = aliases.insert(i, to.clone()) {
-                return fail(format!("{who} already has another name in this file: {name}"), *at);
+                return fail(format!("{} already has another name in this file: {name}", all.ids[i]), *at);
             }
-            let why = match says.insert(to.clone(), i) {
+            let (mut who, mut other, mut at) = (i, says.insert(to.clone(), i), *at);
+            // If only the other one is private, that one gets another name, because code here can only mean this one
+            if let Some(o) = other.filter(|o| home[*o] != f && tree[*o].is_private && !tree[i].is_private) {
+                at = r.aliases.iter().find(|a| a.to.0 == *to).expect("where it got its name").to.1;
+                (who, other) = (o, Some(i))
+            }
+            let why = match other {
                 Some(o) if home[o] == f => {
                     format!("there is {} {to} in this file", if tree[o].is_part { "a part" } else { "an object" })
                 }
@@ -166,8 +171,8 @@ fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
                 None if is_taken(to) => format!("{to} is something that Juke brings with it"),
                 None => continue,
             };
-            let how = another(read[of].path, from);
-            return fail(format!("{why}, so {who} needs another name here, such as {how}"), *at);
+            let (id, how) = (&all.ids[who], another(read[home[who]].path, &all.ids[who].name));
+            return fail(format!("{why}, so {id} needs another name here, such as {how}"), at);
         }
         let mut knows: BTreeMap<Name, Found> = BTreeMap::new();
         let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
@@ -258,11 +263,12 @@ fn name_for_the_host(read: &[Read], home: &[usize], tree: &mut [Thing], scopes: 
     for i in (0..tree.len()).filter(|i| !tree[*i].is_part).collect::<Vec<_>>() {
         let name = main.and_then(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
         if let Some(other) = taken.insert(name.clone(), i).filter(|o| scopes.ids[*o] != scopes.ids[i]) {
-            // The one that has got its name here can get another one, and whoever is in the main file has to keep it. If only one
-            // of them is private, that one, because no code has to change for it
+            // If only one of them is private, that one gets another name, because no code here can use the one that it has.
+            // Otherwise the one that has got its name here, and whoever is in the main file has to keep it
             let hides = |k: usize| home[k] > 0 && tree[k].is_private;
             let has_one = main.is_some_and(|m| m.contains_key(&other));
-            let who = if home[i] == 0 || has_one || hides(other) && !hides(i) { other } else { i };
+            let is_other = if hides(other) != hides(i) { hides(other) } else { home[i] == 0 || has_one };
+            let who = if is_other { other } else { i };
             let at = read[0].uses.iter().find(|u| u.0 == home[who]).map_or(At { line: 1, col: 1 }, |u| u.1);
             let how = with_another(&read[0], read[home[who]].path, &scopes.ids[who].name);
             let both = format!("{} and {} would both be called {name}", scopes.ids[other], scopes.ids[i]);
