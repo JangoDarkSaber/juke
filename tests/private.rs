@@ -340,7 +340,41 @@ object Farm {
 
     // the same in one file, where nothing is private, is the same game
     let one = files(&[("main.jk", &(public(CROPS) + &main.replace("use crops\n", "")))]);
-    assert_eq!(program(&one).id, program(&f).id)
+    assert_eq!(program(&one).id, program(&f).id);
+
+    // A function of another file can give it back as well, and nobody writes down of what type that is. It is as private as before
+    // for everybody but the file that it comes from
+    let farm = "use crops\nuse digger\nobject Farm {
+    plant: Plant
+    function some() { return plant.roots }
+    function twice() {
+        let r = some()
+        return r
+    }
+}
+";
+    let digger = "use main\nobject Digger {
+    farm: Farm?
+    n = 0
+    on update {
+        if farm {
+            let r = farm.twice()
+            n += r§.depth
+        }
+    }
+}
+";
+    let (digger, at) = marked(digger);
+    let elsewhere = files(&[("main.jk", farm), ("digger.jk", &digger), ("crops.jk", CROPS)]);
+    assert_eq!(
+        wrong(&elsewhere),
+        format!("digger.jk:{at}: Roots is private in crops.jk, so only that file can use it")
+    );
+    let there = files(&[("main.jk", &farm.replace("use digger\n", "")), ("crops.jk", &format!("{}{CROPS}", digger))]);
+    let mut w = world(&there);
+    let [farm, digger] = ["Farm", "Digger"].map(|k| w.spawn(k, k, 0).unwrap());
+    assert!(w.set(digger, "farm", Value::Link(farm)) && w.tick(&[]));
+    assert_eq!(num(&w, digger, "n"), 1.0)
 }
 
 /// Others find a public part by what it is, and not by the name of a field. So a private field or a private object does not hide
