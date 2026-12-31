@@ -195,12 +195,12 @@ An edit of the gem game takes 140 ms, so this is half a percent of it. **I would
 
 ## Is it ready for...
 
-**...several files and modules?** Several files, yes, and each with names of its own. That came after this review, and hardly touched the checker. Of these, only the fourth is still missing:
+**...several files and modules?** Several files, yes, and each with names of its own. That came after this review, and hardly touched the checker. All four of these are there now, as far as a game needs them:
 
 - **A position needs a file.** The smallest way: lines go on counting from one file to the next, and a table says where each file begins. Then only whoever shows a line has to look it up. That is the checker's messages, the runtime's, live edits and `#line`.
 - **A name needs an owner.** `things` was one map for the whole game, and fields, tasks and live edits went by text. Two files with a `Health` each were a mistake. Now `names.rs` finds out whom every file means before the checker begins, and gives everybody a name that is there once. A live edit asks there first who is who, by the file, the name in it and everybody who was there before, and nothing of that is in the texts that the runtime compares.
 - **The order of the files must decide nothing, or be written down.** The order of the objects decides who acts first, and [the main file](specification.md#several-files) says it.
-- **A module has to say what it promises:** its names, their types, what its functions give back, and what they change. The facts are the start of that.
+- **A module has to say what it promises:** its names, their types, what its functions give back, and what they change. Now a file says what it [keeps to itself](specification.md#public-and-private), and everything else is the promise. The checker asks in one place (`may_use`) whether code may use something of another file. It goes by the type of what the code holds, and not by how the code has come to it. What functions give back and change is still worked out from their code, with all files at hand. A library that is compiled by itself would have to write that down, and the facts are the start of it.
 
 **...compiling only what has changed?** No, and it can wait. An edit of the gem game changes this many of its 71 C functions:
 
@@ -272,6 +272,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 3. **Who acts first if there are several files?** Decided on 30 December: the order in which the main file names them, and never the order of files on a disk. Files that only others name follow [breadth-first](specification.md#files-that-only-others-name).
 4. **Should the runtime set the host's floating-point settings aside?** Decided on 29 December: yes. This is number 9 above. A host that wants its own settings does not get them inside of a tick.
 5. **What if two files have the same name for something?** Decided on 30 December: a file that uses both [gives one of them another name](specification.md#two-files-one-name), and the main file decides what the host calls an object. In a running game, [who somebody is](specification.md#who-is-who) goes by the file and the name in it.
+6. **What does a file promise to others?** Decided on 31 December: everything that it does not say to be [private](specification.md#public-and-private). The border is the file. The word is not in the number of a program, and a host sees everything.
 
 ## What became of the last review
 

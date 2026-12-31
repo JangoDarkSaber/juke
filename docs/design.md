@@ -85,6 +85,23 @@ Half of what a step does must not stay behind: a gem that has left one bag has t
 
 **Left out:** a list of single names to take from a file, a short name for a whole file as in `use crops as plants`, and files that hand on what they use themselves. A file for a game is short enough to know as a whole. If that turns out to be wrong, each of them can come later without changing what is there.
 
+## Why a file says what is private, and not what is public
+
+`private water = 10`, and no other file can use it. Everything without that word is public.
+
+- **The files of a game use each other all the time.** The gem game, divided into four files by topic, uses 35 of its 101 names from another file. With a word for what is public, nobody could divide a game any more without changing it, and every file would begin with a mistake.
+- **The border is the file, and not the object.** Whoever writes a file knows all of it, and things in one file often belong together, as a plant and its roots do. So there is one rule, for a whole part and for a single field. `use` already goes by files.
+- **It goes by what something is, and never by the way there.** Code can come to a private part in many ways: a public field, a call, a list, a local. If each of them had a rule of its own, one would be missing. So there is only one question, whether this code may use this thing, and `may_use` in `compiler/check/types.rs` answers it. Others may still hold such a thing and hand it back. Many languages refuse a public field with a private type. But then hiding a part would take a second word, in front of every field that has it.
+- **It never changes what a game does.** If it did, a wolf would survive a blast because of a word in front of its `Health`. So a public part is found by its type also in a private field, the word is not in the number of a program, and it can come and go while a game runs. The same text can only come to mean somebody else if, in the same edit, one file hides a name and another one shows it. Then it is another program, exactly as if the text had been changed.
+- **A host sees everything.** It asks for `gems` as text while the game runs, so no compiler could warn it. And it needs what is private: the two hosts of the gem game read nine values that no other object or part uses.
+- **A private object can have a name for the host, and that is all the name is for.** The host has to tell two of them apart, and only the main file can see to that. If its code could use the name, `private` would end where the main file begins. And nothing else in the main file can have that name, or it would come to mean somebody else as soon as the object is public.
+
+**What a file promises** is everything that it does not hide. That is more than what stands in it: what a function gives back is worked out from its code, and so is which public fields it can change. If a function begins to change `target`, whoever has asked for `target` before a call has to ask again. And which public parts somebody has is part of the promise too. Within a game, nobody has to think of that, because the compiler reads all files every time. For a library, it is a reason to hide what others do not need.
+
+**Cost:** whoever forgets the word has promised something without knowing it, and nobody says so. Within a file, nothing is protected. Somebody who divides a file can find that the two halves need something of each other that is private. And everything or nothing is a coarse choice: others can read and change a field, or neither.
+
+**Left out:** a word for what is public, which is the better way for libraries alone, and would break every game that has several files. An underscore in front of a name, because hiding something would then change its name, and with it the program and what the host calls it. A list of names at the top of a file, because everything would be written down twice. And fields that others can read and not change: that may come one day, and [roadmap.md](roadmap.md#the-language-itself) has it.
+
 ## Why through C
 
 C compilers exist for every machine that games run on, they are good at making code fast, and debuggers understand what comes out of them. The part of the compiler that knows about C is kept apart, so another way can take its place. Nobody has to read the C.

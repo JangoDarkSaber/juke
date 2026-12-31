@@ -12,6 +12,7 @@ Every program has a number of 64 bits. It is in the compiled code, and the runti
 | Another type, value, operator or text | Spaces, Windows' line ends, and a new line wherever that ends nothing |
 | Another order: of objects, parts, fields, tuning, functions, statements, or values such as in `Gem(worth: 5, size: 2)` | Brackets that change nothing, as in `(a * b) + c` |
 | Another name that [the main file gives](../docs/specification.md#two-files-one-name) to an object | Every other name that a file gives to somebody from another file |
+| A name that means somebody else, also if the text is the same | Whether something is [private](../docs/specification.md#public-and-private), if every name still means who it did |
 | | Another spelling of the same number: `1` and `1.0`, or `100ms` and `0.1s` |
 | | The name of the file, the machine, the C compiler, and how it optimizes |
 
@@ -45,6 +46,8 @@ Before there was this page, the number was made from the text that Rust prints f
 **Files are not in it either.** A game that is divided into several files is still the same list of objects and parts. The number goes by their order, and not by the file they stand in, the names of the files, or who uses whom. `tests/files.rs` divides all games in the repository at random, and they keep their numbers.
 
 **Two files can have the same name for something.** Here, everybody has a name that is there once, and that stands wherever somebody is meant. An object has the one that the host knows: its own, or the one that the main file gives it. After all objects, the parts get theirs, in the order of the game. A part has its own name if nobody has that yet. If somebody does, a space and a number follow, the first that is free from 2 on: `Health`, `Health 2`, `Health 3`. Nobody can write such a name. So the number tells two of them apart, and what a file calls them is not in it.
+
+**The word `private` is not in it.** It decides which code compiles, and never what a game does. But whom a name means can depend on it. If `a.jk` and `b.jk` both have a `Health`, and `b.jk` hides its own, then `Health` in another file is the one in `a.jk`. If they change places in that, the same text means the other one, and that is another number: `Health 2` stands where `Health` was. It is the number that the program would have if that file had said which one it means. `tests/private.rs` hides names in real games and in random ones, and holds that against each other.
 
 `Coin()` can be a new part in one file, and the call of a function in another one that does not know that part. Both are written down in the same way. That is enough, because nothing takes both: a new part can only go into a list, and no function can give one back.
 
