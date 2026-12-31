@@ -180,6 +180,10 @@ impl<'a> Checker<'a> {
         let Call { n, args, at, wanted } = *call;
         let line = at.line;
         let is_part = matches!(*of, Ty::Part(_));
+        // Parts belong to their list. So whoever changes it makes them, copies them or throws them away
+        if let Ty::Part(t) = &*of {
+            self.may_use(t, "", at)?
+        }
         let how = use_list(&g.ty);
         let want: &[Ty] = match &**n {
             "add" if is_part => {

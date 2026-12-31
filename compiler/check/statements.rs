@@ -267,9 +267,10 @@ impl<'a> Checker<'a> {
             }
             St::Destroy(x) => {
                 let g = self.value(b, x, out)?;
-                if g.ty.who().is_none() {
+                let Some(n) = g.ty.who() else {
                     return fail(format!("destroy takes an object, but this is {}", g.ty.show()), x.at);
-                }
+                };
+                self.may_use(n, "", x.at)?;
                 self.must_be_here(b, x, &g, x.at)?;
                 put(out, ir::St::Do(Act::Destroy(g.x)))
             }
@@ -405,6 +406,7 @@ impl<'a> Checker<'a> {
             if op != "=" {
                 return fail(format!("{op} needs numbers, but {name} is {}", t.ty.show()), to.at);
             }
+            self.may_use(n, "", to.at)?;
             let values = self.whole(b, n, x, out)?;
             out.push(ir::Stmt { line, kind: ir::St::PutItem { list: item.list, at: Some(item.at), values } });
             return Ok(());

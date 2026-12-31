@@ -50,6 +50,7 @@ impl<'a> Checker<'a> {
             let Some((_, want, to, _)) = rows.iter().find(|r| r.0 == *f) else {
                 return fail(format!("{n} has no {f}"), x.at);
             };
+            self.may_use(n, f, x.at)?;
             let from = out.len();
             let g = self.value(b, x, out)?;
             self.fits(want, &g.ty, x.at, f)?;
@@ -87,6 +88,7 @@ impl<'a> Checker<'a> {
             let Some(f) = known.filter(|f| !matches!(f.ty, Ty::Lib(_) | Ty::Part(_) | Ty::List(_))) else {
                 return fail(format!("{} has no {n} that could be given a value", one(name)), v.at);
             };
+            self.may_use(name, n, v.at)?;
             all.push((n.to_string(), f.at, f.ty, v))
         }
         if let Some(p) = place {
@@ -341,6 +343,9 @@ impl<'a> Checker<'a> {
     }
     fn member(&mut self, b: &mut Body<'a>, on: &Expr, g: Got, f: &Name, at: At) -> Res<Got> {
         use ir::Expr as I;
+        if let Some(n) = g.ty.thing() {
+            self.may_use(n, f, at)?
+        }
         // what a call gives back has none, because the next call can give back somebody else
         let path = match &on.kind {
             Ex::Name(n) if &**n == "self" => Some(format!("self.{}{f}", b.seat.prefix)),
@@ -424,6 +429,9 @@ impl<'a> Checker<'a> {
             Ex::Name(n) => Ok((Who::Me, vec![b.seat.clone()], n.clone(), mine)),
             Ex::Dot(on, n) => {
                 let mut g = if let Some(g) = on_got { g } else { self.expr(b, on, out)? };
+                if let Some(t) = g.ty.thing() {
+                    self.may_use(t, n, f.at)?
+                }
                 if g.ty.who().is_some() {
                     b.settle(&mut g, out, on.at.line)
                 }
