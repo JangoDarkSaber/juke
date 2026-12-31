@@ -284,6 +284,8 @@ fn a_file_only_knows_what_it_names() {
         ("make Wolf", "Wolf"),
         ("make Wolf at body.place", "Wolf"),
         ("for each w in all(Wolf) { }", "Wolf"),
+        ("if all(Wolf).count > 2 { }", "Wolf"),
+        ("while all(Wolf).count > 2 { return }", "Wolf"),
         ("if true { while false { for each i in 1 to 2 { let w = make Wolf } } }", "Wolf"),
     ] {
         let text = main(line);
@@ -311,13 +313,16 @@ fn a_file_only_knows_what_it_names() {
             check(&files(&all)).unwrap_or_else(|e| panic!("{line}: {e:?}"));
         }
     }
-    // a part that is written down for a list of somebody else
-    let hero = "use wolf\nobject Hero {\n foe: Wolf?\n on update { if foe { foe.marks.add(Mark(worth: 2)) } }\n}";
+    // a part that is written down for a list of somebody else, also if nothing is in the brackets
     let wolf = "use mark\nobject Wolf {\n marks: list of Mark\n}";
-    let all = [("hero.jk", hero), ("wolf.jk", wolf), ("mark.jk", "part Mark { worth = 1 }")];
-    let how = "Mark is in mark.jk. Write \"use mark\" at the top of this file to use it here";
-    assert_eq!(wrong(&all), format!("hero.jk:4:37: {how}"));
-    check(&files(&[("hero.jk", &format!("use mark\n{hero}")), all[1], all[2]])).unwrap();
+    for mark in ["Mark(worth: 2)", "Mark()"] {
+        let hero =
+            format!("use wolf\nobject Hero {{\n foe: Wolf?\n on update {{ if foe {{ foe.marks.add({mark}) }} }}\n}}");
+        let all = [("hero.jk", &hero[..]), ("wolf.jk", wolf), ("mark.jk", "part Mark { worth = 1 }")];
+        let how = "Mark is in mark.jk. Write \"use mark\" at the top of this file to use it here";
+        assert_eq!(wrong(&all), format!("hero.jk:4:37: {how}"));
+        check(&files(&[("hero.jk", &format!("use mark\n{hero}")), all[1], all[2]])).unwrap();
+    }
     // others can only use the main file if its name could stand in the code
     for (name, fine) in [("start", "start"), ("jump-lab", "jump_lab"), ("2048", "_2048"), ("my game", "my_game")] {
         let all = |wolf: &str| {
@@ -339,6 +344,14 @@ fn a_file_only_knows_what_it_names() {
     let hero = "use wolf\nobject Hero {\n foe: Wolf?\n on update { if foe { foe.health.left -= 1 } }\n}";
     let wolf = "use health\nobject Wolf {\n health: Health\n on update { }\n}";
     check(&files(&[("hero.jk", hero), ("wolf.jk", wolf), ("health.jk", "part Health { left = 1 }")])).unwrap();
+}
+
+/// `Wolf()` can also be a call. Then it is one, whoever is called like that in another file.
+#[test]
+fn a_function_can_be_called_like_somebody_in_another_file() {
+    let hero = "object Hero {\n n = 0\n on update { Wolf()\n n = count()\n start rest() }\n function Wolf() { n += 1 }\n function count() { return 3 }\n task rest() { wait 1s }\n}";
+    let others = "object Wolf { }\npart count { }\npart rest { }";
+    check(&files(&[("main.jk", "use hero\nuse others"), ("hero.jk", hero), ("others.jk", others)])).unwrap();
 }
 
 /// `use` only means something between objects and parts. Everywhere else it is a name.

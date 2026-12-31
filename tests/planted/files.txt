@@ -61,10 +61,20 @@ compiler/syntax.rs, files::a_file_only_knows_what_it_names
 -                self.named.push((what.clone(), of));
 +                let _ = of;
 
-`all(Wolf)` does not name a wolf
+`all(Wolf)` does not name a wolf, so `all(Wolf).count` needs no `use`
 compiler/syntax.rs, files::a_file_only_knows_what_it_names
--                        self.named.push((n.clone(), *at));
-+                        let _ = at;
+-                        Some(Expr { kind: Ex::Name(n), at }) if &**f == "all" => self.named.push((n.clone(), *at)),
++                        Some(Expr { kind: Ex::Name(_), at: _ }) if &**f == "all" => {}
+
+`Mark()` does not name a mark, because nothing is in the brackets
+compiler/syntax.rs, files::a_file_only_knows_what_it_names
+-                        None => self.either.push((f.clone(), x.at)),
++                        None => {}
+
+A call of a function is taken for somebody in another file
+compiler/syntax.rs, files::a_function_can_be_called_like_somebody_in_another_file
+-                self.named.extend(self.either.drain(..).filter(|n| is_part(&n.0)));
++                self.named.extend(self.either.drain(..).filter(|n| is_part(&n.0) || true));
 
 `Mark(worth: 2)` does not name a mark
 compiler/syntax.rs, files::a_file_only_knows_what_it_names

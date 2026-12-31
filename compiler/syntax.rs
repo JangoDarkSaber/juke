@@ -215,6 +215,8 @@ struct Parser {
     /// How many things have been strung together since the last statement or field, with `+`, a dot or anything else.
     terms: u32,
     named: Vec<(Name, At)>,
+    /// `Coin()` in the object or part that we are in: a new part for a list, or a call of a function of its own.
+    either: Vec<(Name, At)>,
 }
 const MAX_DEPTH: u32 = 100;
 const MAX_TERMS: u32 = 1000;
@@ -225,11 +227,12 @@ pub fn parse(src: &str) -> Res<Vec<Thing>> {
 }
 /// One file of a game. Its lines go on counting from the files before it.
 pub fn file(src: &str, before: u32) -> Res<Text> {
-    let mut p = Parser { toks: lex(src, before)?, i: 0, depth: 0, terms: 0, named: vec![] };
+    let mut p = Parser { toks: lex(src, before)?, i: 0, depth: 0, terms: 0, named: vec![], either: vec![] };
     let mut all = vec![];
     loop {
         p.lines();
         if *p.tok() == Tok::End {
+            p.named.sort_by_key(|n| (n.1.line, n.1.col));
             return Ok(Text { all, named: p.named });
         }
         let at = p.at();
@@ -350,6 +353,8 @@ impl Parser {
             self.lines();
             let at = self.at();
             if self.take("}") {
+                let is_part = |n: &Name| t.funs.iter().all(|f| f.name != *n);
+                self.named.extend(self.either.drain(..).filter(|n| is_part(&n.0)));
                 return Ok(t);
             }
             if self.take("tuning") {
@@ -504,7 +509,6 @@ impl Parser {
                         let [Expr { kind: Ex::Name(n), at }] = &a[..] else {
                             return fail("all takes an object or a part, as in all(Gem)", x.at);
                         };
-                        self.named.push((n.clone(), *at));
                         Over::All(Type { name: n.clone(), maybe: false, list: false, at: *at })
                     }
                     _ => Over::List(x),
@@ -601,7 +605,15 @@ impl Parser {
                 self.named.push((n.clone(), x.at));
                 x = Expr { at: x.at, kind: Ex::New(n.clone(), self.given()?) }
             } else if self.take("(") {
-                x = Expr { at, kind: Ex::Call(Box::new(x), self.list(")", |p| p.expr())?) }
+                let with = self.list(")", |p| p.expr())?;
+                if let Ex::Name(f) = &x.kind {
+                    match with.first() {
+                        None => self.either.push((f.clone(), x.at)),
+                        Some(Expr { kind: Ex::Name(n), at }) if &**f == "all" => self.named.push((n.clone(), *at)),
+                        _ => {}
+                    }
+                }
+                x = Expr { at, kind: Ex::Call(Box::new(x), with) }
             } else {
                 self.depth -= 1;
                 return Ok(x);
