@@ -1,5 +1,6 @@
 //! What a file keeps to itself. Everything that code can do with something of somebody else is tried here with something private.
-//! `private` decides which code compiles, and never what a game does: so a host, a recording and a running game notice nothing.
+//! As long as every name means who it did, `private` decides which code compiles, and never what a game does. So a host, a
+//! recording and a running game notice nothing.
 use juke::syntax::Error;
 use juke::{Files, Input, Link, Options, Refusal, Value, World, c, check::check, ir};
 

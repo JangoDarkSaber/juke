@@ -211,7 +211,8 @@ If `garden.jk` said `plant.water = 5`, the game would not compile: `water is pri
 - **Only code in the same file can use it.** That is reading and changing, calling, starting and stopping, making one, and giving it a value by its name, as in `Plant(thirst: 1)`. It does not matter which object the code belongs to, or whether the file is the main file.
 - **What is in something private is private too.** Nobody else can use `plant.roots.depth`, although `roots` is public.
 - **Others can have the same name for something.** A private name is not known to them, so it never makes one unclear.
-- **It decides which code compiles, and never what a game does.** With or without it, it is the same program, with the same [number](#17-the-same-on-every-machine). It can come and go [while the game runs](#16-live-edits-and-tuning), and the [world outside](#18-the-world-outside) sees everything.
+- **By itself, it never changes what a game does.** As long as every name still means who it did, the game is the same program with it or without it, with the same [number](#17-the-same-on-every-machine). So it can come and go while the game runs. But if one file hides a name and another one shows it, that name can mean somebody else from then on. That is another program, and a running game treats it [like any other edit](#16-live-edits-and-tuning).
+- **The [world outside](#18-the-world-outside) sees everything,** also what is private.
 
 **Something private can come into the hands of others:** out of a public field, a link, a list, or as what a function gives back. That is allowed, and it opens nothing. What code can do with it depends on what it is, and not on how the code has come to it:
 

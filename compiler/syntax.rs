@@ -166,7 +166,7 @@ pub struct Type {
 pub struct Field {
     pub name: Name,
     /// Only the file that it is in can use it. The same goes for functions, tasks, objects and parts. This decides which code
-    /// compiles, and never what a game does.
+    /// compiles, and never what a game does, as long as every name means who it did.
     pub is_private: bool,
     pub ty: Option<Type>,
     pub value: Option<Expr>,
