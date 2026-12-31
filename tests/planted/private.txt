@@ -84,14 +84,14 @@ compiler/names.rs, private::only_its_own_file_can_use_what_is_private
 +                    Some(_) => continue,
 
 Advice changes a name that code needs, instead of one that only the host does
-compiler/names.rs, private::a_name_for_the_host_opens_nothing
--            let is_other = if hides(other) != hides(i) { hides(other) } else { home[i] == 0 || has_one };
-+            let is_other = home[i] == 0 || has_one;
+compiler/names/advice.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
+-            (means(k), !self.tree[k].is_private, others)
++            (means(k), false, others)
 
 It does so if the main file has given that name, and that file comes first. It was like that once
-compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
--            let is_other = if hides(other) != hides(i) { hides(other) } else { home[i] == 0 || has_one };
-+            let is_other = home[i] == 0 || has_one || hides(other) && !hides(i);
+compiler/names/advice.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
+-            (means(k), !self.tree[k].is_private, others)
++            (false, false, others)
 
 It does so if the main file has given both the same name, and the private one comes first
 compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
@@ -99,9 +99,9 @@ compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
 +            if let Some(o) = other.filter(|_| false) {
 
 Something private in the main file is to get another name, although only the main file can give one
-compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
--            let hides = |k: usize| home[k] > 0 && tree[k].is_private;
-+            let hides = |k: usize| tree[k].is_private;
+compiler/names/advice.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
+-            (means(k), !self.tree[k].is_private, others)
++            (!self.tree[k].is_private, means(k), others)
 
 It is to make way for a name that the main file gives
 compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses

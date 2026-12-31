@@ -268,6 +268,11 @@ fn files_that_only_others_name_come_last_and_breadth_first() {
     // a main file that names everybody says the same order by itself, and nobody else can change it
     let whole = with(&all, 0, "} }\n", "} }\nuse wolf\nuse gem\nuse sword\nuse pack\n");
     assert_eq!((id(&whole), id(&without(&whole))), (id(&all), id(&all)));
+    // If it names only one more, that one comes before the others that it leaves out, also at its end. If it first names those that
+    // were before it, everybody stays where they are
+    let more = |lines: &str| id(&with(&all, 0, "} }\n", &format!("}} }}\n{lines}")));
+    assert_eq!((more("use wolf\n"), more("use wolf\nuse gem\nuse sword\n")), (id(&all), id(&all)));
+    assert!(more("use sword\n") != id(&all) && more("use gem\nuse wolf\nuse sword\n") != id(&all));
 
     let book = include_str!("../docs/specification.md");
     for (name, uses) in &example[..4] {
@@ -385,6 +390,7 @@ fn a_file_only_knows_what_it_names() {
         assert_eq!(all(&not_known), format!("hero.jk:{}:{col}: {how}", at + 1));
         // over somebody else is not enough
         let over = format!("use main\n{not_known}");
+        let how = how.replace("at the top of this file", "below \"use main\"");
         assert_eq!(all(&over), format!("hero.jk:{}:{col}: {how}", at + 2));
         if !line.contains("left:") {
             let named = format!("use other\n{text}");
@@ -399,9 +405,9 @@ fn a_file_only_knows_what_it_names() {
         let hero =
             format!("use wolf\nobject Hero {{\n foe: Wolf?\n on update {{ if foe {{ foe.marks.add({mark}) }} }}\n}}");
         let all = [("hero.jk", &hero[..]), ("wolf.jk", wolf), ("mark.jk", "part Mark { worth = 1 }")];
-        let how = "Mark is in mark.jk. Write \"use mark\" at the top of this file to use it here";
+        let how = "Mark is in mark.jk. Write \"use mark\" at the end of this file to use it here, so that the order stays as it is";
         assert_eq!(wrong(&all), format!("hero.jk:4:37: {how}"));
-        check(&files(&[("hero.jk", &format!("use mark\n{hero}")), all[1], all[2]])).unwrap();
+        check(&files(&[("hero.jk", &format!("{hero}\nuse mark")), all[1], all[2]])).unwrap();
     }
     // others can only use the main file if its name could stand in the code
     for (name, fine) in [("start", "start"), ("jump-lab", "jump_lab"), ("2048", "_2048"), ("my game", "my_game")] {

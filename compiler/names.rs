@@ -21,6 +21,9 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
+mod advice;
+use advice::{another, code_says, then_it_means, with_another};
+
 /// Who somebody is.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Id {
@@ -29,14 +32,19 @@ pub struct Id {
     pub file: Option<Arc<str>>,
     pub name: Name,
 }
-impl Display for Id {
-    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        let file = match self.file.as_deref() {
+impl Id {
+    /// Which file it is in, as a message says it.
+    fn place(&self) -> &str {
+        match self.file.as_deref() {
             None => "a file without a name",
             Some("") => "the main file",
             Some(file) => file,
-        };
-        write!(f, "{} in {file}", self.name)
+        }
+    }
+}
+impl Display for Id {
+    fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
+        write!(f, "{} in {}", self.name, self.place())
     }
 }
 /// An object or a part.
@@ -171,8 +179,13 @@ fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
                 None if is_taken(to) => format!("{to} is something that Juke brings with it"),
                 None => continue,
             };
-            let (id, how) = (&all.ids[who], another(read[home[who]].path, &all.ids[who].name));
-            return fail(format!("{why}, so {id} needs another name here, such as {how}"), at);
+            let (id, how) = (&all.ids[who], another(r, &all.ids, read[home[who]].path, &all.ids[who].name));
+            // if the one that gets another name is private, the code here cannot have meant it
+            let then = match other {
+                Some(o) if code_says(r, to) && !tree[who].is_private => then_it_means(to, &all.ids[o]),
+                _ => String::new(),
+            };
+            return fail(format!("{why}, so {id} needs another name here, such as {how}{then}"), at);
         }
         let mut knows: BTreeMap<Name, Found> = BTreeMap::new();
         let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
@@ -196,7 +209,8 @@ fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
 fn every_name_is_clear(read: &[Read], home: &[usize], tree: &[Thing], scopes: &Scopes) -> Res<()> {
     let anywhere = by_name(scopes.ids.iter());
     let hidden = |i: usize| private_in(&scopes.ids[i].name, read[home[i]].file);
-    for ((r, knows), aliases) in read.iter().zip(&scopes.knows).zip(&scopes.aliases) {
+    for (f, r) in read.iter().enumerate() {
+        let (knows, aliases) = (&scopes.knows[f], &scopes.aliases[f]);
         for (name, at) in &r.named {
             let all = anywhere.get(name).map_or(&[][..], |a| a);
             let there: Vec<usize> = all.iter().copied().filter(|i| !tree[*i].is_private).collect();
@@ -209,16 +223,19 @@ fn every_name_is_clear(read: &[Read], home: &[usize], tree: &[Thing], scopes: &S
                     None => continue,
                 },
                 (Some(Found::Two(a, b)), _) => {
+                    let then = then_it_means(name, &scopes.ids[*a]);
                     let [a, b] = [a, b].map(|i| &read[home[*i]]);
-                    let how = with_another(r, b.path, name);
-                    format!("{name} is in {} and in {}. Give one of them another name, as in {how}", a.file, b.file)
+                    let how = with_another(r, &scopes.ids, b.path, name);
+                    let both = format!("{name} is in {} and in {}", a.file, b.file);
+                    format!("{both}. Give one of them another name, as in {how}{then}")
                 }
                 (None, [i, ..]) if aliases.contains_key(i) => {
                     format!("{} is called {} in this file", scopes.ids[*i], aliases[i])
                 }
                 (None, [i, ..]) => {
                     let files: Vec<String> = there.iter().map(|i| format!("{}.jk", read[home[*i]].path)).collect();
-                    let how = use_it(read[home[*i]].path, home[*i] == 0);
+                    let it = if there.len() > 1 { "the first one" } else { "it" };
+                    let how = advice::Game { read, home, tree }.use_it(f, home[*i], it);
                     format!("{name} is in {}. {how}", files.join(" and in "))
                 }
             };
@@ -232,28 +249,6 @@ pub(crate) fn private_in(name: &str, file: &str) -> String {
     let file = if file.is_empty() { "the main file" } else { file };
     format!("{name} is private in {file}, so only that file can use it")
 }
-/// What to write so that a file knows what is in that one.
-fn use_it(path: &str, is_main: bool) -> String {
-    // the main file can have any name, because nobody has to name it. The others are here because of a `use`
-    let fine = crate::files::as_name(path);
-    if !is_main || fine == path {
-        format!("Write \"use {path}\" at the top of this file to use it here")
-    } else {
-        format!("Call that file {fine}.jk, and write \"use {fine}\" at the top of this one")
-    }
-}
-/// `CropsHealth` for the `Health` in `crops.jk`.
-fn another(path: &str, name: &str) -> String {
-    let file = path.rsplit('/').next().unwrap_or_default();
-    let first = file.chars().take(1).map(|c| c.to_ascii_uppercase());
-    first.chain(file.chars().skip(1)).chain(name.chars()).take(40).collect()
-}
-/// The line that gives somebody another name in this file, next to those that have one already.
-fn with_another(r: &Read, path: &str, name: &str) -> String {
-    let others = r.aliases.iter().filter(|a| *a.of == *path && *a.from.0 != *name);
-    let others: String = others.map(|a| format!("{} as {}, ", a.from.0, a.to.0)).collect();
-    format!("\"use {path} with {others}{name} as {}\"", another(path, name))
-}
 /// Finds out what the host calls everybody, and gives back where the game says so. The host has to tell objects apart, so nobody
 /// can have the name of another one. It never hears of parts. But the number of the program has to say which of them is meant,
 /// so one whose name is taken gets a number behind it.
@@ -263,16 +258,8 @@ fn name_for_the_host(read: &[Read], home: &[usize], tree: &mut [Thing], scopes: 
     for i in (0..tree.len()).filter(|i| !tree[*i].is_part).collect::<Vec<_>>() {
         let name = main.and_then(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
         if let Some(other) = taken.insert(name.clone(), i).filter(|o| scopes.ids[*o] != scopes.ids[i]) {
-            // If only one of them is private, that one gets another name, because no code here can use the one that it has.
-            // Otherwise the one that has got its name here, and whoever is in the main file has to keep it
-            let hides = |k: usize| home[k] > 0 && tree[k].is_private;
-            let has_one = main.is_some_and(|m| m.contains_key(&other));
-            let is_other = if hides(other) != hides(i) { hides(other) } else { home[i] == 0 || has_one };
-            let who = if is_other { other } else { i };
-            let at = read[0].uses.iter().find(|u| u.0 == home[who]).map_or(At { line: 1, col: 1 }, |u| u.1);
-            let how = with_another(&read[0], read[home[who]].path, &scopes.ids[who].name);
-            let both = format!("{} and {} would both be called {name}", scopes.ids[other], scopes.ids[i]);
-            return fail(format!("for the host, {both}. Give one of them another name in this file, as in {how}"), at);
+            let (why, at) = advice::Game { read, home, tree }.both_would_be(&name, [other, i], scopes);
+            return fail(why, at);
         }
         tree[i].called = name
     }

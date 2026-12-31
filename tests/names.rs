@@ -263,20 +263,20 @@ fn every_collision_says_who_it_is_and_what_to_write() {
         // two files have it, and it is not clear which one is meant
         (
             "use combat\nuse more/crops\nobject Game {\n h: Health\n}",
-            "main.jk:4:5: Health is in combat.jk and in more/crops.jk. Give one of them another name, as in \"use more/crops with Health as CropsHealth\"",
+            "main.jk:4:5: Health is in combat.jk and in more/crops.jk. Give one of them another name, as in \"use more/crops with Health as CropsHealth\". Then Health in this file means the one in combat.jk",
         ),
         (
             "use combat\nuse more/crops with Seed as Corn\nobject Game {\n on update { for each h in all(Health) { } }\n}",
-            "main.jk:4:32: Health is in combat.jk and in more/crops.jk. Give one of them another name, as in \"use more/crops with Seed as Corn, Health as CropsHealth\"",
+            "main.jk:4:32: Health is in combat.jk and in more/crops.jk. Give one of them another name, as in \"use more/crops with Seed as Corn, Health as CropsHealth\". Then Health in this file means the one in combat.jk",
         ),
         // the same name for two
         (
             "use combat with Health as Life\nuse more/crops with Health as Life\nobject Game { h: Life }",
-            "main.jk:2:31: Life is Health in combat.jk in this file, so Health in more/crops.jk needs another name here, such as CropsHealth",
+            "main.jk:2:31: Life is Health in combat.jk in this file, so Health in more/crops.jk needs another name here, such as CropsHealth. Then Life in this file means Health in combat.jk",
         ),
         (
             "use more/crops with Health as Life, Seed as Life\nobject Game { h: Life }",
-            "main.jk:1:45: Life is Health in more/crops.jk in this file, so Seed in more/crops.jk needs another name here, such as CropsSeed",
+            "main.jk:1:45: Life is Health in more/crops.jk in this file, so Seed in more/crops.jk needs another name here, such as CropsSeed. Then Life in this file means Health in more/crops.jk",
         ),
         // the name of somebody in this file
         (
@@ -308,12 +308,12 @@ fn every_collision_says_who_it_is_and_what_to_write() {
         ),
         (
             &format!("use combat with Door as Seed\nuse more/crops\n{game}"),
-            "main.jk:1:1: for the host, Door in combat.jk and Seed in more/crops.jk would both be called Seed. Give one of them another name in this file, as in \"use combat with Door as CombatDoor\"",
+            "main.jk:2:1: for the host, Door in combat.jk and Seed in more/crops.jk would both be called Seed. Give one of them another name in this file, as in \"use more/crops with Seed as CropsSeed\"",
         ),
         // a file that is not the main file has a name for one of them, and that does not help the host
         (
             &format!("{game}\nuse house"),
-            "main.jk:1:1: for the host, Door in town.jk and Door in combat.jk would both be called Door. Give one of them another name in this file, as in \"use combat with Door as CombatDoor\"",
+            "main.jk:1:1: for the host, Door in town.jk and Door in combat.jk would both be called Door. Give one of them another name in this file, as in \"use town with Door as TownDoor\" at the end, so that the order stays as it is",
         ),
         // whoever is named has to be there, and has one name in a file
         (&format!("use combat with Helth as Life\n{game}"), "main.jk:1:17: there is no Helth in combat.jk"),

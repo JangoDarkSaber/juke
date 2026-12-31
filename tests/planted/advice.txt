@@ -1,0 +1,123 @@
+# Mistakes with what a message proposes if a name is in the way. tests/planted.rs says how to read and to run them.
+
+Whoever a name means is told to give it up
+compiler/names/advice.rs, advice::whoever_a_name_means_keeps_it
+-            (means(k), !self.tree[k].is_private, others)
++            (!means(k), !self.tree[k].is_private, others)
+
+It makes no difference who would need more files
+compiler/names/advice.rs, names::every_collision_says_who_it_is_and_what_to_write
+-            (means(k), !self.tree[k].is_private, others)
++            (means(k), !self.tree[k].is_private, others * 0)
+
+Nobody hears whom a name in the main file means
+compiler/names/advice.rs, advice::whoever_a_name_means_keeps_it
+-        if means(stays) && code_says(&self.read[0], name) && !self.tree[who].is_private {
++        if false && means(stays) && code_says(&self.read[0], name) && !self.tree[who].is_private {
+
+It is explained although no code says that name
+compiler/names/advice.rs, advice::whoever_a_name_means_keeps_it
+-        if means(stays) && code_says(&self.read[0], name) && !self.tree[who].is_private {
++        if means(stays) && !self.tree[who].is_private {
+
+It is explained although the other one is private, so nobody could have meant it
+compiler/names/advice.rs, advice::another_name_can_change_who_acts_first
+-        if means(stays) && code_says(&self.read[0], name) && !self.tree[who].is_private {
++        if means(stays) && code_says(&self.read[0], name) {
+
+A name is in two files, and nobody hears whom it means after that
+compiler/names.rs, advice::if_nobody_can_know_whom_a_name_means_the_message_says_it
+-                    let then = then_it_means(name, &scopes.ids[*a]);
++                    let then = String::new();
+
+The message names the wrong one of the two
+compiler/names.rs, advice::nothing_else_changes_unless_the_message_says_so
+-                    let then = then_it_means(name, &scopes.ids[*a]);
++                    let then = then_it_means(name, &scopes.ids[*b]);
+
+A file gives two the same name, and nobody hears whom it means after that
+compiler/names.rs, advice::if_nobody_can_know_whom_a_name_means_the_message_says_it
+-                Some(o) if code_says(r, to) && !tree[who].is_private => then_it_means(to, &all.ids[o]),
++                Some(o) if code_says(r, to) && false => then_it_means(to, &all.ids[o]),
+
+It is explained there although no code says that name
+compiler/names.rs, advice::if_nobody_can_know_whom_a_name_means_the_message_says_it
+-                Some(o) if code_says(r, to) && !tree[who].is_private => then_it_means(to, &all.ids[o]),
++                Some(o) if !tree[who].is_private => then_it_means(to, &all.ids[o]),
+
+It is explained there although the one that gets another name is private
+compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
+-                Some(o) if code_says(r, to) && !tree[who].is_private => then_it_means(to, &all.ids[o]),
++                Some(o) if code_says(r, to) => then_it_means(to, &all.ids[o]),
+
+If two files have a name, nobody hears which of them is proposed
+compiler/names.rs, advice::one_more_file_can_change_who_acts_first
+-                    let it = if there.len() > 1 { "the first one" } else { "it" };
++                    let it = if there.is_empty() { "the first one" } else { "it" };
+
+One more file is thought to come before those that are there already
+compiler/names/advice.rs, advice::nothing_else_changes_unless_the_message_says_so
+-            for to in self.read[f].uses.iter().map(|u| u.0).chain(more) {
++            for to in more.into_iter().chain(self.read[f].uses.iter().map(|u| u.0)) {
+
+Nobody hears that the order changes
+compiler/names/advice.rs, advice::another_name_can_change_who_acts_first
+-        let (before, after, acts) = self.moves(at, to)?;
++        let (before, after, acts) = self.moves(at, to).filter(|_| false)?;
+
+It only counts if objects change places
+compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
+-        [true, false].into_iter().find_map(|objects| {
++        [true].into_iter().find_map(|objects| {
+
+Nobody hears that others act first
+compiler/names/advice.rs, advice::another_name_can_change_who_acts_first
+-        [true, false].into_iter().find_map(|objects| {
++        [false].into_iter().find_map(|objects| {
+
+A file with nothing in it can move somebody
+compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
+-            let now = (0..self.read.len()).filter(has_some);
+-            let (a, b) = now.zip(then.iter().copied().filter(has_some)).find(|(a, b)| a != b)?;
++            let (a, b) = (0..self.read.len()).zip(then.iter().copied()).find(|(a, b)| a != b)?;
++            _ = has_some;
+
+Only one of the files that have to be named first is said
+compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
+-        (1 + self.read[0].uses.len()..to).collect()
++        (to - 1..to).collect()
+
+What the main file has to name for another file is not enough
+compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
+-        first.extend((at > 0).then_some(to));
++        first.extend((at > to).then_some(to));
+
+The main file is told to name one more file at its top
+compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
+-            _ if at == 0 => "at the end of this file".into(),
++            _ if at == 0 => "at the top of this file".into(),
+
+Another file is told to name one more before those that it has
+compiler/names/advice.rs, advice::nothing_else_changes_unless_the_message_says_so
+-        let place = match self.read[at].uses.last() {
++        let place = match self.read[at].uses.first() {
+
+Nobody hears what one more `use` in another file changes
+compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
+-        let what = if at == 0 { self.at_the_end(to) } else { self.what_moves(at, to).unwrap_or_default() };
++        let what = if at == 0 { self.at_the_end(to) } else { String::new() };
+
+A name is proposed that somebody in the game has
+compiler/names/advice.rs, advice::a_proposed_name_is_new
+-        |n: &String| !is_taken(n) && ids.iter().all(|id| *id.name != **n) && r.aliases.iter().all(|a| *a.to.0 != **n);
++        |n: &String| !is_taken(n) && ids.len() > 0 && r.aliases.iter().all(|a| *a.to.0 != **n);
+
+A name is proposed that this file has given to somebody
+compiler/names/advice.rs, advice::a_proposed_name_is_new
+-        |n: &String| !is_taken(n) && ids.iter().all(|id| *id.name != **n) && r.aliases.iter().all(|a| *a.to.0 != **n);
++        |n: &String| !is_taken(n) && ids.iter().all(|id| *id.name != **n);
+
+A name is proposed that is too long
+compiler/names/advice.rs, advice::a_proposed_name_is_new
+-    let mut all = ends.map(|end| both.chars().take(40 - end.len()).collect::<String>() + &end);
++    let mut all = ends.map(|end| both.chars().take(40).collect::<String>() + &end);
