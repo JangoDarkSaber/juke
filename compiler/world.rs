@@ -1,7 +1,8 @@
 //! A running game: the native world, and the versions of the code that it has been given.
-use crate::files::{Files, Lines, together};
+use crate::files::{Files, Lines};
+use crate::names::{Names, Past};
 use crate::toolchain::{Folder, Library, Speed, compile, put_back};
-use crate::{c, check, facts, identity, ir, shortcuts};
+use crate::{c, check, facts, ir, shortcuts};
 use std::arch::asm;
 use std::ffi::{CStr, CString, c_char, c_int, c_void};
 use std::mem::{offset_of, size_of};
@@ -220,6 +221,7 @@ pub struct Tuning {
 struct Code {
     files: Files,
     lines: Lines,
+    names: Names,
     /// What the program is called.
     id: u64,
     tuning: Vec<Tuning>,
@@ -231,8 +233,7 @@ impl Code {
     /// Whether this is the same program, with other comments and spaces, or with something in another line or file. A task can only
     /// go on in it if that is certain. So after the numbers, everything that is written is compared as well.
     fn is_same_program(&self, other: &Code) -> bool {
-        let written = |c: &Code| together(&c.files).map(|(tree, _)| identity::bytes(&tree)).ok();
-        self.files == other.files || self.id == other.id && written(self) == written(other)
+        self.files == other.files || self.id == other.id && self.names.is_same(&other.names)
     }
 }
 /// How much a world keeps of all code that it has had. None of it grows with the number of edits.
@@ -316,8 +317,8 @@ fn build(files: Files, how: &Options) -> Result<Code, Refusal> {
         Ok((tuning.collect(), game, library, folder))
     };
     let made = make().map(|(tuning, game, _library, _folder)| {
-        let (id, lines) = (p.id, std::mem::take(&mut p.lines));
-        Code { files, lines, id, tuning, game, _library, _folder }
+        let (id, lines, names) = (p.id, std::mem::take(&mut p.lines), std::mem::take(&mut p.names));
+        Code { files, lines, names, id, tuning, game, _library, _folder }
     });
     made.map_err(|message| Refusal { code: true, message, ..Default::default() })
 }
@@ -391,6 +392,9 @@ pub struct World {
     /// One more that nothing runs in, so that it need not be compiled again: the one before, in case an edit is taken
     /// back, or one that has to wait for a task.
     spare: Option<Code>,
+    /// Everybody who has ever been in the game, and by which names the host has known them. It can keep such a name for as long
+    /// as it likes, so nobody else ever gets it. This is all that grows with edits: by whoever is new.
+    past: Past,
     rt: Arc<Runtime>,
     how: Options,
 }
@@ -409,7 +413,7 @@ impl World {
         if !(1..=1 << 24).contains(&how.max_objects) {
             return Err(wrong("a game has room for 1 to 16777216 objects"));
         }
-        let code = build(files.into(), &how)?;
+        let mut code = build(files.into(), &how)?;
         let rt = runtime().map_err(|e| wrong(&e))?;
         // SAFETY: see above.
         let raw = unsafe {
@@ -418,7 +422,9 @@ impl World {
         if raw.is_null() {
             return Err(wrong("cannot prepare the floating-point environment for a game"));
         }
-        let mut w = World { raw, code: vec![], spare: None, rt, how };
+        let (who, past) = Names::default().go_on(&code.names, &Past::default(), &|_| false)?;
+        code.names.who = who;
+        let mut w = World { raw, code: vec![], spare: None, past, rt, how };
         w.adopt(&code)?;
         w.code.push(code);
         Ok(w)
@@ -442,23 +448,36 @@ impl World {
         }
         Ok(())
     }
+    /// The same for a world that has code already. Nobody may be taken for somebody else. Gives back who everybody is from here on.
+    fn exchange(&self, code: &Code) -> Result<(Vec<usize>, Past), Refusal> {
+        let old = &self.code.last().expect("the newest").names;
+        let after = old.go_on(&code.names, &self.past, &|kind| !self.all(kind).is_empty()).map_err(|why| {
+            let (file, line) = code.lines.find(why.line);
+            Refusal { file: file.into(), line, ..why }
+        })?;
+        self.adopt(code)?;
+        Ok(after)
+    }
     /// Replaces the code between two ticks. Code, state and tuning change together, or not at all.
     pub fn reload(&mut self, files: impl Into<Files>) -> Result<(), Refusal> {
         let files = files.into();
-        let taken = if let Some(i) = self.code.iter().position(|c| c.files == files) {
-            self.adopt(&self.code[i])?;
-            self.code.remove(i)
+        let (mut taken, after) = if let Some(i) = self.code.iter().position(|c| c.files == files) {
+            let after = self.exchange(&self.code[i])?;
+            (self.code.remove(i), after)
         } else {
             let code = match self.spare.take_if(|s| s.files == files) {
                 Some(spare) => spare,
                 None => build(files, &self.how)?,
             };
-            if let Err(why) = self.adopt(&code) {
-                self.spare = Some(code);
-                return Err(why);
+            match self.exchange(&code) {
+                Ok(after) => (code, after),
+                Err(why) => {
+                    self.spare = Some(code);
+                    return Err(why);
+                }
             }
-            code
         };
+        (taken.names.who, self.past) = after;
         self.code.push(taken);
         let now = self.code.last().expect("the one that was taken");
         for old in self.code.iter().filter(|c| c.is_same_program(now)) {

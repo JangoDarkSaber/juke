@@ -11,6 +11,7 @@ Every program has a number of 64 bits. It is in the compiled code, and the runti
 | Another name, also of something that only one function knows | Comments and blank lines, wherever they can be |
 | Another type, value, operator or text | Spaces, Windows' line ends, and a new line wherever that ends nothing |
 | Another order: of objects, parts, fields, tuning, functions, statements, or values such as in `Gem(worth: 5, size: 2)` | Brackets that change nothing, as in `(a * b) + c` |
+| Another name that [the main file gives](../docs/specification.md#two-files-one-name) to an object | Every other name that a file gives to somebody from another file |
 | | Another spelling of the same number: `1` and `1.0`, or `100ms` and `0.1s` |
 | | The name of the file, the machine, the C compiler, and how it optimizes |
 
@@ -43,6 +44,10 @@ Before there was this page, the number was made from the text that Rust prints f
 
 **Files are not in it either.** A game that is divided into several files is still the same list of objects and parts. The number goes by their order, and not by the file they stand in, the names of the files, or who uses whom. `tests/files.rs` divides all games in the repository at random, and they keep their numbers.
 
+**Two files can have the same name for something.** Here, everybody has a name that is there once, and that stands wherever somebody is meant. An object has the one that the host knows: its own, or the one that the main file gives it. After all objects, the parts get theirs, in the order of the game. A part has its own name if nobody has that yet. If somebody does, a space and a number follow, the first that is free from 2 on: `Health`, `Health 2`, `Health 3`. Nobody can write such a name. So the number tells two of them apart, and what a file calls them is not in it.
+
+`Coin()` can be a new part in one file, and the call of a function in another one that does not know that part. Both are written down in the same way. That is enough, because nothing takes both: a new part can only go into a list, and no function can give one back.
+
 **The version stands for the rules.** If the same text begins to mean something else, for example because the compiler finds a loop that needs no copy, then a step can stop at another place than before. Then `VERSION` has to go up, and every game has to be recorded again. That is for a person to decide. The tests have the exact place where each limit is reached, so nobody can change a rule by accident.
 
 **Version 1** has the rules of 28 December 2026. Every function in a circle of calls counts towards the 64 that can be inside of each other.
@@ -58,7 +63,7 @@ Whole numbers have four bytes, the lowest first. Nothing depends on how wide the
 | **text** | how many bytes, and then these bytes in UTF-8. So `("ab", "c")` and `("a", "bc")` differ |
 | **maybe** | one byte, 0 or 1. After a 1 comes what is there |
 | **yes or no** | one byte, 0 or 1 |
-| **thing** | 1 object or 2 part, its name, a list of tuning, a list of fields, a list of functions |
+| **thing** | 1 object or 2 part, its name as said above, a list of tuning, a list of fields, a list of functions |
 | **tuning**, **field** | its name, maybe a type, maybe an expression, a list of given values |
 | **given value** | a name and an expression |
 | **type** | its name, whether it can be missing (`?`), whether it is a list |

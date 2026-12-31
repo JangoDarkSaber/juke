@@ -64,7 +64,7 @@ fn wrong(all: &[(&str, &str)]) -> String {
 }
 /// Everything about a program that decides what becomes of it, with the text of each line instead of its number.
 fn all_of(f: &Files, p: &ir::Program) -> String {
-    let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once, id, lines } = p;
+    let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once, id, lines, names: _ } = p;
     let form = format!("{:?}", (kinds, funs, texts, rows, vectors, names_parts, at_once, id));
     let mut parts = form.split("line: ");
     let mut out = parts.next().unwrap().to_string();
@@ -111,6 +111,86 @@ fn a_divided_game_is_the_same_game() {
         most == 8 && last > 20,
         "{most} files at most, and {last} games in which the main file does not name all of them"
     )
+}
+
+/// The same text with another word in the place of this one.
+fn word(text: &str, from: &str, to: &str) -> String {
+    let is = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    let parts = text.split_inclusive(|c| !is(c)).map(|p| match p.trim_end_matches(|c| !is(c)) {
+        w if w == from => to.to_string() + &p[w.len()..],
+        _ => p.to_string(),
+    });
+    parts.collect()
+}
+/// The same game once more, but now things in different files have the same name. Every other file calls them what they were
+/// called before, so nothing else has to change. Gives back who they were, or nothing if there is just one.
+fn with_one_name(f: &Files, rng: &mut Rng) -> Option<(Files, Vec<(bool, String)>)> {
+    let mut chosen: Vec<(usize, bool, String)> = vec![];
+    for (i, (file, text)) in f.0.iter().enumerate().skip(1) {
+        let is_named =
+            f.0[0].1.lines().any(|l| Some(l) == file.strip_suffix(".jk").map(|n| format!("use {n}")).as_deref());
+        let all = things(text).into_iter().filter_map(|t| {
+            let first = t.lines().find(|l| l.starts_with("object ") || l.starts_with("part "))?;
+            let (is_object, name) = (first.starts_with("object"), first.split_whitespace().nth(1)?);
+            // the host has to know an object by its old name, and only the main file can see to that. Tasks of parts are in
+            // the order of their names. And "an Arena" would not become "a Thing"
+            let fits = if is_object { is_named } else { !t.contains("task ") };
+            (fits && !name.starts_with(['A', 'E', 'I', 'O', 'U'])).then(|| (i, is_object, name.to_string()))
+        });
+        let mut all: Vec<_> = all.collect();
+        if !all.is_empty() && rng.below(4) > 0 {
+            chosen.push(all.swap_remove(rng.below(all.len())))
+        }
+    }
+    let mut new = f.clone();
+    for (i, _, name) in &chosen {
+        let path = f.0[*i].0.strip_suffix(".jk").unwrap();
+        for (j, (_, text)) in new.0.iter_mut().enumerate() {
+            *text = if j == *i {
+                word(text, name, "Thing")
+            } else {
+                text.replace(&format!("use {path}\n"), &format!("use {path} with Thing as {name}\n"))
+            }
+        }
+    }
+    (chosen.len() > 1).then(|| (new, chosen.into_iter().map(|(_, is_object, name)| (is_object, name)).collect()))
+}
+/// Several files can have the same name for something. Then everything about the game is as if they had other names, and it does
+/// not matter what a file calls those that it uses.
+#[test]
+fn a_game_is_the_same_whatever_a_file_calls_the_others() {
+    let mut rng = Rng(0x2545_f491_4f6c_dd1d);
+    let (mut games, mut most, mut only_objects, mut other_names) = (0, 0, 0, 0);
+    for (name, src) in ALL {
+        for i in 0..60 {
+            let before = divided(src, &mut rng);
+            let Some((after, chosen)) = with_one_name(&before, &mut rng) else { continue };
+            let look = |f: &Files| {
+                let mut p = check(f).unwrap_or_else(|e| panic!("{name}, {i}: {e:?}\n{f:?}"));
+                let id = std::mem::take(&mut p.id);
+                (id, chosen.iter().fold(all_of(f, &p), |all, (_, n)| word(&all, n, "Thing")))
+            };
+            let (was, is) = (look(&before), look(&after));
+            assert_eq!(is.1, was.1, "{name}, {i}: {after:?}");
+            // the host knows the objects by their old names, and the number goes by those. Of parts it has the own names
+            assert_eq!(is.0 == was.0, chosen.iter().all(|c| c.0), "{name}, {i}: {after:?}");
+            (games, most) = (games + 1, most.max(chosen.len()));
+            only_objects += chosen.iter().all(|c| c.0) as u32;
+
+            // a file that is not the main file calls one of them something else
+            let (_, who) = &chosen[rng.below(chosen.len())];
+            let users = (1..after.0.len()).filter(|i| after.0[*i].1.contains(&format!(" with Thing as {who}\n")));
+            if let Some(user) = users.last() {
+                let mut other = after.clone();
+                other.0[user].1 = word(&other.0[user].1, who, "SomethingElse");
+                other_names += u32::from(other.0[user].1.matches("SomethingElse").count() > 1);
+                let (new, old) = (check(&other).unwrap(), check(&after).unwrap());
+                assert_eq!((new.id, c::write(&new, "")), (old.id, c::write(&old, "")), "{name}, {i}: {other:?}")
+            }
+        }
+    }
+    println!("{games} games, {most} with one name, {only_objects} times only objects, and {other_names} other names");
+    assert!(games > 150 && most > 3 && only_objects > 30 && other_names > 30)
 }
 
 /// Whoever is in the main file has a turn where it stands there, and whoever is in another file where the main file names it.
@@ -284,6 +364,8 @@ fn a_file_only_knows_what_it_names() {
         ("make Wolf", "Wolf"),
         ("make Wolf at body.place", "Wolf"),
         ("for each w in all(Wolf) { }", "Wolf"),
+        ("if all(Wolf).count > 2 { }", "Wolf"),
+        ("while all(Wolf).count > 2 { return }", "Wolf"),
         ("if true { while false { for each i in 1 to 2 { let w = make Wolf } } }", "Wolf"),
     ] {
         let text = main(line);
@@ -311,13 +393,16 @@ fn a_file_only_knows_what_it_names() {
             check(&files(&all)).unwrap_or_else(|e| panic!("{line}: {e:?}"));
         }
     }
-    // a part that is written down for a list of somebody else
-    let hero = "use wolf\nobject Hero {\n foe: Wolf?\n on update { if foe { foe.marks.add(Mark(worth: 2)) } }\n}";
+    // a part that is written down for a list of somebody else, also if nothing is in the brackets
     let wolf = "use mark\nobject Wolf {\n marks: list of Mark\n}";
-    let all = [("hero.jk", hero), ("wolf.jk", wolf), ("mark.jk", "part Mark { worth = 1 }")];
-    let how = "Mark is in mark.jk. Write \"use mark\" at the top of this file to use it here";
-    assert_eq!(wrong(&all), format!("hero.jk:4:37: {how}"));
-    check(&files(&[("hero.jk", &format!("use mark\n{hero}")), all[1], all[2]])).unwrap();
+    for mark in ["Mark(worth: 2)", "Mark()"] {
+        let hero =
+            format!("use wolf\nobject Hero {{\n foe: Wolf?\n on update {{ if foe {{ foe.marks.add({mark}) }} }}\n}}");
+        let all = [("hero.jk", &hero[..]), ("wolf.jk", wolf), ("mark.jk", "part Mark { worth = 1 }")];
+        let how = "Mark is in mark.jk. Write \"use mark\" at the top of this file to use it here";
+        assert_eq!(wrong(&all), format!("hero.jk:4:37: {how}"));
+        check(&files(&[("hero.jk", &format!("use mark\n{hero}")), all[1], all[2]])).unwrap();
+    }
     // others can only use the main file if its name could stand in the code
     for (name, fine) in [("start", "start"), ("jump-lab", "jump_lab"), ("2048", "_2048"), ("my game", "my_game")] {
         let all = |wolf: &str| {
@@ -339,6 +424,14 @@ fn a_file_only_knows_what_it_names() {
     let hero = "use wolf\nobject Hero {\n foe: Wolf?\n on update { if foe { foe.health.left -= 1 } }\n}";
     let wolf = "use health\nobject Wolf {\n health: Health\n on update { }\n}";
     check(&files(&[("hero.jk", hero), ("wolf.jk", wolf), ("health.jk", "part Health { left = 1 }")])).unwrap();
+}
+
+/// `Wolf()` can also be a call. Then it is one, whoever is called like that in another file.
+#[test]
+fn a_function_can_be_called_like_somebody_in_another_file() {
+    let hero = "object Hero {\n n = 0\n on update { Wolf()\n n = count()\n start rest() }\n function Wolf() { n += 1 }\n function count() { return 3 }\n task rest() { wait 1s }\n}";
+    let others = "object Wolf { }\npart count { }\npart rest { }";
+    check(&files(&[("main.jk", "use hero\nuse others"), ("hero.jk", hero), ("others.jk", others)])).unwrap();
 }
 
 /// `use` only means something between objects and parts. Everywhere else it is a name.
@@ -367,7 +460,7 @@ fn mistakes_say_which_file_they_are_in() {
         (
             "use wolf",
             "object Game { }",
-            "wolf.jk:1:1: there is a Game in main.jk already, and every name in a game is there once",
+            "main.jk:1:1: for the host, Game in wolf.jk and Game in main.jk would both be called Game. Give one of them another name in this file, as in \"use wolf with Game as WolfGame\"",
         ),
         ("use wolf", "use wolf\nobject Wolf { }", "wolf.jk:1:1: a file knows what is in it, so it does not use itself"),
         ("use wolf\nuse wolf", wolf, "main.jk:2:1: this file uses wolf already"),

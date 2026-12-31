@@ -3,6 +3,7 @@
 use super::types::Ty;
 use super::{Checker, ITEM, Known};
 use crate::ir::{self, First, Role, Store};
+use crate::names::plain;
 use crate::syntax::{At, Ex, Expr, FunKind, Name, Res, Thing, fail, worth};
 
 impl<'a> Checker<'a> {
@@ -151,7 +152,7 @@ impl<'a> Checker<'a> {
             };
             let axes: &[&str] = if matches!(ty, Ty::Vec(..)) { &[".x", ".y", ".z"] } else { &[""] };
             for a in axes {
-                fields.push(ir::Field { name: format!("{}{a}", f.name), store, first, shown: ty.show() })
+                fields.push(ir::Field { name: format!("{}{a}", f.name), store, first, shown: plain(&ty.show()) })
             }
             all.push((f.name.clone(), ty, first))
         }
@@ -175,20 +176,23 @@ impl<'a> Checker<'a> {
         }
         let all = &mut self.out.kinds[k].columns;
         let at = all.len();
-        let (store, shown, first) = match ty {
-            Ty::Bool => (Store::Bool, ty.show(), first),
-            Ty::Link(_) | Ty::Maybe(_) => (Store::Link, ty.show(), First::Empty),
+        let (store, first) = match ty {
+            Ty::Bool => (Store::Bool, first),
+            Ty::Link(_) | Ty::Maybe(_) => (Store::Link, First::Empty),
             Ty::List(ref t) => match **t {
-                Ty::Num(..) => (Store::Nums, ty.show(), First::Empty),
-                Ty::Vec(..) => (Store::Vecs, ty.show(), First::Empty),
+                Ty::Num(..) => (Store::Nums, First::Empty),
+                Ty::Vec(..) => (Store::Vecs, First::Empty),
                 Ty::Part(ref n) => {
                     let i = self.out.rows.iter().position(|r| r.name == *n).expect("laid out");
-                    (Store::Parts(i), ty.show(), First::Empty)
+                    (Store::Parts(i), First::Empty)
                 }
-                _ => (Store::Links, ty.show(), First::Empty),
+                _ => (Store::Links, First::Empty),
             },
-            _ => (Store::Num, ty.show(), first),
+            _ => (Store::Num, first),
         };
+        // the type for a live edit to compare, with the name that somebody has in their own file. Whether it is the same
+        // one is another question, and names.rs has the answer
+        let shown = plain(&ty.show());
         let axes: &[&str] = if matches!(ty, Ty::Vec(..)) { &[".x", ".y", ".z"] } else { &[""] };
         for a in axes {
             all.push(ir::Column {

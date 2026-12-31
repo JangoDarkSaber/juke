@@ -296,10 +296,11 @@ fn nothing_of_it_is_in_the_game() {
             .replace("(who: Kit)", "(who: number)");
         let kit = &kit.replace("friend.met(self)", "friend.met(1)");
         let alone = form(&game[..]);
-        // everything but the number of the program, and which file a line is in
+        // everything but the number of the program, which file a line is in, and who everybody is
         let look = |mut p: ir::Program| {
             p.id = 0;
             p.lines = Default::default();
+            p.names = Default::default();
             juke::shortcuts::take(&mut p, 32);
             (format!("{p:#?}"), juke::c::write(&p, "game.jk"))
         };

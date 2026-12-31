@@ -176,6 +176,76 @@ fn a_broken_file_does_not_stop_the_game_from_opening() {
     let mut g = Game::new("broken", "object Nest { on");
     assert_eq!(g.tick(0.0, true).len(), 1);
     assert_eq!(g.birds().len(), 1);
+    // once it is right, it takes the place of what the program has brought with it. That is another text, and the bird stays
+    let new = SRC.replace("cue(\"gone\")", "cue(\"bye\")");
+    assert!(matches!(g.save(&new).last(), Some(Saved::Live { .. })));
+    assert_eq!(g.birds().len(), 1);
+    let mut cues = vec![];
+    while !g.birds().is_empty() {
+        cues.extend(g.tick(0.0, false).into_iter().map(|c| c.name))
+    }
+    assert_eq!(cues, ["bye"]);
+}
+
+/// Two files have a Bird, and the main file has another name for one of them. That is what Bevy calls it.
+#[test]
+fn two_files_can_have_an_object_of_the_same_name() {
+    let folder = std::env::temp_dir().join(format!("juke-game-{}-names", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let at = SRC.find("object Bird").unwrap();
+    let bird = |uses: &str| format!("{uses}\n{}", &SRC[at..]);
+    std::fs::write(folder.join("near.jk"), bird("use nest")).unwrap();
+    std::fs::write(folder.join("far.jk"), bird("use nest")).unwrap();
+    let uses = "use near\nuse far with Bird as FarBird\n";
+    let nest =
+        SRC[..at].replace("make Bird(nest: self) at body.place + vec", "make FarBird(nest: self) at body.place + vec");
+    let mut g = Game::at(folder.join("nest.jk"), &format!("{uses}{nest}"));
+    g.tick(0.0, true);
+    let kinds = |g: &mut Game| {
+        let w = g.app.world_mut();
+        let mut all: Vec<String> = w.query::<&Object>().iter(w).map(|o| o.kind.clone()).collect();
+        all.sort();
+        all
+    };
+    assert_eq!(kinds(&mut g), ["FarBird"]);
+    // the names cannot be swapped while the game runs. Whoever draws a FarBird would draw the other one
+    let swapped = format!("use near with Bird as FarBird\nuse far\n{nest}");
+    match &g.save(&swapped)[..] {
+        [Saved::Refused { file, line, message, .. }] => assert!(
+            file == "nest.jk" && *line == 1 && message.starts_with("for the host, FarBird is Bird in far.jk"),
+            "{file}:{line}: {message}"
+        ),
+        s => panic!("{} answers", s.len()),
+    }
+    assert_eq!(kinds(&mut g), ["FarBird"]);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The game begins with the text that the program has brought with it, because there is a mistake in the file. Once that is right,
+/// two files have a Bird, and nobody can say which of them the one from the beginning is.
+#[test]
+fn the_bird_from_the_beginning_is_not_taken_for_one_of_two() {
+    let folder = std::env::temp_dir().join(format!("juke-game-{}-beginning", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (nest, bird) = SRC.split_at(SRC.find("object Bird").unwrap());
+    ["near.jk", "far.jk"].iter().for_each(|f| std::fs::write(folder.join(f), format!("use nest\n{bird}")).unwrap());
+    let mut g = Game::at(folder.join("nest.jk"), "object Nest { on");
+    g.tick(0.0, true);
+    let two = format!("use near\nuse far with Bird as FarBird\n{nest}");
+    match g.save(&two).last() {
+        Some(Saved::Refused { file, message, .. }) => assert!(
+            file == "near.jk" && message.starts_with("for the host, Bird is Bird in a file without a name"),
+            "{file}: {message}"
+        ),
+        _ => panic!("this should be refused"),
+    }
+    assert_eq!(g.birds().len(), 1);
+    // with one of them it is certain, and that one stays the same when the other one comes
+    for text in [&format!("use near\n{nest}"), &two] {
+        assert!(matches!(g.save(text).last(), Some(Saved::Live { .. })));
+        assert_eq!(g.birds().len(), 1)
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
 }
 
 /// The main file names another one. Both are watched, and so is one that is named and not there yet.

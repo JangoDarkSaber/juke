@@ -152,7 +152,7 @@ It is right today, because no other word looks like these. If one were missing, 
 
 **This is done, and shorter.** The C that is generated has the names now, so there are no numbers left to agree on. When the runtime is compiled, the C compiler also gets a line for each structure, field, number and limit that Rust takes for granted, and stops if one of them is not the same. Only the types of the functions are still written down twice.
 
-One more of this kind: a kind's name has room for 63 letters in the runtime, and a longer one is cut off without a word. Names have 40 at most, so that is enough today. With the name of a module in front, it would not be.
+One more of this kind: a kind's name has room for 63 letters in the runtime, and a longer one is cut off without a word. Names have 40 at most, so that is enough today. With the name of a module in front, it would not be. **So no file ever gets into such a name.** Who is meant is settled before that, in `names.rs`.
 
 ### 10. The host can change how a game goes
 
@@ -195,11 +195,11 @@ An edit of the gem game takes 140 ms, so this is half a percent of it. **I would
 
 ## Is it ready for...
 
-**...several files and modules?** Several files, yes. That came right after this review, and hardly touched the checker: a position has a file, as below, and the main file decides the order. For modules with names of their own, the second and fourth of these are still missing:
+**...several files and modules?** Several files, yes, and each with names of its own. That came after this review, and hardly touched the checker. Of these, only the fourth is still missing:
 
 - **A position needs a file.** The smallest way: lines go on counting from one file to the next, and a table says where each file begins. Then only whoever shows a line has to look it up. That is the checker's messages, the runtime's, live edits and `#line`.
-- **A name needs an owner.** `things` is one map for the whole game, and fields, tasks and live edits go by text. Two modules with a `Health` each are a mistake today.
-- **The order of the files must decide nothing, or be written down.** Today the order of the objects decides who acts first.
+- **A name needs an owner.** `things` was one map for the whole game, and fields, tasks and live edits went by text. Two files with a `Health` each were a mistake. Now `names.rs` finds out whom every file means before the checker begins, and gives everybody a name that is there once. A live edit asks there first who is who, by the file, the name in it and everybody who was there before, and nothing of that is in the texts that the runtime compares.
+- **The order of the files must decide nothing, or be written down.** The order of the objects decides who acts first, and [the main file](specification.md#several-files) says it.
 - **A module has to say what it promises:** its names, their types, what its functions give back, and what they change. The facts are the start of that.
 
 **...compiling only what has changed?** No, and it can wait. An edit of the gem game changes this many of its 71 C functions:
@@ -241,7 +241,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Done | | |
 | 6 | **Check a part by itself** | Done | | |
 | 7 | **Positions with a file** | Done | | |
-| 8 | **Names with an owner** | Large, and the first part of modules | Medium | 5, 6, 7 |
+| 8 | **Names with an owner** | Done | | |
 | **Any time** | | | | |
 | 9 | **The runtime sets the host's floating-point settings aside** | Done | | |
 | 10 | **The copy of a list is in the form, and the list of a part is a field.** And `names_parts` goes, which was only kept for the old numbers | 40 lines | Low: the C has to stay the same | #35 |
@@ -271,6 +271,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 2. **Does everybody in a circle of calls count?** Decided on 28 December: yes. This is number 2 above.
 3. **Who acts first if there are several files?** Decided on 30 December: the order in which the main file names them, and never the order of files on a disk. Files that only others name follow [breadth-first](specification.md#files-that-only-others-name).
 4. **Should the runtime set the host's floating-point settings aside?** Decided on 29 December: yes. This is number 9 above. A host that wants its own settings does not get them inside of a tick.
+5. **What if two files have the same name for something?** Decided on 30 December: a file that uses both [gives one of them another name](specification.md#two-files-one-name), and the main file decides what the host calls an object. In a running game, [who somebody is](specification.md#who-is-who) goes by the file and the name in it.
 
 ## What became of the last review
 

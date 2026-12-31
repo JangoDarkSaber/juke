@@ -251,6 +251,56 @@ static int several_files(void) {
     EXPECT(juke_next_message(w, &msg), 1);
     EXPECT(strcmp(msg.text, "Wolf.update stopped at line 7 of wolf.jk: A list cannot be this long"), 0);
     juke_world_destroy(w);
+    /* two objects of the same name. Every kind is found by the name that the main file has for it */
+    static const char doors[] = "use town\nuse dungeon with Door as DungeonDoor\nobject Game { }\n";
+    static const char swapped[] = "use town with Door as DungeonDoor\nuse dungeon\nobject Game { }\n";
+    juke_file house[] = { FILE_OF("game.jk", doors), FILE_OF("town.jk", "object Door { n = 1 }"), FILE_OF("dungeon.jk", "object Door { n = 2 }") };
+    juke_handle town, dungeon;
+    EXPECT(juke_open_files(house, 3, NULL, &w, &which, &why), JUKE_OK);
+    EXPECT(juke_reload_files(w, house, 3, &which, &why), JUKE_OK);
+    house[0] = (juke_file)FILE_OF("game.jk", swapped);
+    which = 9;
+    EXPECT(juke_reload_files(w, house, 3, &which, &why), JUKE_REFUSED); /* nobody is there yet, and it is refused all the same */
+    EXPECT(which == 0 && why.line == 1 && !strcmp(why.field, "DungeonDoor") && strstr(why.message, "is Door in dungeon.jk") != NULL, 1);
+    EXPECT(juke_spawn(w, TEXT("Door"), TEXT("gate"), 1, &town), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("DungeonDoor"), TEXT("gate"), 2, &dungeon), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("TownDoor"), TEXT("gate"), 3, &dungeon), JUKE_BAD_ARGUMENT);
+    EXPECT(number(w, town, "n") * 10 + number(w, dungeon, "n"), 12);
+    juke_world_destroy(w);
+    /* A game that begins as one text without a name and comes from files later. Two of those have a door, and the one from the
+     * beginning could be either, also after an edit without any. With one of them, it is certain, and stays so */
+    static const char built_in[] = "object Door { n = 5 }\nobject Game { }\n", empty[] = "object Game { }\n";
+    house[0] = (juke_file)FILE_OF("game.jk", doors);
+    juke_file one[] = { FILE_OF("game.jk", "use town\nobject Game { }\n"), house[1] };
+    EXPECT(juke_open(TEXT(built_in), NULL, &w, &why), JUKE_OK);
+    EXPECT(juke_reload(w, TEXT(empty), &why), JUKE_OK);
+    EXPECT(juke_reload_files(w, house, 3, &which, &why), JUKE_REFUSED);
+    EXPECT(which == 1 && why.line == 1 && !strcmp(why.field, "Door") && strstr(why.message, "is Door in a file without a name") != NULL, 1);
+    EXPECT(juke_reload_files(w, one, 2, &which, &why), JUKE_OK);
+    EXPECT(juke_reload_files(w, house, 3, &which, &why), JUKE_OK);
+    /* and back to the text, in which it could be either as well */
+    EXPECT(juke_reload(w, TEXT(built_in), &why), JUKE_REFUSED);
+    EXPECT(why.line == 1 && !strcmp(why.field, "Door") && strstr(why.message, "is Door in town.jk") != NULL, 1);
+    EXPECT(juke_spawn(w, TEXT("Door"), TEXT("gate"), 1, &town), JUKE_OK);
+    EXPECT(number(w, town, "n"), 1);
+    juke_world_destroy(w);
+    /* a path of 500 letters. A message has no room for it and ends in time, and `which` says which file it is */
+    char path[504], far_name[512], far_game[600];
+    for (int i = 0; i < 500; i++) path[i] = i % 41 == 40 ? '/' : 'f';
+    path[500] = 0;
+    snprintf(far_name, sizeof far_name, "%s.jk", path);
+    snprintf(far_game, sizeof far_game, "use %s with Door as FarDoor\nobject Game { }\n", path);
+    juke_file far[] = { FILE_OF("game.jk", far_game), FILE_OF(far_name, "object Door { n = 3 }") };
+    EXPECT(juke_open_files(far, 2, NULL, &w, &which, &why), JUKE_OK);
+    EXPECT(juke_spawn(w, TEXT("FarDoor"), TEXT("gate"), 1, &town), JUKE_OK);
+    EXPECT(number(w, town, "n"), 3);
+    far[1] = (juke_file)FILE_OF(far_name, "object Door { n = 3s }");
+    EXPECT(juke_reload_files(w, far, 2, &which, &why), JUKE_REFUSED);
+    EXPECT(which == 1 && why.line == 1 && !strncmp(why.message, "FarDoor.n changed from", 22), 1);
+    far[1] = (juke_file)FILE_OF(far_name, "object Gate { n = 3 }");
+    EXPECT(juke_reload_files(w, far, 2, &which, &why), JUKE_BAD_CODE);
+    EXPECT(which == 0 && !strncmp(why.message, "there is no Door in fff", 23) && strlen(why.message) == sizeof why.message - 1, 1);
+    juke_world_destroy(w);
     EXPECT(juke_use_at(TEXT(main_file), 0, name, sizeof name), JUKE_OK);
     EXPECT(strcmp(name, "wolf.jk"), 0);
     EXPECT(juke_use_at(TEXT(main_file), 1, name, sizeof name), JUKE_BAD_ARGUMENT);

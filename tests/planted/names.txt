@@ -1,0 +1,256 @@
+# Mistakes with names in several files (compiler/names.rs, and whoever goes by them). tests/planted.rs says how to read and to run
+# them.
+
+What is in another file comes before what this file says itself
+compiler/names.rs, names::every_file_has_its_own_names
+-        knows.extend(says.into_iter().map(|(name, i)| (name, Found::One(i))));
++        says.into_iter().for_each(|(name, i)| _ = knows.entry(name).or_insert(Found::One(i)));
+
+If two files have a name, the first one is taken
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-                Some(Found::One(o) | Found::Two(o, _)) => Found::Two(*o, *i),
++                Some(Found::One(o) | Found::Two(o, _)) => Found::One(*o),
+
+Whoever has another name in this file has the old one as well
+compiler/names.rs, names::every_file_has_its_own_names
+-        for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]).filter(|n| !aliases.contains_key(n.1)) {
++        for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]) {
+
+The last of two aliases with the same name is taken
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-                Some(o) => format!("{to} is {} in this file", all.ids[o]),
++                Some(_) => continue,
+
+An alias can have the name of a type that Juke brings with it
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-                None if is_taken(to) => format!("{to} is something that Juke brings with it"),
++                None if is_taken(to) && false => format!("{to} is something that Juke brings with it"),
+
+Any file can say what the host calls somebody
+compiler/names.rs, names::every_file_has_its_own_names
+-        let name = main.and_then(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
++        let name = scopes.aliases.iter().find_map(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
+
+The host gets two objects with one name
+compiler/names.rs, files::mistakes_say_which_file_they_are_in
+-        if let Some(other) = taken.insert(name.clone(), i).filter(|o| scopes.ids[*o] != scopes.ids[i]) {
++        if let Some(other) = taken.insert(name.clone(), i).filter(|_| false) {
+
+The number of a program does not say which of two parts is meant
+compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
+-            t.called = format!("{} {n}", t.name).into()
++            break;
+
+A part can have the name of an object in the number of a program
+compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
+-    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
++    taken.clear();
++    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
+
+The number of a program goes by the own names, so it does not tell two parts apart
+compiler/identity.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
+-                self.text(&tree[i].called)
++                self.text(&crate::names::plain(&tree[i].name))
+
+A call of a function is taken for a part that no list keeps
+compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
+-            if let Some(i) = who(*f, n).filter(|i| !can_be_a_call || kept.contains(i)) {
++            if let Some(i) = who(*f, n).filter(|_| !can_be_a_call || !kept.is_empty()) {
+
+A call that stands by itself is taken for a new part
+compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
+-            St::Do(Expr { kind: Ex::Call(f, with), .. }) | St::Start(Expr { kind: Ex::Call(f, with), .. }) => {
++            St::Do(Expr { kind: Ex::Call(f, with), .. }) if !with.is_empty() => {
+
+A field with the name of a part is taken for that part, so an edit does not know it in another file
+compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
+-        Ex::Num(..) | Ex::Text(_) | Ex::Name(_) => {}
++        Ex::Num(..) | Ex::Text(_) => {}
++        Ex::Name(n) => one(n, false),
+
+A message says `Health` for two of them
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-            _ => id.to_string(),
++            _ => id.name.to_string(),
+
+A message does not say what this file calls somebody
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-            (Some(name), _) => name.to_string(),
++            (Some(_), _) => id.name.to_string(),
+
+A message says "a Energy"
+compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
+-                    out += crate::check::one(&name).strip_suffix(&*name).unwrap_or_default();
++                    out += a;
+
+The runtime gets the name with its number
+compiler/check/places.rs, names::two_files_can_have_the_same_name_for_something
+-        let shown = plain(&ty.show());
++        let shown = ty.show();
+
+In a list, it does so as well
+compiler/check/places.rs, names::a_field_far_inside_never_changes_whom_it_leads_to
+-                fields.push(ir::Field { name: format!("{}{a}", f.name), store, first, shown: plain(&ty.show()) })
++                fields.push(ir::Field { name: format!("{}{a}", f.name), store, first, shown: ty.show() })
+
+In a live edit, whoever has the same name is the same one, whatever file they are in
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-            let was_here = |k: usize, was: &Id| *was == s.id || past.last[k] == s.id;
++            let was_here = |k: usize, was: &Id| was.name == s.id.name || past.last[k] == s.id;
+
+Two had the name before, and whoever is left is taken for the first of them
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-                ([i], [_]) if have_files(self.who[*i]) => Some(*i),
++                ([i, ..], [_]) if have_files(self.who[*i]) => Some(*i),
+
+Whoever moves can be another one at the same time
+compiler/names.rs, names::whoever_has_a_name_alone_can_move
+-            } else if let Some(i) = from.filter(|i| self.all[*i].written.0 == s.written.0) {
++            } else if let Some(i) = from {
+
+Whoever moves can name somebody else than before
+compiler/names.rs, names::whoever_has_a_name_alone_can_move
+-        if let Some(changed) = moved.into_iter().find(|(i, j)| !names(&who, *j, &self.whom(*i))) {
++        if let Some(changed) = moved.into_iter().find(|(i, j)| *i == usize::MAX && !names(&who, *j, &self.whom(*i))) {
+
+Nobody can move while the game runs
+compiler/names.rs, names::whoever_has_a_name_alone_can_move
+-                ([i], [_]) if have_files(self.who[*i]) => Some(*i),
++                ([i], [_]) if have_files(self.who[*i]) && *i == j => Some(*i),
+
+A name of the host can come to mean another object
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-            let Some(first) = past.host.get(called).filter(|k| **k != who[j]) else { continue };
++            let Some(first) = past.host.get(called).filter(|k| **k != who[j] && in_level(called)) else { continue };
+
+A name that the host had once can come to mean another object
+compiler/names.rs, names::a_name_that_the_host_had_once_never_means_somebody_else
+-            let Some(first) = past.host.get(called).filter(|k| **k != who[j]) else { continue };
++            let Some(first) = past.host.get(called).filter(|k| **k != who[j] && self.who.contains(*k)) else { continue };
+
+A world forgets the names that the host had
+compiler/names.rs, names::a_name_that_the_host_had_once_never_means_somebody_else
+-        past.host.extend(new.objects().map(|(j, s)| (s.called.0.clone(), who[j])));
++        past.host = new.objects().map(|(j, s)| (s.called.0.clone(), who[j])).collect();
+
+An object can get another name while it is in the level
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-            if called != was && in_level(was) {
++            if called != was && in_level(called) {
+
+A field can lead to another one of the same name
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-            if was.name == is.name && self.who[i] != who[f.who] {
++            if was.name == is.name && self.who[i] != who[f.who] && in_level(&new.all[f.of].called.0) {
+
+Nobody looks at the fields of parts
+compiler/names.rs, names::a_field_far_inside_never_changes_whom_it_leads_to
+-                    open.push_back((of, who, format!("{path}.")))
++                    let _ = (who, is_link);
+
+A task goes over to a program with the same number, in which a name means somebody else
+compiler/names.rs, names::a_task_never_goes_over_to_somebody_else
+-        self.who == new.who && self.all.iter().zip(&new.all).all(is_same)
++        self.who.len() == new.who.len() && self.all.iter().zip(&new.all).all(is_same)
+
+Going back to an older version is not asked who everybody is
+compiler/world.rs, names::going_back_is_an_edit_like_any_other
+-            let after = self.exchange(&self.code[i])?;
++            self.adopt(&self.code[i])?;
++            let after = (self.code[i].names.who.clone(), self.past.clone());
+
+The form of a program goes by the numbers behind the names
+compiler/check.rs, alone::nothing_of_it_is_in_the_game
+-    out.rows.iter_mut().for_each(|r| r.name = plain(&r.name).into());
+
+A game that was one text without a name can only come from files if nothing has changed
+compiler/names.rs, names::a_text_without_a_name_can_be_any_file
+-            let have_files = |k: usize| s.id.file.is_some() && past.last[k].file.is_some();
++            let have_files = |k: usize| k < past.last.len();
+
+An object that is a part now is said to have another name
+compiler/names.rs, names::a_running_game_never_takes_one_for_the_other
+-            let Some(there) = now.get(&self.who[i]).filter(|n| n.is_object) else { continue };
++            let Some(there) = now.get(&self.who[i]) else { continue };
+
+A name of the host stays with the file, and not with whoever has moved away from there
+compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
+-                past.last[*k] = id.clone()
++                let _ = &past.last[*k];
+
+Whoever was in a text without a name is one of two that come from files
+compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
+-            } else if let ([_], [k]) = (now, ever)
++            } else if let ([_, ..], [k]) = (now, ever)
+
+Whoever is in a text without a name is the first one who has had the name
+compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
+-            } else if let ([_], [k]) = (now, ever)
++            } else if let ([_], [k, ..]) = (now, ever)
+
+Whoever is in a text without a name is the last one who has had the name
+compiler/names.rs, who::whoever_makes_the_edits_knows_who_is_who
+-            } else if let ([_], [k]) = (now, ever)
++            } else if let ([_], [.., k]) = (now, ever)
+
+A text without a name goes by whoever is left, and not by whoever has ever had the name
+compiler/names.rs, names::a_text_without_a_name_can_be_any_file
+-        let ever = by_name(past.last.iter());
++        let ever = if self.who.is_empty() { by_name(past.last.iter()) } else { by_name(self.who.iter().map(|k| &past.last[*k])) };
+
+A text without a name makes everybody forget which file they were in
+compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
+-            } else if id.file.is_some() {
++            } else {
+
+Whoever is in the file of somebody who was taken out is that one, although others have had the name
+compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
+-            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || is_as_it_was(g));
++            let is_back = |g: &&Gone| was_here(g.who, &g.id);
+
+Whoever is in a text without a name is back if everything is as it was, although others have had the name
+compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
+-            let is_as_it_was = |g: &Gone| s.id.file.is_some() && g.written.0 == s.written.0;
++            let is_as_it_was = |g: &Gone| g.written.0 == s.written.0;
+
+Whoever was taken out cannot come back if others have had the name
+compiler/names.rs, names::a_name_that_the_host_had_once_never_means_somebody_else
+-            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || is_as_it_was(g));
++            let is_back = |g: &&Gone| was_here(g.who, &g.id) && ever.len() == 1;
+
+Whoever comes back can name somebody else than before
+compiler/names.rs, names::whoever_comes_back_names_the_same_ones
+-                if ever.len() > 1 {
++                if ever.len() > 1 && false {
+
+Whoever was taken out is forgotten with the next edit
+compiler/names.rs, names::whoever_is_certain_keeps_their_name
+-        past.gone.retain(|g| !here.contains(&g.who));
++        past.gone.clear();
+
+Whoever names somebody else than before is not back, but whoever names that one is
+compiler/names.rs, names::whoever_comes_back_names_the_same_ones
+-            who[j] = None
++            who[j] = None;
++            break
+
+Whom somebody named is kept by the place in the game, and not by who that is
+compiler/names.rs, names::whoever_comes_back_names_the_same_ones
+-            past.gone.push(Gone { who: old.who[i], id: id.clone(), written: (written.0.clone(), old.whom(i)) })
++            past.gone.push(Gone { who: old.who[i], id: id.clone(), written: written.clone() })
+
+Of two who were taken out of the same file one after the other, the first one comes back
+compiler/names.rs, who::an_edit_does_what_the_specification_says
+-            } else if let Some(g) = past.gone.iter().rfind(is_back) {
++            } else if let Some(g) = past.gone.iter().find(is_back) {
+
+Nobody knows where the main file is if it has no name, although all others have one
+compiler/names.rs, who::an_edit_does_what_the_specification_says
+-    let file = |f: usize| has_files.then(|| read[f].file.into());
++    let file = |f: usize| (has_files && !read[f].file.is_empty()).then(|| read[f].file.into());
+
+The runtime gets the new code before anybody has asked who is who
+compiler/world.rs, who::a_refused_edit_leaves_nothing_behind
+-        let old = &self.code.last().expect("the newest").names;
++        self.adopt(code)?;
++        let old = &self.code.last().expect("the newest").names;

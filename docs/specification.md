@@ -95,7 +95,7 @@ object Wolf {
 - **There is nothing else to write.** No file repeats what is in another one, and nothing has to be exported.
 - **Files are looked for in the folder of the main file,** whoever names them: `use enemies/wolf` is `enemies/wolf.jk`. The names of files and folders have letters, digits and `_` in them and do not begin with a digit, and small and capital letters differ on every machine. A file that nobody names is not part of the game.
 - **The main file decides the order.** Whatever goes [by the order of the files](#10-time-and-order) goes through the main file from top to bottom, and through each file that it names at the place where it names it. What other files name changes nothing about that. Files that only others name come [after everything in the main file](#files-that-only-others-name).
-- **A name is there once.** Two files of a game cannot have an object or a part with the same name.
+- **Two files can have the same name for something.** Whoever needs both [gives one of them another name](#two-files-one-name).
 
 A game can be divided without changing it: if the order stays the same, it is the same program, with the same [number](#17-the-same-on-every-machine). A recorded game goes the same way. The order stays the same if the things that go into a file have been next to each other, and its `use` stands where they were. What is in one file stays together, so a file with things from different places changes the order.
 
@@ -119,6 +119,51 @@ The main file does not have to name every file. Those that it leaves out come af
 Here `level` and `hero` have their places in the main file. After everything in there come `wolf`, `gem` and `sword`, and then `pack`. The gem is before the sword, because `level.jk` names it first. The pack is last, although `wolf.jk` names it, because all others are nearer to the main file.
 
 **If the main file names every file, it says the whole order by itself.** If it leaves some out, a `use` in another file can decide about these. Somebody who adds, moves or takes out such a line can change who acts first among them. Then it is [another program](#17-the-same-on-every-machine), and old recordings do not fit it.
+
+#### Two files, one name
+
+Health is how much a pumpkin can take, and also how long its water lasts. Both files have a good reason to call it that. A file that needs both gives one of them another name, behind `with` in its `use`:
+
+```juke
+// farm.jk
+use combat
+use crops with Health as PlantHealth
+
+object Pumpkin {
+    health: Health
+    growth: PlantHealth
+    on update { growth.dry_out() }
+}
+object Rain {
+    on update {
+        for each plant in all(PlantHealth) { plant.water = 20s }
+    }
+}
+```
+
+```juke
+// combat.jk
+part Health {
+    left = 100
+    function hurt(damage: number) { left -= damage }
+}
+```
+
+```juke
+// crops.jk
+part Health {
+    water = 20s
+    function dry_out() { water -= dt }
+}
+```
+
+- **What the file says itself comes first:** its own objects and parts, and the names that it gives. After that comes what is in the files that it uses.
+- **Juke does not choose.** If two of those files have the name, it is an error to write it, and only then: `Health is in combat.jk and in crops.jk. Give one of them another name, as in "use crops with Health as CropsHealth"`.
+- **The new name takes the place of the old one, in this file and in no other.** It is still the same part or object, so whoever calls it something else can be handed a link to it. The order stays as it was, too.
+- **Several names** follow each other: `use crops with Health as PlantHealth, Seed as Corn`.
+- **A new name has to be free:** it cannot be the name of something in this file, of something else that this file gives a name, or of a type that Juke brings with it.
+
+**The main file also decides what the [world outside](#18-the-world-outside) calls an object.** That is the name that it gives, or else the name of the object itself. No two objects can be called the same there. So if there is a `Door` in two files, the main file says `use dungeon with Door as DungeonDoor`, and otherwise the game does not compile. Messages from a running game call it that as well. What other files call an object is their own business, and nobody outside asks for a part.
 
 ## 3. Types and units
 
@@ -630,18 +675,35 @@ New code can replace the old one between two ticks. It is checked first, and goe
 | In the new code | What happens |
 | --- | --- |
 | Other code | Everything that begins from now on uses it. Tasks that are running finish with the code that they began with |
-| Only other comments, spaces or blank lines, or something is in another file now | It is the same program, if the order has stayed. Everything goes on, running tasks too, and messages name the lines and files as they are now |
+| Only other comments, spaces or blank lines | It is the same program. Everything goes on, running tasks too, and messages name the lines as they are now |
+| Something [is in another file now](#who-is-who), or a file has another name | The same, if the order has stayed. Messages name the files as they are now |
+| Another name that a file [gives](#two-files-one-name) to a part or an object | The same. But the world outside goes by the names that the main file gives to objects, so another one there is refused as long as one of them is in the level |
+| An object under a name that the world outside knew for another one | Refused |
 | Another tuning value | Counts at once, for everyone without a value of their own |
 | A new field or part | Everyone in the level gets it, with its first value |
 | Another first value of a field, or another radius or gravity in `Body(...)` | Only counts for those who are made from now on |
 | A field that is gone | It goes, if no running task uses it |
-| Another type for a field | Refused |
+| Another type for a field, also one with the same name in another file | Refused |
 | Tuning becomes a field, or the other way round | Refused |
 | A new kind of object | Works at once |
 | A kind that is gone | Refused, as long as one of them is in the level |
 | Another order of the objects | Counts from the next tick on |
 
 If only a running task is in the way, the message says so, and the same edit goes in once that task has ended. A field with another name is a new field: it does not keep its value.
+
+### Who is who
+
+An object or a part is the same one as before if it has the same name in the same file, whatever is written in it now. With another name there, it is somebody else.
+
+It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: one had this name before, one has it now, and everything in it is as it was. Spaces and comments do not count, and what another file calls somebody does not either. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that.
+
+It can be taken out as well, and come back to the same file later. If nobody else has had its name since the game began, it is the same one. Otherwise everything in it has to be as it was, because another one could be in its place.
+
+The world outside can also hand over the whole game as one text without the name of a file. If another such text comes right after it, whoever is still in there is the same one. Otherwise, nobody can say where somebody in there comes from. It does not help if everything is as it was, because another one can look the same. So the own name has to do, and only if nobody else has had it since the game began. Whoever was in a file before is still known by that.
+
+In all other cases, the old one counts as gone, and the one in the new code as somebody else. **Nobody is ever taken for somebody else because of a name.** So the edit is refused if a field would change over to somebody else of the same name, or if the world outside would find another object under a name that it knows.
+
+**Such a name belongs to whoever had it first,** until the game starts again. It goes with them if they move, and stays theirs if they get another name or are taken out, also if nobody of that kind is in the level. The world outside can keep a name and come back to it later.
 
 ## 17. The same on every machine
 
@@ -653,7 +715,7 @@ When Juke loads or edits a game, works out the length of a tick, or runs one, it
 
 A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits, whatever they have been through before. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
 
-For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines, and the line and the file in which something stands do not. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
+For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines, and the line and the file in which something stands do not, and neither does a name that a file [gives to somebody else](#two-files-one-name), unless the main file gives it to an object. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
 
 ## 18. The world outside
 
@@ -669,15 +731,16 @@ The host hears of a step only when it is over. Juke never calls the host.
 
 A message names the line, and the file if the game has several: `Wolf.update stopped at line 9 of enemies/wolf.jk`.
 
-From outside, a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`.
+From outside, an object has the name that [the main file](#two-files-one-name) has for it, and a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`.
 
 ## 19. Grammar
 
-`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `use`, `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. After a dot or `use`, every word is only a name, as in `pause.start(1s)`.
+`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `use`, `with`, `as`, `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. After a dot or `use`, every word is only a name, as in `pause.start(1s)`.
 
 ```
 file       = { use | object | part } .
-use        = "use" name { "/" name } LINE .
+use        = "use" name { "/" name } [ "with" other { "," other } ] LINE .
+other      = name "as" name .
 object     = "object" name "{" { member } "}" .
 part       = "part" name "{" { member } "}" .
 member     = tuning | field | event | task | function .
@@ -725,4 +788,4 @@ The last thing in a block needs no `LINE` before `}`. Code can be nested 100 dee
 
 ## 20. What is not in the language
 
-So that nobody looks for it here: two files with the same name for something, `public` and `private`, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.
+So that nobody looks for it here: `public` and `private`, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.

@@ -11,7 +11,7 @@ impl Rng {
     }
 }
 /// The text of every object and part, with the comments in front of it.
-fn things(src: &str) -> Vec<String> {
+pub fn things(src: &str) -> Vec<String> {
     let mut out = vec![String::new()];
     for line in src.lines() {
         let last = out.last_mut().unwrap();

@@ -1,7 +1,9 @@
 //! A game can be written in several files. Here they become one list of objects and parts again, so nothing that comes after
 //! this has to know about files. Lines go on counting from one file to the next, and `Lines` knows where each of them begins.
+//! names.rs finds out whom the names in each file mean.
+use crate::names::{Names, Read, Scopes, settle};
 use crate::room::with_room;
-use crate::syntax::{At, Error, Name, Res, Text, Thing, Top, fail, file};
+use crate::syntax::{At, Error, Name, Res, Text, Thing, Top, fail, file, used};
 use std::collections::BTreeMap;
 use std::path::Path;
 
@@ -52,16 +54,11 @@ impl Files {
 /// The files that this one names with `use`, such as `enemies.jk`. This is for whoever has to find them before the game can be
 /// compiled, so it also works if there is a mistake somewhere else in the file.
 pub fn uses(text: &str) -> Vec<String> {
-    let path = |line: &str| {
-        let rest = line.split("//").next()?.trim_start().strip_prefix("use")?;
-        let path: Vec<&str> = rest.split('/').map(str::trim).collect();
-        let is_path = path.iter().all(|n| !n.is_empty() && as_name(n) == **n);
-        (rest.starts_with(char::is_whitespace) && is_path).then(|| format!("{}.jk", path.join("/")))
-    };
-    text.lines().filter_map(path).collect()
+    let named = text.lines().filter(|l| l.trim_start().starts_with("use")).filter_map(used);
+    named.map(|path| format!("{path}.jk")).collect()
 }
 /// The same as a name, which is what a file has to be called before others can use it.
-fn as_name(file: &str) -> String {
+pub(crate) fn as_name(file: &str) -> String {
     let first = if file.starts_with(|c: char| c.is_ascii_digit()) { "_" } else { "" };
     first.chars().chain(file.chars().map(|c| if c.is_ascii_alphanumeric() { c } else { '_' })).collect()
 }
@@ -86,34 +83,47 @@ impl Lines {
         let (name, before) = self.0.iter().rfind(|f| f.1 < line).map_or(("", 0), |f| (f.0.as_str(), f.1));
         (name, line - before)
     }
+    /// The same file, by its place in this list.
+    pub(crate) fn which(&self, line: u32) -> usize {
+        self.0.partition_point(|f| f.1 < line).saturating_sub(1)
+    }
     pub fn place(&self, e: Error) -> Error {
         let (file, line) = self.find(e.at.line);
         Error { file: file.into(), at: At { line, ..e.at }, ..e }
     }
 }
 
+/// Whom a file uses, and where it says so.
+pub(crate) type Uses = Vec<(usize, At)>;
 /// Everything in the game, in the order in which it counts, and where each file begins.
 pub fn together(files: &Files) -> Res<(Vec<Thing>, Lines)> {
-    with_room(|| in_order(files))
+    with_room(|| in_order(files)).map(|g| (g.tree, g.lines))
 }
-pub(crate) fn in_order(files: &Files) -> Res<(Vec<Thing>, Lines)> {
+/// A game as it has been read.
+pub(crate) struct Game {
+    pub tree: Vec<Thing>,
+    pub lines: Lines,
+    pub names: Names,
+    pub scopes: Scopes,
+}
+pub(crate) fn in_order(files: &Files) -> Res<Game> {
     let mut lines = Lines::default();
     match gather(files, &mut lines) {
-        Ok(tree) => Ok((tree, lines)),
+        Ok((tree, (names, scopes))) => Ok(Game { tree, lines, names, scopes }),
         Err(e) => Err(lines.place(e)),
     }
 }
-fn gather(files: &Files, lines: &mut Lines) -> Res<Vec<Thing>> {
+fn gather(files: &Files, lines: &mut Lines) -> Res<(Vec<Thing>, (Names, Scopes))> {
     let path = |i: usize| files.0[i].0.strip_suffix(".jk").unwrap_or(&files.0[i].0);
     // Breadth-first, as docs/specification.md says it: the main file, those that it names, those that they name, and so on.
     // Each has its place where it is named first. `read` has whom each of them uses
-    let (mut found, mut read): (Vec<usize>, Vec<(Text, Vec<usize>)>) = (vec![0], vec![]);
+    let (mut found, mut read): (Vec<usize>, Vec<(Text, Uses)>) = (vec![0], vec![]);
     let mut before = 0;
     while let Some(&i) = found.get(read.len()).filter(|i| **i < files.0.len()) {
         let (name, text) = &files.0[i];
         lines.0.push((name.clone(), before));
         let all = file(text, before)?;
-        let mut uses = vec![];
+        let mut uses: Uses = vec![];
         for top in &all.all {
             let Top::Use(to, at) = top else { continue };
             let Some(j) = (0..files.0.len()).find(|j| path(*j) == &**to) else {
@@ -122,10 +132,10 @@ fn gather(files: &Files, lines: &mut Lines) -> Res<Vec<Thing>> {
             if j == i {
                 return fail("a file knows what is in it, so it does not use itself", *at);
             }
-            if uses.contains(&j) {
+            if uses.iter().any(|u| u.0 == j) {
                 return fail(format!("this file uses {to} already"), *at);
             }
-            uses.push(j);
+            uses.push((j, *at));
             if !found.contains(&j) {
                 found.push(j)
             }
@@ -137,38 +147,9 @@ fn gather(files: &Files, lines: &mut Lines) -> Res<Vec<Thing>> {
         before += text.lines().count().max(1) as u32;
         read.push((all, uses))
     }
-    // which file everybody is in
-    let mut home: BTreeMap<Name, usize> = BTreeMap::new();
-    for (i, (all, _)) in found.iter().zip(&read) {
-        for top in &all.all {
-            if let Top::Thing(t) = top
-                && let Some(other) = home.insert(t.name.clone(), *i).filter(|o| o != i)
-            {
-                let (name, other) = (&t.name, path(other));
-                return fail(
-                    format!("there is a {name} in {other}.jk already, and every name in a game is there once"),
-                    t.at,
-                );
-            }
-        }
-    }
-    for (i, (all, uses)) in found.iter().zip(&read) {
-        for (name, at) in &all.named {
-            if let Some(h) = home.get(name).filter(|h| *h != i && !uses.contains(h)) {
-                let (other, fine) = (path(*h), as_name(path(*h)));
-                // the main file can have any name, because nobody has to name it. The others are here because of a `use`
-                let how = if *h > 0 || fine == other {
-                    format!("Write \"use {other}\" at the top of this file to use it here")
-                } else {
-                    format!("Call that file {fine}.jk, and write \"use {fine}\" at the top of this one")
-                };
-                return fail(format!("{name} is in {other}.jk. {how}"), *at);
-            }
-        }
-    }
     // The main file decides the order: what it names counts as if it stood there. Whom only other files name comes last, in
     // the order from above
-    let mut rest: Vec<Option<Vec<Top>>> = read.into_iter().map(|(all, _)| Some(all.all)).collect();
+    let mut rest: Vec<Option<Vec<Top>>> = read.iter_mut().map(|(t, _)| Some(std::mem::take(&mut t.all))).collect();
     let mut tree = vec![];
     let main = rest.first_mut().and_then(Option::take).unwrap_or_default();
     let named = |to: &Name| found.iter().position(|i| path(*i) == &**to).expect("a file that was read");
@@ -180,5 +161,14 @@ fn gather(files: &Files, lines: &mut Lines) -> Res<Vec<Thing>> {
         }
     }
     tree.extend(rest.into_iter().flatten().flat_map(things));
-    Ok(tree)
+    // from here on, a file is its place among those that were found
+    let place: BTreeMap<usize, usize> = found.iter().enumerate().map(|(place, i)| (*i, place)).collect();
+    let one = |(i, (Text { named, aliases, .. }, uses)): (&usize, (Text, Uses))| {
+        let uses = uses.into_iter().map(|(j, at)| (place[&j], at)).collect();
+        Read { file: &files.0[*i].0, path: path(*i), named, aliases, uses }
+    };
+    let read: Vec<Read> = found.iter().zip(read).map(one).collect();
+    let home: Vec<usize> = tree.iter().map(|t| lines.which(t.at.line)).collect();
+    let names = settle(&read, &home, &mut tree)?;
+    Ok((tree, names))
 }

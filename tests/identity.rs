@@ -112,7 +112,7 @@ impl Reader<'_> {
         };
         let name = self.text();
         let [tuning, fields] = [(); 2].map(|_| self.list(Self::field));
-        Thing { name, is_part, tuning, fields, funs: self.list(Self::fun), at: AT }
+        Thing { called: name.clone(), name, is_part, tuning, fields, funs: self.list(Self::fun), at: AT }
     }
     fn field(&mut self) -> Field {
         let (name, ty, value) = (self.text(), self.maybe(Self::ty), self.maybe(Self::expr));
@@ -211,9 +211,10 @@ fn without(text: &str, word: &str) -> String {
     parts.for_each(|p| out += p.trim_start_matches(|c: char| c.is_ascii_digit()));
     out
 }
-/// A tree as Rust prints it, without what the bytes leave out: where something stands, and how a number is spelled.
+/// A tree as Rust prints it, without what the bytes leave out: where something stands, how a number is spelled, and the `#3` in
+/// `Health#3`. Nobody else is called the same as the one that has it.
 fn printed(tree: &[Thing]) -> String {
-    let out = without(&without(&format!("{tree:?}"), "line: "), "col: ");
+    let out = without(&without(&without(&format!("{tree:?}"), "line: "), "col: "), "#");
     let mut parts = out.split("Num(");
     let mut out = parts.next().unwrap().to_string();
     for p in parts {
@@ -421,7 +422,7 @@ fn words(src: &str) -> Vec<String> {
 fn nothing_that_counted_before_is_lost() {
     let as_before = |p: &ir::Program| {
         // every field has a name in here, so that a new one is not forgotten
-        let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once: _, id: _, lines: _ } = p;
+        let ir::Program { kinds, funs, texts, rows, vectors, names_parts, at_once: _, id: _, lines: _, names: _ } = p;
         without(&format!("{:?}", (kinds, funs, texts, rows, vectors, names_parts)), "line: ")
     };
     let mut r = Rng(0x2545_f491_4f6c_dd1d);

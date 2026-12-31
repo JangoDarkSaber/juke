@@ -26,15 +26,10 @@ compiler/files.rs, files::files_that_only_others_name_come_last_and_breadth_firs
 +                found.push(j)
 +            }
 
-Everybody knows everybody
-compiler/files.rs, files::a_file_only_knows_what_it_names
--            if let Some(h) = home.get(name).filter(|h| *h != i && !uses.contains(h)) {
-+            if let Some(h) = home.get(name).filter(|h| *h != i && !uses.contains(h) && false) {
-
-Two files can have the same name, and one of them is lost
-compiler/files.rs, files::mistakes_say_which_file_they_are_in
--                && let Some(other) = home.insert(t.name.clone(), *i).filter(|o| o != i)
-+                && let Some(other) = home.insert(t.name.clone(), *i).filter(|_| false)
+Nobody hears in which file somebody is, and what to write
+compiler/names.rs, files::a_file_only_knows_what_it_names
+-                (Some(Found::One(_)), _) | (None, []) => continue,
++                (Some(Found::One(_)), _) | (None, _) => continue,
 
 An empty file is taken, although somebody is just saving it
 compiler/files.rs, files::mistakes_say_which_file_they_are_in
@@ -46,10 +41,10 @@ compiler/files.rs, files::a_divided_game_is_the_same_game
 -        before += text.lines().count().max(1) as u32;
 +        before += text.lines().count().min(1) as u32;
 
-What is after a comment counts when somebody looks for the files
-compiler/files.rs, files::a_file_says_whom_it_names
--        let rest = line.split("//").next()?.trim_start().strip_prefix("use")?;
-+        let rest = line.trim_start().strip_prefix("use")?;
+Every line that begins with `use` names a file, whatever comes after that
+compiler/syntax.rs, names::with_and_as_stay_names
+-    path.filter(|_| p.is("with") || *p.tok() == Tok::Line)
++    path
 
 Small and capital letters are left to the disk
 compiler/files.rs, command::a_game_in_several_files_is_found_from_its_main_file
@@ -61,10 +56,20 @@ compiler/syntax.rs, files::a_file_only_knows_what_it_names
 -                self.named.push((what.clone(), of));
 +                let _ = of;
 
-`all(Wolf)` does not name a wolf
+`all(Wolf)` does not name a wolf, so `all(Wolf).count` needs no `use`
 compiler/syntax.rs, files::a_file_only_knows_what_it_names
--                        self.named.push((n.clone(), *at));
-+                        let _ = at;
+-                        Some(Expr { kind: Ex::Name(n), at }) if &**f == "all" => self.named.push((n.clone(), *at)),
++                        Some(Expr { kind: Ex::Name(_), at: _ }) if &**f == "all" => {}
+
+`Mark()` does not name a mark, because nothing is in the brackets
+compiler/syntax.rs, files::a_file_only_knows_what_it_names
+-                        None => self.either.push((f.clone(), x.at)),
++                        None => {}
+
+A call of a function is taken for somebody in another file
+compiler/syntax.rs, files::a_function_can_be_called_like_somebody_in_another_file
+-                self.named.extend(self.either.drain(..).filter(|n| is_part(&n.0)));
++                self.named.extend(self.either.drain(..).filter(|n| is_part(&n.0) || true));
 
 `Mark(worth: 2)` does not name a mark
 compiler/syntax.rs, files::a_file_only_knows_what_it_names
@@ -93,13 +98,13 @@ compiler/world.rs, files::an_edit_in_one_file_reaches_the_running_game
 
 Whoever moves something to another file has made another program
 compiler/world.rs, files::moving_something_to_another_file_changes_nothing
--        self.files == other.files || self.id == other.id && written(self) == written(other)
-+        self.files == other.files || self.lines == other.lines && self.id == other.id && written(self) == written(other)
+-        self.files == other.files || self.id == other.id && self.names.is_same(&other.names)
++        self.files == other.files || self.lines == other.lines && self.id == other.id && self.names.is_same(&other.names)
 
 Somebody is told to write `use jump-lab`, and that is not possible
-compiler/files.rs, files::a_file_only_knows_what_it_names
--                let how = if *h > 0 || fine == other {
-+                let how = if *h > 0 || !fine.is_empty() {
+compiler/names.rs, files::a_file_only_knows_what_it_names
+-    if !is_main || fine == path {
++    if !is_main || !fine.is_empty() {
 
 A file cannot be called like a word of the language
 compiler/syntax.rs, files::mistakes_say_which_file_they_are_in
