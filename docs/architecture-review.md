@@ -271,6 +271,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 2. **Does everybody in a circle of calls count?** Decided on 28 December: yes. This is number 2 above.
 3. **Who acts first if there are several files?** Decided on 30 December: the order in which the main file names them, and never the order of files on a disk. Files that only others name follow [breadth-first](specification.md#files-that-only-others-name).
 4. **Should the runtime set the host's floating-point settings aside?** Decided on 29 December: yes. This is number 9 above. A host that wants its own settings does not get them inside of a tick.
+5. **What if two files have the same name for something?** Decided on 30 December: a file that uses both [gives one of them another name](specification.md#two-files-one-name), and the main file decides what the host calls an object. In a running game, [who somebody is](specification.md#who-is-who) goes by the file and the name in it.
 
 ## What became of the last review
 

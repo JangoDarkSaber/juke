@@ -470,7 +470,7 @@ impl Names {
         for f in &new.fields {
             let Some(i) = fields.get(&(f.of, &*f.path)).copied() else { continue };
             let (was, is) = (&self.all[i].id, &new.all[f.who].id);
-            // if they do not even have the same name, the runtime sees that
+            // with another name as well, it is up to the runtime, as for every type
             if was.name == is.name && now[i] != Some(f.who) {
                 let field = format!("{}.{}", new.all[f.of].called.0, f.path);
                 let mut why = format!("{field} changed from {was} to {is}, which needs a migration");
