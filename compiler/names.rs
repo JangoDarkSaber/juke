@@ -235,7 +235,7 @@ fn every_name_is_clear(read: &[Read], home: &[usize], tree: &[Thing], scopes: &S
                 (None, [i, ..]) => {
                     let files: Vec<String> = there.iter().map(|i| format!("{}.jk", read[home[*i]].path)).collect();
                     let it = if there.len() > 1 { "the first one" } else { "it" };
-                    let how = advice::Game { read, home, tree }.use_it(f, home[*i], it);
+                    let how = advice::Game { read, home, tree, scopes }.use_it(f, home[*i], name, it);
                     format!("{name} is in {}. {how}", files.join(" and in "))
                 }
             };
@@ -258,7 +258,7 @@ fn name_for_the_host(read: &[Read], home: &[usize], tree: &mut [Thing], scopes: 
     for i in (0..tree.len()).filter(|i| !tree[*i].is_part).collect::<Vec<_>>() {
         let name = main.and_then(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
         if let Some(other) = taken.insert(name.clone(), i).filter(|o| scopes.ids[*o] != scopes.ids[i]) {
-            let (why, at) = advice::Game { read, home, tree }.both_would_be(&name, [other, i], scopes);
+            let (why, at) = advice::Game { read, home, tree, scopes }.both_would_be(&name, [other, i]);
             return fail(why, at);
         }
         tree[i].called = name

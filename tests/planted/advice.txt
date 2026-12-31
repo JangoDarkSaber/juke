@@ -121,3 +121,23 @@ A name is proposed that is too long
 compiler/names/advice.rs, advice::a_proposed_name_is_new
 -    let mut all = ends.map(|end| both.chars().take(40 - end.len()).collect::<String>() + &end);
 +    let mut all = ends.map(|end| both.chars().take(40).collect::<String>() + &end);
+
+One more file settles another name as well, and nobody hears it
+compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
+-        let Some((n, who)) = all.next() else { return String::new() };
++        let Some((n, who)) = all.next().filter(|_| false) else { return String::new() };
+
+It is explained although nobody else has that name
+compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
+-            all.extend(new.filter(|_| who.len() > 1).map(|i| (n, &ids[*i])))
++            all.extend(new.filter(|_| who.len() > 0).map(|i| (n, &ids[*i])))
+
+It is explained although the file knows that name already
+compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
+-        for (n, _) in self.read[at].named.iter().filter(|n| n.0 != *name && !knows.contains_key(&n.0)) {
++        for (n, _) in self.read[at].named.iter().filter(|n| n.0 != *name && knows.len() < 99) {
+
+Nobody hears about the names that the files before it bring
+compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
+-            let new = [to].iter().chain(&others).find_map(|f| who.iter().find(|i| self.home[**i] == *f));
++            let new = [to].iter().find_map(|f| who.iter().find(|i| self.home[**i] == *f));

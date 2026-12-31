@@ -380,6 +380,49 @@ fn one_more_file_can_change_who_acts_first() {
     assert!(why.contains(how), "{why}")
 }
 
+/// One more file brings everything that is public in there. So it can settle other names as well that this file does not know yet.
+/// That happens to whoever puts an object into a file of its own: the name of somebody who was next to it is not known there any
+/// more. If the new file has somebody of that name too, the game would compile with that one.
+#[test]
+fn one_more_file_can_settle_other_names() {
+    let door = |n: u32| format!("object Door {{ n = {n} }}\n");
+    let wand = "object Wand { spark: Spark?\n door: Door? }\n";
+    let magic = "object Spark { n = 1 }\n".to_string() + &door(2);
+    let main = format!("use magic with Door as MagicDoor\n{}", door(1));
+    let game = |main: &str, wand: &str| files(&[("main.jk", main), ("wand.jk", wand), ("magic.jk", &magic)]);
+    let next_to_it = program(&game(&format!("{main}{wand}"), wand)).id;
+    let f = game(&format!("{main}use wand\n"), wand);
+    let how = "Spark is in magic.jk. Write \"use magic\" at the top of this file to use it here";
+    let door = "Then Door in this file means the one in magic.jk";
+    assert_eq!(wrong(&f), format!("wand.jk:1:22: {how}. {door}"));
+    // whoever meant the other door can see that. This is the same game as before, and that is another one
+    assert_ne!(program(&do_what_it_says(&f, false)).id, next_to_it);
+    let right = game(&format!("{main}use wand\n"), &format!("use main\nuse magic with Door as MagicDoor\n{wand}"));
+    assert_eq!(program(&right).id, next_to_it);
+    // nobody else has a door, or this file knows one already. Then nobody could have been meant but that one
+    let mut alone = f.clone();
+    alone.0[0].1 = "use wand\nuse magic\nobject Main { }\n".into();
+    assert_eq!(wrong(&alone), format!("wand.jk:1:22: {how}"));
+    let known = game(&format!("{main}use wand\n"), &format!("use main\n{wand}"));
+    assert_eq!(
+        wrong(&known),
+        format!("wand.jk:2:22: {}", how.replace("at the top of this file", "below \"use main\""))
+    );
+
+    // the main file needs several, and another file would have to come first
+    let main = "use wands\nobject Main { a: Spark?\n b: Door?\n c: Gate?\n d: Lamp? }\n";
+    let f = files(&[
+        ("main.jk", main),
+        ("wands.jk", "use dust\nuse magic\nuse town\nobject Wand { }\n"),
+        ("dust.jk", "object Dust { }\nobject Gate { }\n"),
+        ("magic.jk", &magic),
+        ("town.jk", "part Door { }\npart Gate { }\npart Lamp { }\n"),
+    ]);
+    let why = wrong(&f);
+    let names = "Then Door in this file means the one in magic.jk, and Gate the one in dust.jk";
+    assert!(why.ends_with(&format!("write \"use dust\" before it. {names}")), "{why}")
+}
+
 /// A name that a message proposes is that of nobody in the game. Otherwise it would be in the way of somebody again, or the code
 /// would mean somebody else by it.
 #[test]
@@ -500,8 +543,6 @@ fn random(rng: &mut Rng) -> (Vec<Thing>, Files) {
     // them, and nobody but whoever wrote it knows which
     let mut code = |f: usize| {
         let mut out = String::new();
-        // one name that this file does not know, because one more file can bring several at once
-        let mut is_new = true;
         for name in ["Spark", "Flame", "Door", "Ember", "Gate"] {
             let has_it = |i: &usize| !given.contains_key(&(f, *i)) && all[*i].name == name;
             let who = |is_it: &dyn Fn(&usize) -> bool| (0..all.len()).filter(is_it).collect::<Vec<_>>();
@@ -516,7 +557,7 @@ fn random(rng: &mut Rng) -> (Vec<Thing>, Files) {
                 [&open[..], if objects && !open.is_empty() { &used } else { &[] }].concat()
             } else if !used.is_empty() {
                 used
-            } else if far.iter().all(|i| !given.contains_key(&(f, *i))) && std::mem::take(&mut is_new) {
+            } else if far.iter().all(|i| !given.contains_key(&(f, *i))) {
                 far
             } else {
                 vec![]
@@ -594,22 +635,27 @@ fn nothing_else_changes_unless_the_message_says_so() {
                 *count.entry("a name means somebody else").or_default() += 1;
                 continue;
             }
-            let says = |before: &str, behind: &str| {
-                let (_, rest) = e.message.split_once(before)?;
-                let (name, whom) = rest.split_once(" in this file means ").or_else(|| rest.split_once(" means "))?;
-                let whom = whom.split(behind).next().unwrap();
+            // whom a name means from now on: the file, and the name there
+            let mut say = |name: &str, whom: &str| {
                 let own = whom.strip_prefix("the one in ").map(|file| (file.to_string(), name.to_string()));
-                Some((name.to_string(), own.or(whom.split_once(" in ").map(|(n, f)| (f.into(), n.into()))).unwrap()))
+                let whom = own.unwrap_or_else(|| whom.split_once(" in ").map(|(n, f)| (f.into(), n.into())).unwrap());
+                said.insert((e.file.clone(), name.into()), whom);
             };
-            let first_one = || {
-                let (name, files) =
-                    e.message.split_once(" is in ").filter(|_| e.message.contains("to use the first one"))?;
-                Some((name.to_string(), (files.split(' ').next().unwrap().to_string(), name.to_string())))
-            };
-            if let Some((name, whom)) =
-                says(". Then ", "\n").or(says(". In this file, ", ", so give")).or_else(first_one)
+            if let Some((_, rest)) =
+                e.message.split_once(" to use the first one here").and(e.message.split_once(" is in "))
             {
-                said.insert((e.file.clone(), name), whom);
+                let name = e.message.split(' ').next().unwrap();
+                say(name, &format!("the one in {}", rest.split(' ').next().unwrap()))
+            }
+            if let Some((name, rest)) = e.message.split_once(". In this file, ").and_then(|m| m.1.split_once(" means "))
+            {
+                say(name, rest.split(", so give").next().unwrap())
+            }
+            if let Some((_, rest)) = e.message.split_once(". Then ") {
+                let (name, rest) = rest.split_once(" in this file means ").unwrap_or_else(|| panic!("{}", tell()));
+                let mut all = rest.split(", and ");
+                say(name, all.next().unwrap());
+                all.map(|more| more.split_once(' ').unwrap()).for_each(|(name, whom)| say(name, whom))
             }
             // The order, before and after. Every other time, what the message says about it is done as well
             let keep = rng.below(2) == 0;
