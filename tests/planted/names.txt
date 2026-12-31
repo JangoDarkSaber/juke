@@ -110,8 +110,8 @@ compiler/names.rs, names::whoever_has_a_name_alone_can_move
 
 Whoever moves can name somebody else than before
 compiler/names.rs, names::whoever_has_a_name_alone_can_move
--        match moved.into_iter().find(|(i, j)| whom(self, &self.who, *i) != whom(new, &who, *j)) {
-+        match moved.into_iter().find(|(i, j)| whom(self, &self.who, *i).len() != whom(new, &who, *j).len()) {
+-        if let Some(changed) = moved.into_iter().find(|(i, j)| !names(&who, *j, &self.whom(*i))) {
++        if let Some(changed) = moved.into_iter().find(|(i, j)| *i == usize::MAX && !names(&who, *j, &self.whom(*i))) {
 
 Nobody can move while the game runs
 compiler/names.rs, names::whoever_has_a_name_alone_can_move
@@ -205,23 +205,29 @@ compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
 
 Whoever is in the file of somebody who was taken out is that one, although others have had the name
 compiler/names.rs, names::a_name_of_the_host_stays_with_whoever_had_it_first
--            let is_back = |g: &&(usize, Id, Written)| was_here(g.0, &g.1) && (ever.len() == 1 || g.2 == new.written(j));
-+            let is_back = |g: &&(usize, Id, Written)| was_here(g.0, &g.1);
+-            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || g.written.0 == s.written.0);
++            let is_back = |g: &&Gone| was_here(g.who, &g.id);
 
 Whoever was taken out cannot come back if others have had the name
 compiler/names.rs, names::a_name_that_the_host_had_once_never_means_somebody_else
--            let is_back = |g: &&(usize, Id, Written)| was_here(g.0, &g.1) && (ever.len() == 1 || g.2 == new.written(j));
-+            let is_back = |g: &&(usize, Id, Written)| was_here(g.0, &g.1) && ever.len() == 1;
+-            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || g.written.0 == s.written.0);
++            let is_back = |g: &&Gone| was_here(g.who, &g.id) && ever.len() == 1;
 
 Whoever comes back can name somebody else than before
 compiler/names.rs, who::an_edit_does_what_the_specification_says
--            let is_back = |g: &&(usize, Id, Written)| was_here(g.0, &g.1) && (ever.len() == 1 || g.2 == new.written(j));
-+            let is_back = |g: &&(usize, Id, Written)| was_here(g.0, &g.1) && (ever.len() == 1 || g.2.0 == new.written(j).0);
+-                    back.push((from, j, &g.written.1))
++                    let _ = &mut back;
 
 Whoever was taken out is forgotten with the next edit
 compiler/names.rs, names::whoever_is_certain_keeps_their_name
--        past.gone.retain(|g| !here.contains(&g.0));
+-        past.gone.retain(|g| !here.contains(&g.who));
 +        past.gone.clear();
+
+Whoever names somebody else than before is not back, but whoever names that one is
+compiler/names.rs, who::an_edit_does_what_the_specification_says
+-            who[j] = None
++            who[j] = None;
++            break
 
 Of two who were taken out of the same file one after the other, the first one comes back
 compiler/names.rs, who::an_edit_does_what_the_specification_says

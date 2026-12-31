@@ -71,13 +71,19 @@ pub struct Names {
 pub struct Past {
     /// Where each was last. A text without a name does not say that, so whoever has been in a file is still known by it.
     last: Vec<Id>,
-    /// Who has been taken out, where that was, and what was written in there. The last one is at the end.
-    gone: Vec<(usize, Id, Written)>,
+    /// Who has been taken out. The last one is at the end.
+    gone: Vec<Gone>,
     /// Whom the host has known by which name. No name ever comes to mean somebody else.
     host: BTreeMap<Name, usize>,
 }
-/// Everything that is written somewhere, with a gap for everybody whom it names, and who they are.
-type Written = (Vec<u8>, Vec<Id>);
+#[derive(Clone, Debug)]
+struct Gone {
+    who: usize,
+    /// Where that was, also if it was in a text without a name.
+    id: Id,
+    /// What was written in there, and the numbers of everybody whom it named.
+    written: (Vec<u8>, Vec<usize>),
+}
 
 /// A file of the game, as the parser has read it.
 pub(crate) struct Read<'f> {
@@ -410,9 +416,9 @@ impl Names {
     fn objects(&self) -> impl Iterator<Item = (usize, &Somebody)> {
         self.all.iter().enumerate().filter(|(_, s)| s.is_object)
     }
-    fn written(&self, i: usize) -> Written {
-        let (what, whom) = &self.all[i].written;
-        (what.clone(), whom.iter().map(|w| self.all[*w].id.clone()).collect())
+    /// Whom somebody names, by their numbers.
+    fn whom(&self, i: usize) -> Vec<usize> {
+        self.all[i].written.1.iter().map(|w| self.who[*w]).collect()
     }
     /// Who everybody in a newer version is. That has to be certain, and whoever could be another one is somebody new:
     ///
@@ -425,7 +431,7 @@ impl Names {
     fn who(&self, new: &Names, past: &Past) -> Result<Vec<usize>, (usize, usize)> {
         let (before, now) = (by_name(self.all.iter().map(|s| &s.id)), by_name(new.all.iter().map(|s| &s.id)));
         let ever = by_name(past.last.iter());
-        let (mut who, mut moved, mut next) = (vec![], vec![], past.last.len());
+        let (mut who, mut moved, mut back) = (vec![], vec![], vec![]);
         for (j, s) in new.all.iter().enumerate() {
             let [before, now, ever] = [&before, &now, &ever].map(|all| all.get(&s.id.name).map_or(&[][..], |a| a));
             let was_here = |k: usize, was: &Id| *was == s.id || past.last[k] == s.id;
@@ -434,33 +440,44 @@ impl Names {
                 ([i], [_]) if have_files(self.who[*i]) => Some(*i),
                 _ => None,
             };
-            let is_back = |g: &&(usize, Id, Written)| was_here(g.0, &g.1) && (ever.len() == 1 || g.2 == new.written(j));
+            let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || g.written.0 == s.written.0);
             who.push(if let Some(i) = before.iter().find(|i| was_here(self.who[**i], &self.all[**i].id)) {
-                self.who[*i]
+                Some(self.who[*i])
             } else if let Some(i) = from.filter(|i| self.all[*i].written.0 == s.written.0) {
-                // whether it names the same as before can only be asked when everybody has a number
                 moved.push((i, j));
-                self.who[i]
+                Some(self.who[i])
             } else if let Some(g) = past.gone.iter().rfind(is_back) {
-                g.0
+                if ever.len() > 1 {
+                    back.push((from, j, &g.written.1))
+                }
+                Some(g.who)
             } else if let ([_], [k]) = (now, ever)
                 && !have_files(*k)
             {
-                *k
+                Some(*k)
             } else if let Some(i) = from {
                 return Err((i, j));
             } else {
-                next += 1;
-                next - 1
+                None
             })
         }
-        let whom = |names: &Names, who: &[usize], i: usize| -> Vec<usize> {
-            names.all[i].written.1.iter().map(|w| who[*w]).collect()
+        // If everything has to be as it was, the same ones have to be named as well, and only now it is known who they are. Whoever
+        // names somebody else is not back, and then whoever names that one is not back either
+        let names = |who: &[Option<usize>], j: usize, whom: &[usize]| {
+            new.all[j].written.1.iter().map(|w| who[*w]).eq(whom.iter().map(|k| Some(*k)))
         };
-        match moved.into_iter().find(|(i, j)| whom(self, &self.who, *i) != whom(new, &who, *j)) {
-            Some(changed) => Err(changed),
-            None => Ok(who),
+        while let Some(n) = back.iter().position(|(_, j, whom)| !names(&who, *j, whom)) {
+            let (from, j, _) = back.remove(n);
+            if let Some(i) = from {
+                return Err((i, j));
+            }
+            who[j] = None
         }
+        if let Some(changed) = moved.into_iter().find(|(i, j)| !names(&who, *j, &self.whom(*i))) {
+            return Err(changed);
+        }
+        let mut next = past.last.len()..;
+        Ok(who.into_iter().map(|k| k.or_else(|| next.next()).expect("there is no last number")).collect())
     }
     /// Whether this is the same program: the same everybody, in the same order, and with the same in them.
     pub fn is_same(&self, new: &Names) -> bool {
@@ -533,9 +550,12 @@ impl Past {
     fn and(&self, old: &Names, new: &Names, who: &[usize]) -> Past {
         let mut past = self.clone();
         let here: BTreeSet<usize> = who.iter().copied().collect();
-        past.gone.retain(|g| !here.contains(&g.0));
-        let went = old.who.iter().enumerate().filter(|(_, k)| !here.contains(k));
-        past.gone.extend(went.map(|(i, k)| (*k, old.all[i].id.clone(), old.written(i))));
+        past.gone.retain(|g| !here.contains(&g.who));
+        for (i, Somebody { id, written, .. }) in
+            old.all.iter().enumerate().filter(|(i, _)| !here.contains(&old.who[*i]))
+        {
+            past.gone.push(Gone { who: old.who[i], id: id.clone(), written: (written.0.clone(), old.whom(i)) })
+        }
         for (k, Somebody { id, .. }) in who.iter().zip(&new.all) {
             if *k == past.last.len() {
                 past.last.push(id.clone())

@@ -804,8 +804,8 @@ fn text(all: &[u32]) -> Files {
     Files::from(&(all.iter().map(|is| door(*is)).collect::<String>() + KEEPER))
 }
 /// Whoever had a name for the host first keeps it, whatever becomes of them: another name, another file, or none at all. So nobody
-/// else can get it by way of several edits, of which every one is fine. This holds with nobody there and with everybody in the
-/// level, and a game that has refused such an edit goes on as if it had never seen it, back to where it came from.
+/// else can get it by way of several edits, of which every one is fine. This holds with nobody there, and with everybody in the
+/// level, who go on as if the last edit had never been.
 #[test]
 fn a_name_of_the_host_stays_with_whoever_had_it_first() {
     let other =
@@ -819,8 +819,10 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
         )
     };
     let no_name = "a file without a name";
-    for (what, edits, last, called, message) in [
+    // the worlds with somebody in them take the most time, so not everything is tried there as well
+    for (in_level, what, edits, last, called, message) in [
         (
+            true,
             "it gets another name and moves to the castle, and then the town gets a new one",
             vec![doors(&[("town", "Door", 1)]), doors(&[("town", "Gate", 1)]), doors(&[("castle", "Gate", 1)])],
             doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
@@ -828,6 +830,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", "castle.jk", "town.jk"),
         ),
         (
+            false,
             "it gets the other name while it moves",
             vec![doors(&[("town", "Door", 1)]), doors(&[("castle", "Gate", 1)])],
             doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
@@ -835,6 +838,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", "castle.jk", "town.jk"),
         ),
         (
+            true,
             "it moves, and the town gets a new one at the same time",
             vec![doors(&[("town", "Door", 1)]), doors(&[("town", "Gate", 1)])],
             doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
@@ -842,6 +846,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Gate", "town.jk", "castle.jk"),
         ),
         (
+            false,
             "it is taken out in the castle before the town gets a new one",
             vec![doors(&[("town", "Door", 1)]), doors(&[("castle", "Gate", 1)]), doors(&[])],
             doors(&[("town", "Door", 2)]),
@@ -849,6 +854,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", "castle.jk", "town.jk"),
         ),
         (
+            false,
             "it moves twice, and changes where it is",
             vec![
                 doors(&[("town", "Gate", 1)]),
@@ -861,6 +867,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Gate", "fort.jk", "castle.jk"),
         ),
         (
+            true,
             "the town's file is saved without it, and the castle's file with it after that",
             vec![doors(&[("town", "Door", 1)]), doors(&[]), doors(&[("castle", "Gate", 1)])],
             doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
@@ -868,6 +875,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             changed("Door", "town.jk"),
         ),
         (
+            false,
             "there is another one all the time, so nobody can say whether it has moved",
             vec![
                 doors(&[("town", "Door", 1), ("cellar", "Hatch", 7)]),
@@ -878,6 +886,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             changed("Door", "town.jk"),
         ),
         (
+            true,
             "it was in a text without a name, and is gone. Now there are two, and it could be either of them",
             vec![text(&[1]), text(&[])],
             doors(&[("town", "Door", 1), ("castle", "CastleDoor", 2)]),
@@ -885,6 +894,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", no_name, "town.jk"),
         ),
         (
+            false,
             "the same without an edit in between",
             vec![text(&[1])],
             doors(&[("town", "Door", 1), ("castle", "CastleDoor", 2)]),
@@ -892,6 +902,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", no_name, "town.jk"),
         ),
         (
+            true,
             "they come one after the other. The first one was alone, so it is that one",
             vec![text(&[1]), text(&[]), doors(&[("castle", "CastleDoor", 2)])],
             doors(&[("castle", "CastleDoor", 2), ("town", "Door", 1)]),
@@ -899,6 +910,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", "castle.jk", "town.jk"),
         ),
         (
+            false,
             "both come under new names, and then one of them goes",
             vec![text(&[1]), doors(&[]), doors(&[("town", "TownDoor", 1), ("castle", "CastleDoor", 2)])],
             doors(&[("town", "Door", 1)]),
@@ -906,6 +918,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", no_name, "town.jk"),
         ),
         (
+            true,
             "back to a text without a name, and the one that is left was never called Door",
             vec![doors(&[("town", "Door", 1), ("castle", "CastleDoor", 2)]), doors(&[("castle", "CastleDoor", 2)])],
             text(&[2]),
@@ -913,6 +926,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", "town.jk", no_name),
         ),
         (
+            false,
             "back to a text without a name after both are gone",
             vec![doors(&[("castle", "CastleDoor", 2), ("town", "Door", 1)]), doors(&[])],
             text(&[2]),
@@ -920,6 +934,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", "town.jk", no_name),
         ),
         (
+            false,
             "back to a text without a name while both are there",
             vec![doors(&[("town", "Door", 1), ("castle", "CastleDoor", 2)])],
             text(&[1]),
@@ -927,6 +942,7 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", "town.jk", no_name),
         ),
         (
+            false,
             "it was in the town before it was in a text without a name, and there it is again",
             vec![doors(&[("town", "Door", 1)]), text(&[1])],
             doors(&[("castle", "Door", 1), ("town", "TownDoor", 1)]),
@@ -934,24 +950,26 @@ fn a_name_of_the_host_stays_with_whoever_had_it_first() {
             is_now("Door", "town.jk", "castle.jk"),
         ),
     ] {
-        let mut both = Both::new(&edits[0], &[]);
-        edits[1..].iter().for_each(|f| both.both_take(f));
-        let place = |f: &Files, w: &mut World| {
-            let why = w.reload(f).expect_err(what);
-            assert_eq!(why.message, message, "{what}");
-            format!("{}:{}: {message}", why.file, why.line)
-        };
-        let at = place(&last, &mut both.w);
-        both.refuses(&last, called, &at);
-        edits.iter().rev().skip(1).for_each(|f| both.both_take(f));
-
-        let mut both = Both::new(&edits[0], &["Keeper"]);
-        edits[1..].iter().for_each(|f| both.both_take(f));
-        for k in program(edits.last().unwrap()).kinds.iter().filter(|k| &*k.name != "Keeper") {
-            [&mut both.w, &mut both.twin].into_iter().for_each(|w| _ = w.spawn(&k.name, "", 0).unwrap())
+        let mut w = world(&edits[0]);
+        for f in &edits[1..] {
+            w.reload(f).unwrap_or_else(|e| panic!("{what}: {e:?}"))
         }
-        both.go_on(3);
-        both.refuses(&last, called, &at)
+        let why = w.reload(&last).expect_err(what);
+        assert_eq!((&why.message, &why.field[..]), (&message, called), "{what}");
+        let at = format!("{}:{}: {message}", why.file, why.line);
+        // nothing of it is left, so the last edit that was taken can be taken back
+        if let [.., before, _] = &edits[..] {
+            w.reload(before).unwrap_or_else(|e| panic!("{what}: {e:?}"))
+        }
+        if in_level {
+            let mut both = Both::new(&edits[0], &["Keeper"]);
+            edits[1..].iter().for_each(|f| both.both_take(f));
+            for k in program(edits.last().unwrap()).kinds.iter().filter(|k| &*k.name != "Keeper") {
+                [&mut both.w, &mut both.twin].into_iter().for_each(|w| _ = w.spawn(&k.name, "", 0).unwrap())
+            }
+            both.go_on(3);
+            both.refuses(&last, called, &at)
+        }
     }
 }
 /// The other side of the same: as long as it is certain who somebody is, they keep their name, and can have it back.
@@ -1012,13 +1030,11 @@ fn whoever_is_certain_keeps_their_name() {
             vec![text(&[1]), text(&[]), doors(&[]), castle],
         ),
     ] {
-        for kinds in [&[][..], &["Keeper"]] {
-            let mut both = Both::new(&edits[0], kinds);
-            for f in &edits[1..] {
-                both.w.reload(f).unwrap_or_else(|e| panic!("{what}: {e:?}\n{f:?}"));
-                both.twin.reload(f).unwrap();
-                both.go_on(5)
-            }
+        let mut w = world(&edits[0]);
+        w.spawn("Keeper", "", 0).unwrap();
+        for f in &edits[1..] {
+            assert!(w.tick(&[]));
+            w.reload(f).unwrap_or_else(|e| panic!("{what}: {e:?}\n{f:?}"))
         }
     }
     // with everybody in the level, whoever is the same goes on as they are

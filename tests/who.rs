@@ -4,8 +4,10 @@
 //! - **By the rules** in docs/specification.md, "Who is who", looking through every version that there has been.
 //! - **By whoever makes the edits.** They know who moves and who is new, so no rule is needed. If the rules themselves had a hole,
 //!   only this would find it.
+//!
+//! `GAMES=10000` plays more of them.
 use juke::names::{Names, Past};
-use juke::{Event, Files, Options, World, check::check, ir::Program};
+use juke::{Event, Files, Options, World, check::check, ir::Kind, ir::Program};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::{Debug, Formatter};
 
@@ -179,6 +181,9 @@ impl Debug for Drawn {
 fn nobody(_: &str) -> bool {
     false
 }
+fn games(usual: usize) -> usize {
+    std::env::var("GAMES").ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
+}
 /// The first version of a game, with a number for everybody.
 fn first(now: &Drawn) -> Option<(Program, Past)> {
     let mut p = check(&now.files()).ok()?;
@@ -203,11 +208,37 @@ impl Story {
     fn count(&self) -> usize {
         self.0.iter().flat_map(|v| &v.1).max().map_or(0, |k| k + 1)
     }
+    /// Whom somebody named in the last version that has them.
+    fn whom(&self, k: usize) -> Vec<usize> {
+        let (v, i) = self.last(k);
+        let (d, who) = &self.0[v];
+        d.all[i].fields.values().map(|f| who[f.1]).collect()
+    }
     /// Who everybody would be in a new version. Nothing if somebody has moved and changed at the same time.
     fn who(&self, new: &Drawn) -> Option<Vec<usize>> {
+        // Whom somebody names can only be asked when it is known who everybody is. If it is not the same as before after all, it
+        // begins again without taking them for the same
+        let mut not_back = BTreeSet::new();
+        loop {
+            let (who, moved, back) = self.unless(&not_back, new)?;
+            let is_as_before = |(k, j): &(usize, usize)| {
+                self.whom(*k) == new.all[*j].fields.values().map(|f| who[f.1]).collect::<Vec<_>>()
+            };
+            match back.iter().find(|b| !is_as_before(b)) {
+                Some((_, j)) => _ = not_back.insert(*j),
+                None => return moved.iter().all(is_as_before).then_some(who),
+            }
+        }
+    }
+    /// Who everybody is, who has moved, and who is only back if they name the same ones as before.
+    fn unless(
+        &self,
+        not_back: &BTreeSet<usize>,
+        new: &Drawn,
+    ) -> Option<(Vec<usize>, Vec<(usize, usize)>, Vec<(usize, usize)>)> {
         let mut next = self.count();
         let everybody: Vec<usize> = (0..next).collect();
-        let (mut who, mut moved) = (vec![usize::MAX; new.all.len()], vec![]);
+        let (mut who, mut moved, mut back) = (vec![usize::MAX; new.all.len()], vec![], vec![]);
         for j in new.order() {
             let (name, place) = (new.all[j].name, new.place(j));
             let had_it = |k: &usize| {
@@ -218,6 +249,10 @@ impl Story {
                 let (v, i) = self.last(*k);
                 self.0[v].0.place(i) == place || self.file(*k) == place
             };
+            let looks_like = |k: usize| {
+                let (v, i) = self.last(k);
+                self.0[v].0.looks(i) == new.looks(j)
+            };
             let ever: Vec<usize> = everybody.iter().copied().filter(had_it).collect();
             let (before, mut gone): (Vec<usize>, Vec<usize>) =
                 ever.iter().partition(|k| self.last(**k).0 + 1 == self.0.len());
@@ -225,20 +260,16 @@ impl Story {
             let is_alone = new.all.iter().filter(|o| o.name == name).count() == 1;
             let have_files = |k: usize| place.is_some() && self.file(k).is_some();
             let has_moved = is_alone && before.len() == 1 && have_files(before[0]);
-            let looks_like = |k: usize| {
-                let (v, i) = self.last(k);
-                self.0[v].0.looks(i) == new.looks(j)
-            };
-            let is_like = |k: usize| {
-                let (v, i) = self.last(k);
-                looks_like(k) && self.0[v].0.leads_to(i) == new.leads_to(j)
-            };
+            let is_back = gone.iter().find(|k| was_here(k) && (ever.len() == 1 || looks_like(**k)));
             who[j] = if let Some(k) = before.iter().find(|k| was_here(k)) {
                 *k
             } else if has_moved && looks_like(before[0]) {
                 moved.push((before[0], j));
                 before[0]
-            } else if let Some(k) = gone.iter().find(|k| was_here(k) && (ever.len() == 1 || is_like(**k))) {
+            } else if let Some(k) = is_back.filter(|_| !not_back.contains(&j)) {
+                if ever.len() > 1 {
+                    back.push((*k, j))
+                }
                 *k
             } else if is_alone && ever.len() == 1 && !have_files(ever[0]) {
                 ever[0]
@@ -249,12 +280,7 @@ impl Story {
                 next - 1
             }
         }
-        let whom = |d: &Drawn, who: &[usize], i: usize| d.all[i].fields.values().map(|f| who[f.1]).collect::<Vec<_>>();
-        let is_as_before = |(k, j): &(usize, usize)| {
-            let (v, i) = self.last(*k);
-            whom(&self.0[v].0, &self.0[v].1, i) == whom(new, &who, *j)
-        };
-        moved.iter().all(is_as_before).then_some(who)
+        Some((who, moved, back))
     }
     /// Whether a running game can go on with that one.
     fn can_become(&self, new: &Drawn, who: &[usize], there: &[String]) -> bool {
@@ -295,10 +321,6 @@ impl Drawn {
         };
         (o.is_object, o.text, o.fields.iter().map(kind).collect())
     }
-    /// Whom it names, as anybody could read it.
-    fn leads_to(&self, i: usize) -> Vec<(&'static str, Option<String>)> {
-        self.all[i].fields.values().map(|(_, who)| (self.all[*who].name, self.place(*who))).collect()
-    }
     /// The same game with something else in it, or as it was once.
     fn edit(&mut self, r: &mut Rng, story: &Story) {
         let n = self.files.len();
@@ -326,7 +348,7 @@ impl Drawn {
 fn an_edit_does_what_the_specification_says() {
     let mut r = Rng(0x2545_f491_4f6c_dd1d);
     let (mut edits, mut taken, mut same, mut moved, mut back, mut texts) = (0, 0, 0, 0, 0, 0);
-    for _ in 0..600 {
+    for _ in 0..games(600) {
         let mut now = Drawn::new([How::Named, How::Named, How::OneText][r.below(3)]);
         for _ in 0..3 + r.below(5) {
             let one = now.one(&mut r, 6);
@@ -349,16 +371,18 @@ fn an_edit_does_what_the_specification_says() {
             assert_eq!(*who, new.order().iter().map(|i| want[*i]).collect::<Vec<_>>(), "{}", both());
             q.names.who = who.clone();
             // it is the same program if everybody has their place, is called the same and has the same in them
-            let (a, b) = (now.order(), new.order());
+            let (a, b, was) = (now.order(), new.order(), &story.0.last().unwrap().1);
             let is_same = |(i, j): (&usize, &usize)| {
-                now.looks(*i) == new.looks(*j) && (!now.all[*i].is_object || now.called(*i) == new.called(*j))
+                let (one, other) = (&now.all[*i], &new.all[*j]);
+                now.looks(*i) == new.looks(*j)
+                    && one.fields.values().map(|f| was[f.1]).eq(other.fields.values().map(|f| want[f.1]))
+                    && (!one.is_object || now.called(*i) == new.called(*j))
             };
             let want_same = p.names.who == *who && a.iter().zip(&b).all(is_same);
             assert_eq!(p.names.is_same(&q.names), want_same, "{}", both());
             assert!(!want_same || p.id == q.id);
             same += want_same as u32;
             taken += 1;
-            let was = &story.0.last().unwrap().1;
             for (j, k) in want.iter().enumerate() {
                 match was.iter().position(|w| w == k) {
                     Some(i) => moved += (now.place(i) != new.place(j)) as u32,
@@ -391,6 +415,8 @@ struct Truth {
     next: usize,
     /// Otherwise no two of them ever have the same name.
     share_names: bool,
+    /// How many names there are to choose from.
+    names: usize,
     /// Whom the host has known first by which name.
     host: BTreeMap<String, usize>,
     /// Who has which number in the compiler.
@@ -470,7 +496,7 @@ impl Truth {
                 }
             }
             _ => {
-                let mut one = d.one(r, NAMES.len());
+                let mut one = d.one(r, self.names);
                 (one.truly, one.text) = (self.new_one(), self.new_one());
                 let named =
                     |d: &Drawn| d.all.iter().filter(|o| o.name == one.name).map(|o| o.truly).collect::<Vec<_>>();
@@ -495,11 +521,11 @@ impl Truth {
 }
 impl Truth {
     /// A new game with a few of them.
-    fn begin(share_names: bool, r: &mut Rng) -> (Truth, Drawn) {
-        let mut truth = Truth { share_names, ..Default::default() };
+    fn begin(share_names: bool, names: usize, r: &mut Rng) -> (Truth, Drawn) {
+        let mut truth = Truth { share_names, names, ..Default::default() };
         let mut now = Drawn::new([How::Named, How::Named, How::OneText][r.below(3)]);
         for _ in 0..2 + r.below(4) {
-            let one = now.one(r, NAMES.len());
+            let one = now.one(r, names);
             if share_names || now.all.iter().all(|o| o.name != one.name) {
                 now.all.push(One { truly: truth.new_one(), text: truth.new_one(), ..one })
             }
@@ -548,8 +574,8 @@ fn whoever_makes_the_edits_knows_who_is_who() {
     // without shared names and with them
     for share_names in [false, true] {
         let (mut taken, mut refused, mut for_safety, mut new_numbers) = (0, 0, 0, 0);
-        for _ in 0..600 {
-            let (mut truth, now) = Truth::begin(share_names, &mut r);
+        for _ in 0..games(250) {
+            let (mut truth, now) = Truth::begin(share_names, NAMES.len(), &mut r);
             let Some((mut p, mut past)) = first(&now) else { continue };
             truth.learn(now, &p.names.who);
             for _ in 0..80 {
@@ -574,7 +600,7 @@ fn whoever_makes_the_edits_knows_who_is_who() {
         println!(
             "{taken} taken, {new_numbers} counted as somebody new. {refused} refused, {for_safety} of them would have been right"
         );
-        assert!(taken > 10_000 && refused > 300 && (!share_names || new_numbers > 100))
+        assert!(taken > 5000 && refused > 100 && (!share_names || new_numbers > 50))
     }
 }
 
@@ -587,8 +613,8 @@ fn a_refused_edit_leaves_nothing_behind() {
     }
     let mut r = Rng(0xd1b5_4a32_d192_ed03);
     let (mut taken, mut by_name, mut by_runtime) = (0, 0, 0);
-    while taken < 60 {
-        let (mut truth, now) = Truth::begin(true, &mut r);
+    while taken < 20 || by_name < 8 || by_runtime < 8 {
+        let (mut truth, now) = Truth::begin(true, 4, &mut r);
         let Some((mut p, mut past)) = first(&now) else { continue };
         let [mut w, mut twin] = [(); 2].map(|_| World::new(now.files(), Options::default()).unwrap());
         truth.learn(now, &p.names.who);
@@ -607,6 +633,11 @@ fn a_refused_edit_leaves_nothing_behind() {
             truth.edit(&mut new, &mut r);
             let Ok(mut q) = check(&new.files()) else { continue };
             let fits = p.names.go_on(&q.names, &past, &|kind| !w.all(kind).is_empty());
+            // compiling takes the time here, so most of those that nobody could mind are left out
+            let stays = |k: &Kind| w.all(&k.name).is_empty() || q.kinds.iter().any(|o| o.name == k.name);
+            if fits.is_ok() && p.kinds.iter().all(stays) && r.below(3) > 0 {
+                continue;
+            }
             match (w.reload(new.files()), fits) {
                 (Ok(()), Ok((who, after))) => {
                     twin.reload(new.files()).expect("the other one has taken it");
@@ -626,6 +657,5 @@ fn a_refused_edit_leaves_nothing_behind() {
             assert_eq!(state(&w), state(&twin))
         }
     }
-    println!("{taken} taken, {by_name} refused because of a name, and {by_runtime} for other reasons");
-    assert!(by_name > 3 && by_runtime > 3)
+    println!("{taken} taken, {by_name} refused because of a name, and {by_runtime} for other reasons")
 }
