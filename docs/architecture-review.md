@@ -198,7 +198,7 @@ An edit of the gem game takes 140 ms, so this is half a percent of it. **I would
 **...several files and modules?** Several files, yes, and each with names of its own. That came after this review, and hardly touched the checker. Of these, only the fourth is still missing:
 
 - **A position needs a file.** The smallest way: lines go on counting from one file to the next, and a table says where each file begins. Then only whoever shows a line has to look it up. That is the checker's messages, the runtime's, live edits and `#line`.
-- **A name needs an owner.** `things` was one map for the whole game, and fields, tasks and live edits went by text. Two files with a `Health` each were a mistake. Now `names.rs` finds out whom every file means before the checker begins, and gives everybody a name that is there once. A live edit asks there first who is who, by the file and the name in it, and nothing of that is in the texts that the runtime compares.
+- **A name needs an owner.** `things` was one map for the whole game, and fields, tasks and live edits went by text. Two files with a `Health` each were a mistake. Now `names.rs` finds out whom every file means before the checker begins, and gives everybody a name that is there once. A live edit asks there first who is who, by the file, the name in it and everybody who was there before, and nothing of that is in the texts that the runtime compares.
 - **The order of the files must decide nothing, or be written down.** The order of the objects decides who acts first, and [the main file](specification.md#several-files) says it.
 - **A module has to say what it promises:** its names, their types, what its functions give back, and what they change. The facts are the start of that.
 

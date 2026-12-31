@@ -695,9 +695,15 @@ If only a running task is in the way, the message says so, and the same edit goe
 
 An object or a part is the same one as before if it has the same name in the same file, whatever is written in it now.
 
-It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: nobody else has this name, neither before nor now, and everything in it is as it was. Spaces and comments do not count, and what another file calls somebody does not either. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that. (If the world outside hands over a text without the name of a file, nobody can tell whether it is another file. Then its own name is enough.)
+It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: one had this name before, one has it now, and everything in it is as it was. Spaces and comments do not count, and what another file calls somebody does not either. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that.
 
-If others have the name as well, the old one counts as gone, and the one in the new code as somebody else. **Nobody is ever taken for somebody else because of a name.** So the edit is refused if a field would change over to somebody else of the same name, or if the world outside would find another object under a name that it knows. The second holds for as long as the game runs, also if nobody of that kind is in the level: the world outside can keep a name and come back to it later.
+It can be taken out as well, and come back to the same file later. If nobody else has had its name since the game began, it is the same one. Otherwise everything in it has to be as it was, because another one could be in its place.
+
+The world outside can also hand over the whole game as one text without the name of a file. Nobody can say where somebody in there comes from. So the own name has to do, and only if nobody else has had it since the game began. Whoever was in a file before is still known by that.
+
+In all other cases, the old one counts as gone, and the one in the new code as somebody else. **Nobody is ever taken for somebody else because of a name.** So the edit is refused if a field would change over to somebody else of the same name, or if the world outside would find another object under a name that it knows.
+
+**Such a name belongs to whoever had it first,** until the game starts again. It goes with them if they move, and stays theirs if they get another name or are taken out, also if nobody of that kind is in the level. The world outside can keep a name and come back to it later.
 
 ## 17. The same on every machine
 

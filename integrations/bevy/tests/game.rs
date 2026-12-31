@@ -221,6 +221,33 @@ fn two_files_can_have_an_object_of_the_same_name() {
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
+/// The game begins with the text that the program has brought with it, because there is a mistake in the file. Once that is right,
+/// two files have a Bird, and nobody can say which of them the one from the beginning is.
+#[test]
+fn the_bird_from_the_beginning_is_not_taken_for_one_of_two() {
+    let folder = std::env::temp_dir().join(format!("juke-game-{}-beginning", std::process::id()));
+    std::fs::create_dir_all(&folder).unwrap();
+    let (nest, bird) = SRC.split_at(SRC.find("object Bird").unwrap());
+    ["near.jk", "far.jk"].iter().for_each(|f| std::fs::write(folder.join(f), format!("use nest\n{bird}")).unwrap());
+    let mut g = Game::at(folder.join("nest.jk"), "object Nest { on");
+    g.tick(0.0, true);
+    let two = format!("use near\nuse far with Bird as FarBird\n{nest}");
+    match g.save(&two).last() {
+        Some(Saved::Refused { file, message, .. }) => assert!(
+            file == "near.jk" && message.starts_with("for the host, Bird is Bird in a file without a name"),
+            "{file}: {message}"
+        ),
+        _ => panic!("this should be refused"),
+    }
+    assert_eq!(g.birds().len(), 1);
+    // with one of them it is certain, and that one stays the same when the other one comes
+    for text in [&format!("use near\n{nest}"), &two] {
+        assert!(matches!(g.save(text).last(), Some(Saved::Live { .. })));
+        assert_eq!(g.birds().len(), 1)
+    }
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
 /// The main file names another one. Both are watched, and so is one that is named and not there yet.
 #[test]
 fn a_game_in_several_files_is_watched_as_a_whole() {

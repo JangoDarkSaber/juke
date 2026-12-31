@@ -267,6 +267,23 @@ static int several_files(void) {
     EXPECT(juke_spawn(w, TEXT("TownDoor"), TEXT("gate"), 3, &dungeon), JUKE_BAD_ARGUMENT);
     EXPECT(number(w, town, "n") * 10 + number(w, dungeon, "n"), 12);
     juke_world_destroy(w);
+    /* A game that begins as one text without a name and comes from files later. Two of those have a door, and the one from the
+     * beginning could be either, also after an edit without any. With one of them, it is certain, and stays so */
+    static const char built_in[] = "object Door { n = 5 }\nobject Game { }\n", empty[] = "object Game { }\n";
+    house[0] = (juke_file)FILE_OF("game.jk", doors);
+    juke_file one[] = { FILE_OF("game.jk", "use town\nobject Game { }\n"), house[1] };
+    EXPECT(juke_open(TEXT(built_in), NULL, &w, &why), JUKE_OK);
+    EXPECT(juke_reload(w, TEXT(empty), &why), JUKE_OK);
+    EXPECT(juke_reload_files(w, house, 3, &which, &why), JUKE_REFUSED);
+    EXPECT(which == 1 && why.line == 1 && !strcmp(why.field, "Door") && strstr(why.message, "is Door in a file without a name") != NULL, 1);
+    EXPECT(juke_reload_files(w, one, 2, &which, &why), JUKE_OK);
+    EXPECT(juke_reload_files(w, house, 3, &which, &why), JUKE_OK);
+    /* and back to the text, in which it could be either as well */
+    EXPECT(juke_reload(w, TEXT(built_in), &why), JUKE_REFUSED);
+    EXPECT(why.line == 1 && !strcmp(why.field, "Door") && strstr(why.message, "is Door in town.jk") != NULL, 1);
+    EXPECT(juke_spawn(w, TEXT("Door"), TEXT("gate"), 1, &town), JUKE_OK);
+    EXPECT(number(w, town, "n"), 1);
+    juke_world_destroy(w);
     /* a path of 500 letters. A message has no room for it and ends in time, and `which` says which file it is */
     char path[504], far_name[512], far_game[600];
     for (int i = 0; i < 500; i++) path[i] = i % 41 == 40 ? '/' : 'f';

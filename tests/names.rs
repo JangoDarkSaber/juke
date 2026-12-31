@@ -536,6 +536,13 @@ impl Both {
         }
         self.go_on(12)
     }
+    /// Both get this edit, so there is still nothing to tell them apart.
+    fn both_take(&mut self, f: &Files) {
+        for w in [&mut self.w, &mut self.twin] {
+            w.reload(f).unwrap_or_else(|e| panic!("{e:?}\n{f:?}"))
+        }
+        self.go_on(5)
+    }
     /// This is the same program, so what runs goes on in the new code.
     fn goes_on_in(&mut self, f: &Files) {
         self.w.reload(f).unwrap_or_else(|e| panic!("{e:?}\n{f:?}"));
@@ -627,7 +634,7 @@ fn a_running_game_never_takes_one_for_the_other() {
             ),
             Refused(
                 "DungeonDoor.locks",
-                "dungeon.jk:4: DungeonDoor.locks changed from Health in combat.jk to Health in war.jk, which needs a migration. Several have this name, so it is not certain that this is still the same one",
+                "dungeon.jk:4: DungeonDoor.locks changed from Health in combat.jk to Health in war.jk, which needs a migration. Several have had this name, so it is not certain that this is still the same one",
             ),
         ),
         // a file has another name, and somebody in it does not have a name alone
@@ -644,7 +651,7 @@ fn a_running_game_never_takes_one_for_the_other() {
             moved(&f, "combat.jk", "war.jk"),
             Refused(
                 "DungeonDoor.locks",
-                "dungeon.jk:4: DungeonDoor.locks changed from Health in combat.jk to Health in war.jk, which needs a migration. Several have this name, so it is not certain that this is still the same one",
+                "dungeon.jk:4: DungeonDoor.locks changed from Health in combat.jk to Health in war.jk, which needs a migration. Several have had this name, so it is not certain that this is still the same one",
             ),
         ),
         // a field goes from one to the other: a link, a part, a list, and all of it in another file
@@ -767,6 +774,261 @@ fn a_name_that_the_host_had_once_never_means_somebody_else() {
     assert!(both.w.spawn("DungeonDoor", "", 0).is_some())
 }
 
+const KEEPER: &str = "object Keeper {
+    rounds = 0
+    on update { if rounds == 0 { start walk() } }
+    task walk() {
+        while true {
+            rounds += 1
+            wait 0.05s
+        }
+    }
+}
+";
+/// A door, and which one it is.
+fn door(is: u32) -> String {
+    format!("object Door {{\n    is = {is}\n    opened = 0\n    on update {{ opened += 1 }}\n}}\n")
+}
+/// A game in several files: which of them have a door, what the host calls it, and which one it is.
+fn doors(all: &[(&str, &str, u32)]) -> Files {
+    let uses = all.iter().map(|(file, called, _)| match *called {
+        "Door" => format!("use {file}\n"),
+        _ => format!("use {file} with Door as {called}\n"),
+    });
+    let mut f = files(&[("main.jk", &(uses.collect::<String>() + KEEPER))]);
+    f.0.extend(all.iter().map(|(file, _, is)| (format!("{file}.jk"), door(*is))));
+    f
+}
+/// The same game as one text without a name.
+fn text(all: &[u32]) -> Files {
+    Files::from(&(all.iter().map(|is| door(*is)).collect::<String>() + KEEPER))
+}
+/// Whoever had a name for the host first keeps it, whatever becomes of them: another name, another file, or none at all. So nobody
+/// else can get it by way of several edits, of which every one is fine. This holds with nobody there and with everybody in the
+/// level, and a game that has refused such an edit goes on as if it had never seen it, back to where it came from.
+#[test]
+fn a_name_of_the_host_stays_with_whoever_had_it_first() {
+    let other =
+        "A name cannot come to mean another object while the game runs. Use another one, or start the game again";
+    let is_now = |called: &str, was: &str, is: &str| {
+        format!("for the host, {called} is Door in {was}, and it would be Door in {is} now. {other}")
+    };
+    let changed = |called: &str, file: &str| {
+        format!(
+            "for the host, {called} is Door in {file}, which was taken out, and is not the same any more. Others have had this name, so bring it back as it was first, and save the change after that"
+        )
+    };
+    let no_name = "a file without a name";
+    for (what, edits, last, called, message) in [
+        (
+            "it gets another name and moves to the castle, and then the town gets a new one",
+            vec![doors(&[("town", "Door", 1)]), doors(&[("town", "Gate", 1)]), doors(&[("castle", "Gate", 1)])],
+            doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
+            "Door",
+            is_now("Door", "castle.jk", "town.jk"),
+        ),
+        (
+            "it gets the other name while it moves",
+            vec![doors(&[("town", "Door", 1)]), doors(&[("castle", "Gate", 1)])],
+            doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
+            "Door",
+            is_now("Door", "castle.jk", "town.jk"),
+        ),
+        (
+            "it moves, and the town gets a new one at the same time",
+            vec![doors(&[("town", "Door", 1)]), doors(&[("town", "Gate", 1)])],
+            doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
+            "Gate",
+            is_now("Gate", "town.jk", "castle.jk"),
+        ),
+        (
+            "it is taken out in the castle before the town gets a new one",
+            vec![doors(&[("town", "Door", 1)]), doors(&[("castle", "Gate", 1)]), doors(&[])],
+            doors(&[("town", "Door", 2)]),
+            "Door",
+            is_now("Door", "castle.jk", "town.jk"),
+        ),
+        (
+            "it moves twice, and changes where it is",
+            vec![
+                doors(&[("town", "Gate", 1)]),
+                doors(&[("castle", "Gate", 1)]),
+                doors(&[("castle", "Gate", 3)]),
+                doors(&[("fort", "Bridge", 3)]),
+            ],
+            doors(&[("fort", "Bridge", 3), ("castle", "Gate", 1)]),
+            "Gate",
+            is_now("Gate", "fort.jk", "castle.jk"),
+        ),
+        (
+            "the town's file is saved without it, and the castle's file with it after that",
+            vec![doors(&[("town", "Door", 1)]), doors(&[]), doors(&[("castle", "Gate", 1)])],
+            doors(&[("castle", "Gate", 1), ("town", "Door", 2)]),
+            "Door",
+            changed("Door", "town.jk"),
+        ),
+        (
+            "there is another one all the time, so nobody can say whether it has moved",
+            vec![
+                doors(&[("town", "Door", 1), ("cellar", "Hatch", 7)]),
+                doors(&[("castle", "Gate", 1), ("cellar", "Hatch", 7)]),
+            ],
+            doors(&[("castle", "Gate", 1), ("cellar", "Hatch", 7), ("town", "Door", 2)]),
+            "Door",
+            changed("Door", "town.jk"),
+        ),
+        (
+            "it was in a text without a name, and is gone. Now there are two, and it could be either of them",
+            vec![text(&[1]), text(&[])],
+            doors(&[("town", "Door", 1), ("castle", "CastleDoor", 2)]),
+            "Door",
+            is_now("Door", no_name, "town.jk"),
+        ),
+        (
+            "the same without an edit in between",
+            vec![text(&[1])],
+            doors(&[("town", "Door", 1), ("castle", "CastleDoor", 2)]),
+            "Door",
+            is_now("Door", no_name, "town.jk"),
+        ),
+        (
+            "they come one after the other. The first one was alone, so it is that one",
+            vec![text(&[1]), text(&[]), doors(&[("castle", "CastleDoor", 2)])],
+            doors(&[("castle", "CastleDoor", 2), ("town", "Door", 1)]),
+            "Door",
+            is_now("Door", "castle.jk", "town.jk"),
+        ),
+        (
+            "both come under new names, and then one of them goes",
+            vec![text(&[1]), doors(&[]), doors(&[("town", "TownDoor", 1), ("castle", "CastleDoor", 2)])],
+            doors(&[("town", "Door", 1)]),
+            "Door",
+            is_now("Door", no_name, "town.jk"),
+        ),
+        (
+            "back to a text without a name, and the one that is left was never called Door",
+            vec![doors(&[("town", "Door", 1), ("castle", "CastleDoor", 2)]), doors(&[("castle", "CastleDoor", 2)])],
+            text(&[2]),
+            "Door",
+            is_now("Door", "town.jk", no_name),
+        ),
+        (
+            "back to a text without a name after both are gone",
+            vec![doors(&[("castle", "CastleDoor", 2), ("town", "Door", 1)]), doors(&[])],
+            text(&[2]),
+            "Door",
+            is_now("Door", "town.jk", no_name),
+        ),
+        (
+            "back to a text without a name while both are there",
+            vec![doors(&[("town", "Door", 1), ("castle", "CastleDoor", 2)])],
+            text(&[1]),
+            "Door",
+            is_now("Door", "town.jk", no_name),
+        ),
+        (
+            "it was in the town before it was in a text without a name, and there it is again",
+            vec![doors(&[("town", "Door", 1)]), text(&[1])],
+            doors(&[("castle", "Door", 1), ("town", "TownDoor", 1)]),
+            "Door",
+            is_now("Door", "town.jk", "castle.jk"),
+        ),
+    ] {
+        let mut both = Both::new(&edits[0], &[]);
+        edits[1..].iter().for_each(|f| both.both_take(f));
+        let place = |f: &Files, w: &mut World| {
+            let why = w.reload(f).expect_err(what);
+            assert_eq!(why.message, message, "{what}");
+            format!("{}:{}: {message}", why.file, why.line)
+        };
+        let at = place(&last, &mut both.w);
+        both.refuses(&last, called, &at);
+        edits.iter().rev().skip(1).for_each(|f| both.both_take(f));
+
+        let mut both = Both::new(&edits[0], &["Keeper"]);
+        edits[1..].iter().for_each(|f| both.both_take(f));
+        for k in program(edits.last().unwrap()).kinds.iter().filter(|k| &*k.name != "Keeper") {
+            [&mut both.w, &mut both.twin].into_iter().for_each(|w| _ = w.spawn(&k.name, "", 0).unwrap())
+        }
+        both.go_on(3);
+        both.refuses(&last, called, &at)
+    }
+}
+/// The other side of the same: as long as it is certain who somebody is, they keep their name, and can have it back.
+#[test]
+fn whoever_is_certain_keeps_their_name() {
+    let [town, castle] = ["town", "castle"].map(|file| doors(&[(file, "Door", 1)]));
+    for (what, edits) in [
+        ("it moves away and back", vec![town.clone(), doors(&[("castle", "Gate", 1)]), town.clone()]),
+        (
+            "the castle gets a copy, and the one in the town changes in the same save. The file comes first",
+            vec![town.clone(), doors(&[("castle", "Gate", 1), ("town", "Door", 2)])],
+        ),
+        (
+            "the town gets a new one under a new name, and the old one is called as before",
+            vec![town.clone(), castle.clone(), doors(&[("castle", "Door", 1), ("town", "TownDoor", 2)])],
+        ),
+        (
+            "it was taken out, and is another one now. Nobody else has ever had this name",
+            vec![town.clone(), doors(&[]), doors(&[("town", "Door", 2)])],
+        ),
+        (
+            "others have had it, so it has to come back as it was, and can change after that",
+            vec![
+                doors(&[("town", "Door", 1), ("castle", "Gate", 2)]),
+                doors(&[("castle", "Gate", 2)]),
+                doors(&[("town", "Door", 1), ("castle", "Gate", 2)]),
+                doors(&[("town", "Door", 3), ("castle", "Gate", 2)]),
+            ],
+        ),
+        (
+            "something else has changed before it comes back",
+            vec![
+                doors(&[("town", "Door", 1), ("castle", "Gate", 2)]),
+                doors(&[("castle", "Gate", 2)]),
+                doors(&[("castle", "Gate", 4)]),
+                doors(&[("town", "Door", 1), ("castle", "Gate", 4)]),
+            ],
+        ),
+        (
+            "one comes back while the other one goes",
+            vec![
+                doors(&[("town", "Door", 1), ("castle", "Gate", 2)]),
+                doors(&[("castle", "Gate", 2)]),
+                town.clone(),
+                doors(&[("castle", "Gate", 2)]),
+            ],
+        ),
+        (
+            "a text without a name comes from a file, and a file from it",
+            vec![text(&[1]), town.clone(), text(&[3]), town.clone()],
+        ),
+        (
+            "once it has been in a file, it is known by that, also in a text without a name",
+            vec![text(&[1]), town.clone(), text(&[1]), doors(&[("castle", "CastleDoor", 1), ("town", "Door", 2)])],
+        ),
+        (
+            "it is taken out of a text without a name, and is in a file later",
+            vec![text(&[1]), text(&[]), doors(&[]), castle],
+        ),
+    ] {
+        for kinds in [&[][..], &["Keeper"]] {
+            let mut both = Both::new(&edits[0], kinds);
+            for f in &edits[1..] {
+                both.w.reload(f).unwrap_or_else(|e| panic!("{what}: {e:?}\n{f:?}"));
+                both.twin.reload(f).unwrap();
+                both.go_on(5)
+            }
+        }
+    }
+    // with everybody in the level, whoever is the same goes on as they are
+    let mut both = Both::new(&text(&[1]), &["Keeper", "Door"]);
+    both.goes_on_in(&files(&[("main.jk", &text(&[1]).0[0].1)]));
+    both.goes_on_in(&text(&[1]));
+    both.takes(&town);
+    both.takes(&text(&[2]))
+}
+
 /// One Health and one Door, and a part that speaks of somebody else.
 fn village() -> Files {
     let knight = MAIN.split_once("object Pumpkin").unwrap().0.split_once("object").unwrap().1;
@@ -841,7 +1103,7 @@ fn whoever_has_a_name_alone_can_move() {
 }
 
 /// A host can open a game from a text that it has with it, and get the files later. Such a text does not say which file it is.
-/// So nobody can have moved, and the own name is enough, if nobody else has it.
+/// So nobody can have moved, and the own name is enough, if nobody else has ever had it.
 #[test]
 fn a_text_without_a_name_can_be_any_file() {
     let f = village();
@@ -858,7 +1120,15 @@ fn a_text_without_a_name_can_be_any_file() {
     two.0.push(("dungeon.jk".into(), TOWN.into()));
     two = with(&with(&two, "main.jk", "way: Door", "way: TownDoor"), "main.jk", "of Door", "of TownDoor");
     let mut both = Both::new(&text, &["Knight", "Door"]);
-    both.refuses(&two, "Door", "dungeon.jk:1: for the host, Door is Door, and it would be Door in dungeon.jk now. A name cannot come to mean another object while the game runs. Use another one, or start the game again")
+    both.refuses(&two, "Door", "dungeon.jk:1: for the host, Door is Door in a file without a name, and it would be Door in dungeon.jk now. A name cannot come to mean another object while the game runs. Use another one, or start the game again");
+    // The host never hears of parts, but what is in a field stays that one. This text is older, and only has the other one in it
+    let main = "use crops\nuse combat with Health as Armor\nobject Pumpkin {\n    health: Health\n}\n";
+    let two = files(&[("main.jk", main), ("crops.jk", CROPS), ("combat.jk", COMBAT)]);
+    let one = with(&two, "main.jk", "use combat with Health as Armor\n", "");
+    let text = Files::from(&(COMBAT.to_string() + main.split_once("Armor\n").unwrap().1));
+    let mut both = Both::new(&two, &["Pumpkin"]);
+    both.both_take(&one);
+    both.refuses(&text, "Pumpkin.health", ":6: Pumpkin.health changed from Health in crops.jk to Health in a file without a name, which needs a migration. Several have had this name, so it is not certain that this is still the same one")
 }
 
 /// A second one can come in while the game runs, and everybody keeps the one that they have. But whoever moves at the same time
@@ -1054,228 +1324,4 @@ fn going_back_is_an_edit_like_any_other() {
     assert_eq!(why, "Pumpkin.friend changed from Health in crops.jk to Health in combat.jk, which needs a migration");
     both.takes(&without);
     both.takes(&f)
-}
-
-/// A game as somebody would draw it: who there is, where they are, and whom their fields lead to. By their places here, so no
-/// name is needed.
-#[derive(Clone, Debug)]
-struct Drawn {
-    /// Paths. The main file comes first, and only names the others.
-    files: Vec<String>,
-    all: Vec<One>,
-}
-#[derive(Clone, Debug)]
-struct One {
-    is_object: bool,
-    name: &'static str,
-    file: usize,
-    /// Something that can change.
-    text: usize,
-    /// A link, a part or a list, and to whom.
-    fields: Vec<(usize, usize)>,
-    /// What the host calls an object, if that is not its name.
-    host: Option<String>,
-}
-struct Rng(u64);
-impl Rng {
-    fn below(&mut self, n: usize) -> usize {
-        self.0 ^= self.0 << 13;
-        self.0 ^= self.0 >> 7;
-        self.0 ^= self.0 << 17;
-        (self.0 >> 11) as usize % n
-    }
-}
-const NAMES: [&str; 6] = ["Door", "Health", "Coin", "Wolf", "Gem", "Bag"];
-impl Drawn {
-    fn one(&self, r: &mut Rng) -> One {
-        let is_object = r.below(2) == 0;
-        // a part only leads to objects here, so it cannot contain itself
-        let to: Vec<usize> = (0..self.all.len()).filter(|i| is_object || self.all[*i].is_object).collect();
-        let mut fields = vec![];
-        while !to.is_empty() && fields.len() < 3 && r.below(3) > 0 {
-            let who = to[r.below(to.len())];
-            fields.push((if self.all[who].is_object { 0 } else { r.below(3) }, who))
-        }
-        let (name, file) = (NAMES[r.below(NAMES.len())], 1 + r.below(self.files.len() - 1));
-        One { is_object, name, file, text: r.below(3), fields, host: None }
-    }
-    /// The same game with something else in it.
-    fn edit(&mut self, r: &mut Rng) {
-        let (i, n) = (r.below(self.all.len()), self.files.len());
-        match r.below(8) {
-            0 => self.files[1 + r.below(n - 1)] = format!("more/f{}", r.below(9)),
-            1 => self.files.swap(1 + r.below(n - 1), 1 + r.below(n - 1)),
-            2 | 3 => self.all[i].file = 1 + r.below(n - 1),
-            4 => self.all[i].text = r.below(3),
-            5 => self.all[i].host = [None, Some(format!("Host{}", r.below(4)))][r.below(2)].clone(),
-            6 => self.all[i] = One { host: self.all[i].host.clone(), ..self.one(r) },
-            _ => {
-                let one = self.one(r);
-                self.all.push(one)
-            }
-        }
-    }
-    /// The files. Every one of them has a name of its own for whoever is somewhere else.
-    fn files(&self) -> Files {
-        let text = |f: usize| {
-            let names = |g: usize| -> Vec<String> {
-                let there = self.all.iter().enumerate().filter(|(_, o)| o.file == g);
-                let to = |(i, o): (usize, &One)| match f {
-                    0 => o.host.clone().map(|h| format!("{} as {h}", o.name)),
-                    _ => Some(format!("{} as Its{i}", o.name)),
-                };
-                there.filter_map(to).collect()
-            };
-            let mut out = String::new();
-            for g in (1..self.files.len()).filter(|g| *g != f) {
-                let names = names(g);
-                let with = if names.is_empty() { String::new() } else { format!(" with {}", names.join(", ")) };
-                out += &format!("use {}{with}\n", self.files[g])
-            }
-            if f == 0 {
-                return out + "object Main { }\n";
-            }
-            for o in self.all.iter().filter(|o| o.file == f) {
-                out += &format!("{} {} {{\n    n = {}\n", ["part", "object"][o.is_object as usize], o.name, o.text);
-                for (k, (how, who)) in o.fields.iter().enumerate() {
-                    let to = &self.all[*who];
-                    let name = if to.file == f { to.name.to_string() } else { format!("Its{who}") };
-                    let ty = match (to.is_object, how) {
-                        (true, _) | (_, 0) => format!("{name}?"),
-                        (_, 1) => name,
-                        _ => format!("list of {name}"),
-                    };
-                    out += &format!("    f{k}: {ty}\n")
-                }
-                out += "}\n"
-            }
-            out
-        };
-        Files((0..self.files.len()).map(|f| (format!("{}.jk", self.files[f]), text(f))).collect())
-    }
-    /// Who somebody is in another version: whoever has the same name in the same file. If nobody has, whoever has the name, if
-    /// nobody else does in both.
-    fn now(&self, i: usize, new: &Drawn) -> Option<usize> {
-        let one = &self.all[i];
-        let here = |n: &&One| n.name == one.name && new.files[n.file] == self.files[one.file];
-        let named = |d: &Drawn| (0..d.all.len()).filter(|k| d.all[*k].name == one.name).collect::<Vec<_>>();
-        let alone = match (&named(self)[..], &named(new)[..]) {
-            ([_], [k]) => Some(*k),
-            _ => None,
-        };
-        new.all.iter().position(|n| here(&n)).or(alone)
-    }
-    /// Whether everything in there is as it was.
-    fn is_as_before(&self, i: usize, new: &Drawn, j: usize) -> bool {
-        let (was, is) = (&self.all[i], &new.all[j]);
-        let leads = |f: &(usize, usize)| (f.0, self.now(f.1, new));
-        (was.is_object, was.text) == (is.is_object, is.text)
-            && was.fields.iter().map(leads).eq(is.fields.iter().map(|f| (f.0, Some(f.1))))
-    }
-    fn called(&self, i: usize) -> &str {
-        self.all[i].host.as_deref().unwrap_or(self.all[i].name)
-    }
-    /// Everybody in the order of the game.
-    fn order(&self) -> Vec<usize> {
-        let mut all: Vec<usize> = (0..self.all.len()).collect();
-        all.sort_by_key(|i| self.all[*i].file);
-        all
-    }
-    /// Whether a running game can go on with that one, said once more in the simplest way.
-    fn can_become(&self, new: &Drawn, known: &BTreeMap<String, (String, &'static str)>, there: &[String]) -> bool {
-        let objects = |d: &Drawn| (0..d.all.len()).filter(|i| d.all[*i].is_object).collect::<Vec<_>>();
-        let has_moved = |i: usize, j: usize| self.files[self.all[i].file] != new.files[new.all[j].file];
-        let moves = (0..self.all.len()).all(|i| match self.now(i, new) {
-            Some(j) => !has_moved(i, j) || self.is_as_before(i, new, j),
-            None => true,
-        });
-        let names = objects(new).into_iter().all(|j| {
-            let called = new.called(j);
-            match objects(self).into_iter().find(|i| self.called(*i) == called) {
-                Some(i) => self.now(i, new) == Some(j),
-                None => known.get(called).is_none_or(|k| *k == (new.files[new.all[j].file].clone(), new.all[j].name)),
-            }
-        });
-        let level = objects(self).into_iter().all(|i| match self.now(i, new).filter(|j| new.all[*j].is_object) {
-            Some(j) => new.called(j) == self.called(i) || !there.iter().any(|t| t == self.called(i)),
-            None => true,
-        });
-        // what an object has, with the fields of its parts
-        fn fields(d: &Drawn, i: usize, path: &str, out: &mut Vec<(String, usize)>) {
-            for (k, (how, who)) in d.all[i].fields.iter().enumerate() {
-                let path = format!("{path}.f{k}");
-                if !d.all[*who].is_object && *how > 0 {
-                    fields(d, *who, &path, out)
-                }
-                out.push((path, *who))
-            }
-        }
-        let all = |d: &Drawn, i: usize| {
-            let mut out = vec![];
-            fields(d, i, "", &mut out);
-            out
-        };
-        let fields = objects(self).into_iter().all(|i| {
-            let Some(j) = self.now(i, new) else { return true };
-            let is = all(new, j);
-            all(self, i).iter().all(|(path, was)| match is.iter().find(|f| f.0 == *path) {
-                Some((_, is)) => self.all[*was].name != new.all[*is].name || self.now(*was, new) == Some(*is),
-                None => true,
-            })
-        });
-        moves && names && level && fields
-    }
-}
-/// Games that nobody would write, edited in every way, one edit after the other. What is allowed is worked out a second time by
-/// going through everybody, and has to be the same every time.
-#[test]
-fn whether_an_edit_fits_is_what_the_specification_says() {
-    let mut r = Rng(0x2545_f491_4f6c_dd1d);
-    let (mut edits, mut taken, mut same, mut moved) = (0, 0, 0, 0);
-    for _ in 0..400 {
-        let mut now = Drawn { files: (0..4).map(|i| format!("f{i}")).collect(), all: vec![] };
-        for _ in 0..3 + r.below(5) {
-            let one = now.one(&mut r);
-            now.all.push(one)
-        }
-        let Ok(mut p) = check(&now.files()) else { continue };
-        let mut known = BTreeMap::new();
-        let mut host: BTreeMap<_, _> = p.names.for_the_host().collect();
-        for _ in 0..60 {
-            let mut new = now.clone();
-            (0..1 + r.below(3)).for_each(|_| new.edit(&mut r));
-            let Ok(q) = check(&new.files()) else { continue };
-            for i in (0..now.all.len()).filter(|i| now.all[*i].is_object) {
-                known.insert(now.called(i).to_string(), (now.files[now.all[i].file].clone(), now.all[i].name));
-            }
-            let there: Vec<String> = known.keys().filter(|_| r.below(3) == 0).cloned().collect();
-            let why = p.names.go_on(&q.names, &host, &|kind| there.iter().any(|t| t == kind));
-            let want = now.can_become(&new, &known, &there);
-            assert_eq!(why.is_ok(), want, "{:?}\n{:?}\n{why:?}", now.files(), new.files());
-            edits += 1;
-            // it is the same program if everybody has their place, is called the same and has the same in them
-            let (a, b) = (now.order(), new.order());
-            let is_same = |(i, j): (&usize, &usize)| {
-                now.now(*i, &new) == Some(*j)
-                    && now.is_as_before(*i, &new, *j)
-                    && (!now.all[*i].is_object || now.called(*i) == new.called(*j))
-            };
-            let want_same = a.len() == b.len() && a.iter().zip(&b).all(is_same);
-            assert_eq!(p.names.is_same(&q.names), want_same, "{:?}\n{:?}", now.files(), new.files());
-            assert!(!want_same || p.id == q.id && want);
-            same += want_same as u32;
-            if want {
-                moved += (0..now.all.len())
-                    .filter(|i| {
-                        now.now(*i, &new).is_some_and(|j| now.files[now.all[*i].file] != new.files[new.all[j].file])
-                    })
-                    .count();
-                host.extend(q.names.for_the_host());
-                (now, p) = (new, q);
-                taken += 1
-            }
-        }
-    }
-    println!("{edits} edits, {taken} taken, {same} the same program, {moved} have moved");
-    assert!(edits > 3000 && taken > 1000 && edits - taken > 1000 && same > 100 && moved > 100)
 }

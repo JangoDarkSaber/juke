@@ -7,6 +7,8 @@
 //!
 //! Here, everybody gets a name that is there once, such as `Health#3`, and nothing after this knows another one. Nobody can
 //! write that. So nobody is taken for somebody else, and a message can use the names of the file that it is about.
+//!
+//! A world also remembers everybody who has ever been in it (`Past`), so that several edits cannot do what one may not.
 use crate::check::is_taken;
 use crate::files::Uses;
 use crate::identity;
@@ -19,21 +21,19 @@ use std::sync::Arc;
 /// Who somebody is.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct Id {
-    /// As the host calls the file, as in `enemies/wolf.jk`. Nothing if the game is one text without a name.
-    pub file: Arc<str>,
+    /// As the host calls the file, as in `enemies/wolf.jk`. None if the whole game is one text without a name, because nobody
+    /// knows which file that is, or whether it is one.
+    pub file: Option<Arc<str>>,
     pub name: Name,
-}
-impl Id {
-    /// Whether this can be the same one, for all that anybody knows. A text without a name does not say which file it is, so
-    /// nobody in there can have come from another one.
-    fn can_be(&self, other: &Id) -> bool {
-        self.name == other.name && (self.file == other.file || self.file.is_empty() || other.file.is_empty())
-    }
 }
 impl Display for Id {
     fn fmt(&self, f: &mut Formatter) -> std::fmt::Result {
-        let Id { file, name } = self;
-        if file.is_empty() { write!(f, "{name}") } else { write!(f, "{name} in {file}") }
+        let file = match self.file.as_deref() {
+            None => "a file without a name",
+            Some("") => "the main file",
+            Some(file) => file,
+        };
+        write!(f, "{} in {file}", self.name)
     }
 }
 /// An object or a part.
@@ -63,7 +63,21 @@ pub struct Field {
 pub struct Names {
     pub all: Vec<Somebody>,
     pub fields: Vec<Field>,
+    /// The numbers that they have in the world that runs this. Nothing as long as none does.
+    pub who: Vec<usize>,
 }
+/// Everybody who has ever been in a world. Each has a number there, which stays the same for as long as the game runs.
+#[derive(Clone, Debug, Default)]
+pub struct Past {
+    /// Where each was last. A text without a name does not say that, so whoever has been in a file is still known by it.
+    last: Vec<Id>,
+    /// Who has been taken out, where that was, and what was written in there. The last one is at the end.
+    gone: Vec<(usize, Id, Written)>,
+    /// Whom the host has known by which name. No name ever comes to mean somebody else.
+    host: BTreeMap<Name, usize>,
+}
+/// Everything that is written somewhere, with a gap for everybody whom it names, and who they are.
+type Written = (Vec<u8>, Vec<Id>);
 
 /// A file of the game, as the parser has read it.
 pub(crate) struct Read<'f> {
@@ -98,11 +112,20 @@ pub(crate) fn settle(read: &[Read], home: &[usize], tree: &mut [Thing]) -> Res<(
         let (id, called) = (id.clone(), (t.called.clone(), at));
         Somebody { id, is_object: !t.is_part, at: t.at, called, written: identity::apart(t) }
     };
-    Ok((Names { all: tree.iter().zip(&scopes.ids).zip(given).map(one).collect(), fields: vec![] }, scopes))
+    let all = tree.iter().zip(&scopes.ids).zip(given).map(one).collect();
+    Ok((Names { all, ..Default::default() }, scopes))
+}
+/// Where in the list everybody with this name is.
+fn by_name<'a>(all: impl Iterator<Item = &'a Id>) -> BTreeMap<&'a Name, Vec<usize>> {
+    let mut out: BTreeMap<_, Vec<_>> = BTreeMap::new();
+    all.enumerate().for_each(|(i, id)| out.entry(&id.name).or_default().push(i));
+    out
 }
 /// What each file calls whom: first what it says itself, and then what is in the files that it uses.
 fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
-    let ids = tree.iter().zip(home).map(|(t, f)| Id { file: read[*f].file.into(), name: t.name.clone() });
+    let has_files = read.len() > 1 || read.iter().any(|r| !r.file.is_empty());
+    let file = |f: usize| has_files.then(|| read[f].file.into());
+    let ids = tree.iter().zip(home).map(|(t, f)| Id { file: file(*f), name: t.name.clone() });
     let mut all = Scopes { ids: ids.collect(), knows: vec![], aliases: vec![] };
     let mut own: Vec<BTreeMap<Name, usize>> = vec![BTreeMap::new(); read.len()];
     for (i, t) in tree.iter().enumerate() {
@@ -147,8 +170,7 @@ fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
 }
 /// Whoever names somebody has to know who that is.
 fn every_name_is_clear(read: &[Read], home: &[usize], scopes: &Scopes) -> Res<()> {
-    let mut anywhere: BTreeMap<&Name, Vec<usize>> = BTreeMap::new();
-    scopes.ids.iter().enumerate().for_each(|(i, id)| anywhere.entry(&id.name).or_default().push(i));
+    let anywhere = by_name(scopes.ids.iter());
     for ((r, knows), aliases) in read.iter().zip(&scopes.knows).zip(&scopes.aliases) {
         for (name, at) in &r.named {
             let there = anywhere.get(name).map_or(&[][..], |a| a);
@@ -388,77 +410,99 @@ impl Names {
     fn objects(&self) -> impl Iterator<Item = (usize, &Somebody)> {
         self.all.iter().enumerate().filter(|(_, s)| s.is_object)
     }
-    /// Whom the host knows, and by which name.
-    pub fn for_the_host(&self) -> impl Iterator<Item = (Name, Id)> {
-        self.objects().map(|(_, s)| (s.called.0.clone(), s.id.clone()))
+    fn written(&self, i: usize) -> Written {
+        let (what, whom) = &self.all[i].written;
+        (what.clone(), whom.iter().map(|w| self.all[*w].id.clone()).collect())
     }
-    /// Everybody whose name nobody else has.
-    fn only(&self) -> BTreeMap<&Name, usize> {
-        let mut all: BTreeMap<&Name, Option<usize>> = BTreeMap::new();
-        for (i, s) in self.all.iter().enumerate() {
-            all.entry(&s.id.name).and_modify(|n| *n = None).or_insert(Some(i));
-        }
-        all.into_iter().filter_map(|(name, i)| Some((name, i?))).collect()
-    }
-    /// Who everybody is in a newer version, by their places. Somebody who is in another file now, or whose file has another
-    /// name, is only known by their own name. So nobody else may have it, before and after, and nothing else may be written
-    /// in there, with the same others in every place. Gives back whoever has moved and is not the same any more.
-    fn now(&self, new: &Names) -> Result<Vec<Option<usize>>, (usize, usize)> {
-        let there: BTreeMap<&Id, usize> = new.all.iter().enumerate().map(|(i, s)| (&s.id, i)).collect();
-        let (before, after) = (self.only(), new.only());
-        let moved = |s: &Somebody| before.get(&s.id.name).and(after.get(&s.id.name)).copied();
-        let now: Vec<_> = self.all.iter().map(|s| there.get(&s.id).copied().or_else(|| moved(s))).collect();
-        for (i, s) in self.all.iter().enumerate() {
-            let Some(j) = now[i].filter(|j| !s.id.can_be(&new.all[*j].id)) else { continue };
-            let ((is, whom), (was, whom_before)) = (&new.all[j].written, &s.written);
-            if is != was || !whom_before.iter().map(|w| now[*w]).eq(whom.iter().map(|w| Some(*w))) {
+    /// Who everybody in a newer version is. That has to be certain, and whoever could be another one is somebody new:
+    ///
+    /// - Whoever has the same name in the same file as before is the same one, whatever is written in there now.
+    /// - If one had a name before, and one has it now, but in another file, that one has moved. Nothing else may have changed.
+    /// - Whoever was taken out can come back to that file. If others have ever had the name, everything has to be as it was.
+    /// - A text without a name does not say where anybody is. So the name has to do, and nobody else may ever have had it.
+    ///
+    /// Gives back whoever has moved and is not the same any more.
+    fn who(&self, new: &Names, past: &Past) -> Result<Vec<usize>, (usize, usize)> {
+        let (before, now) = (by_name(self.all.iter().map(|s| &s.id)), by_name(new.all.iter().map(|s| &s.id)));
+        let ever = by_name(past.last.iter());
+        let (mut who, mut moved, mut next) = (vec![], vec![], past.last.len());
+        for (j, s) in new.all.iter().enumerate() {
+            let [before, now, ever] = [&before, &now, &ever].map(|all| all.get(&s.id.name).map_or(&[][..], |a| a));
+            let was_here = |k: usize, was: &Id| *was == s.id || past.last[k] == s.id;
+            let have_files = |k: usize| s.id.file.is_some() && past.last[k].file.is_some();
+            let from = match (before, now) {
+                ([i], [_]) if have_files(self.who[*i]) => Some(*i),
+                _ => None,
+            };
+            let is_back = |g: &&(usize, Id, Written)| was_here(g.0, &g.1) && (ever.len() == 1 || g.2 == new.written(j));
+            who.push(if let Some(i) = before.iter().find(|i| was_here(self.who[**i], &self.all[**i].id)) {
+                self.who[*i]
+            } else if let Some(i) = from.filter(|i| self.all[*i].written.0 == s.written.0) {
+                // whether it names the same as before can only be asked when everybody has a number
+                moved.push((i, j));
+                self.who[i]
+            } else if let Some(g) = past.gone.iter().rfind(is_back) {
+                g.0
+            } else if let ([_], [k]) = (now, ever)
+                && !have_files(*k)
+            {
+                *k
+            } else if let Some(i) = from {
                 return Err((i, j));
-            }
+            } else {
+                next += 1;
+                next - 1
+            })
         }
-        Ok(now)
+        let whom = |names: &Names, who: &[usize], i: usize| -> Vec<usize> {
+            names.all[i].written.1.iter().map(|w| who[*w]).collect()
+        };
+        match moved.into_iter().find(|(i, j)| whom(self, &self.who, *i) != whom(new, &who, *j)) {
+            Some(changed) => Err(changed),
+            None => Ok(who),
+        }
     }
     /// Whether this is the same program: the same everybody, in the same order, and with the same in them.
     pub fn is_same(&self, new: &Names) -> bool {
         let is_same = |(a, b): (&Somebody, &Somebody)| a.called.0 == b.called.0 && a.written == b.written;
-        self.all.len() == new.all.len()
-            && self.all.iter().zip(&new.all).all(is_same)
-            && self.now(new).is_ok_and(|now| now.into_iter().enumerate().all(|(i, now)| now == Some(i)))
+        self.who == new.who && self.all.iter().zip(&new.all).all(is_same)
     }
-    /// Whether a game that runs can go on with this version, as far as names go. No name may come to mean somebody else, and
-    /// neither may a field. `known` has every object that has been in the game, by the name that the host knows.
+    /// Whether a game that runs can go on with this version, as far as names go, and who everybody in there is then. Neither
+    /// a name that the host has once known nor a field may come to mean somebody else.
     pub fn go_on(
         &self,
         new: &Names,
-        known: &BTreeMap<Name, Id>,
+        past: &Past,
         in_level: &dyn Fn(&str) -> bool,
-    ) -> Result<(), Refusal> {
+    ) -> Result<(Vec<usize>, Past), Refusal> {
         let refuse = |field: &str, at: At, message: String| {
             Err(Refusal { line: at.line, col: at.col, field: field.into(), message, ..Default::default() })
         };
-        let now = match self.now(new) {
-            Ok(now) => now,
+        let who = match self.who(new, past) {
+            Ok(who) => who,
             Err((i, j)) => {
-                let (was, s) = (&self.all[i].id, &new.all[j]);
+                let (was, s) = (&past.last[self.who[i]], &new.all[j]);
                 let why = format!("{was} has become {}, and is not the same any more", s.id);
                 let how = "Save the move by itself first, and the change after that";
                 return refuse(&was.name, s.at, format!("{why}. {how}"));
             }
         };
-        let before: BTreeMap<&Name, usize> = self.objects().map(|(i, s)| (&s.called.0, i)).collect();
         for (j, Somebody { id, called: (called, at), .. }) in new.objects() {
-            let was = match before.get(called) {
-                Some(i) => (now[*i] != Some(j)).then(|| &self.all[*i].id),
-                None => known.get(called).filter(|was| !was.can_be(id)),
+            let Some(first) = past.host.get(called).filter(|k| **k != who[j]) else { continue };
+            let was = &past.last[*first];
+            let (is, how) = if was == id {
+                let how = "Others have had this name, so bring it back as it was first, and save the change after that";
+                ("which was taken out, and is not the same any more".to_string(), how)
+            } else {
+                let how = "A name cannot come to mean another object while the game runs. Use another one, or start the game again";
+                (format!("and it would be {id} now"), how)
             };
-            if let Some(was) = was {
-                let why = format!("for the host, {called} is {was}, and it would be {id} now");
-                let how = "A name cannot come to mean another object while the game runs";
-                return refuse(called, *at, format!("{why}. {how}. Use another one, or start the game again"));
-            }
+            return refuse(called, *at, format!("for the host, {called} is {was}, {is}. {how}"));
         }
+        let now: BTreeMap<usize, &Somebody> = who.iter().copied().zip(&new.all).collect();
         for (i, Somebody { id, called: (was, _), .. }) in self.objects() {
             // an object that is gone, or a part now, is up to the runtime
-            let Some(there) = now[i].map(|j| &new.all[j]).filter(|n| n.is_object) else { continue };
+            let Some(there) = now.get(&self.who[i]).filter(|n| n.is_object) else { continue };
             let (called, at) = &there.called;
             if called != was && in_level(was) {
                 let why = format!("for the host, {id} is {was}, and some of them are in the level");
@@ -466,20 +510,40 @@ impl Names {
             }
         }
         let fields: BTreeMap<(usize, &str), usize> =
-            self.fields.iter().filter_map(|f| Some(((now[f.of]?, &*f.path), f.who))).collect();
+            self.fields.iter().map(|f| ((self.who[f.of], &*f.path), f.who)).collect();
         for f in &new.fields {
-            let Some(i) = fields.get(&(f.of, &*f.path)).copied() else { continue };
+            let Some(i) = fields.get(&(who[f.of], &*f.path)).copied() else { continue };
             let (was, is) = (&self.all[i].id, &new.all[f.who].id);
             // with another name as well, it is up to the runtime, as for every type
-            if was.name == is.name && now[i] != Some(f.who) {
+            if was.name == is.name && self.who[i] != who[f.who] {
                 let field = format!("{}.{}", new.all[f.of].called.0, f.path);
                 let mut why = format!("{field} changed from {was} to {is}, which needs a migration");
                 if new.all.iter().all(|s| s.id != *was) {
-                    why += ". Several have this name, so it is not certain that this is still the same one"
+                    why += ". Several have had this name, so it is not certain that this is still the same one"
                 }
                 return refuse(&field, At { line: f.line, col: 0 }, why);
             }
         }
-        Ok(())
+        let past = past.and(self, new, &who);
+        Ok((who, past))
+    }
+}
+impl Past {
+    /// The same after an edit: where everybody is now, who has gone, and whom the host knows.
+    fn and(&self, old: &Names, new: &Names, who: &[usize]) -> Past {
+        let mut past = self.clone();
+        let here: BTreeSet<usize> = who.iter().copied().collect();
+        past.gone.retain(|g| !here.contains(&g.0));
+        let went = old.who.iter().enumerate().filter(|(_, k)| !here.contains(k));
+        past.gone.extend(went.map(|(i, k)| (*k, old.all[i].id.clone(), old.written(i))));
+        for (k, Somebody { id, .. }) in who.iter().zip(&new.all) {
+            if *k == past.last.len() {
+                past.last.push(id.clone())
+            } else if id.file.is_some() {
+                past.last[*k] = id.clone()
+            }
+        }
+        past.host.extend(new.objects().map(|(j, s)| (s.called.0.clone(), who[j])));
+        past
     }
 }
