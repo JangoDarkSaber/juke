@@ -12,7 +12,7 @@ All of `compiler/` and `runtime/` was read for it: `main` at `75ed5a2`, with the
 
 1. An object that has nothing to do with it can break code that was fine, because the checker goes by the bare names of functions.
 2. The order in which functions are written down decides which of them count towards the limit of nested calls. **Done since then.**
-3. A part is only checked where an object has it, so a library cannot be checked by itself.
+3. A part is only checked where an object has it, so a library cannot be checked by itself. **Done since then.**
 4. A position is a line and a column. No file is in there.
 5. Names have no owner.
 
@@ -121,6 +121,8 @@ A file with nothing but `part Health` is refused with `there is no object in thi
 
 **Less stands in the way than it looks.** Nothing in a part depends on who has it, so once is enough. I gave each of the five parts of the gem game to an object that nobody sees: three of them are fine by themselves, and the other two only need another part or the object `Game`, which they name. So the first step is small: check a part as if somebody had it. The second is to make its form once, and copy it for each owner with other columns.
 
+**The first step is done.** A part that nobody has is checked as a kind of its own, and nothing of that stays in the form. Code can also have a link to such a part, which leads to nobody. That needed more than it says here: the compiler refused `hit(who: Health)`, and it crashed if somebody read a field through such a link. The second step only makes the compiler faster, and is open.
+
 ### 6. `c.rs` still decides a few things
 
 | What | Where | Where it belongs |
@@ -193,7 +195,7 @@ An edit of the gem game takes 140 ms, so this is half a percent of it. **I would
 
 ## Is it ready for...
 
-**...several files and modules?** Several files, yes. That came right after this review, and hardly touched the checker: a position has a file, as below, and the main file decides the order. For modules with names of their own, 5 from above and the second and fourth of these are still missing:
+**...several files and modules?** Several files, yes. That came right after this review, and hardly touched the checker: a position has a file, as below, and the main file decides the order. For modules with names of their own, the second and fourth of these are still missing:
 
 - **A position needs a file.** The smallest way: lines go on counting from one file to the next, and a table says where each file begins. Then only whoever shows a line has to look it up. That is the checker's messages, the runtime's, live edits and `#line`.
 - **A name needs an owner.** `things` is one map for the whole game, and fields, tasks and live edits go by text. Two modules with a `Health` each are a mistake today.
@@ -237,7 +239,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 | 3 | **Chains of functions have a limit,** and loops remember what they take away | Done | | |
 | 4 | **Sizes and numbers of the runtime are checked** | Done | | |
 | 5 | **Divide `check.rs`:** places, library, who is there, and writing the form. Only by moving | Done | | |
-| 6 | **Check a part by itself** | Medium | Medium: messages must not get worse | 1, better after 5 |
+| 6 | **Check a part by itself** | Done | | |
 | 7 | **Positions with a file** | Done | | |
 | 8 | **Names with an owner** | Large, and the first part of modules | Medium | 5, 6, 7 |
 | **Any time** | | | | |
@@ -274,7 +276,7 @@ The reasons are the same as last time: numbers of functions, lines and columns i
 
 | | |
 | --- | --- |
-| Facts in one place, and not a second time in `c.rs`. "Several objects at once" is decided before `c.rs`. Planted mistakes in the repository. Divide `check.rs` | Done |
+| Facts in one place, and not a second time in `c.rs`. "Several objects at once" is decided before `c.rs`. Planted mistakes in the repository. Divide `check.rs`. Check a part by itself | Done |
 | A number for the program that is defined | In #35 |
 | Check that `world.rs` and the runtime have the same structures. Say which Rust modules are promises | Open. The first is number 4 now. The second is a few lines, and can come with 13 |
-| Check a part by itself. The library in its own files. Names that stay in the C | Open, as planned: 6, 11 and 12 |
+| The library in its own files. Names that stay in the C | Open, as planned: 11 and 12 |

@@ -903,6 +903,7 @@ object A {
     n = 0
     friend: B?
     all_of_them: list of B
+    qs: list of Q
     on update {
         // HERE
     }
@@ -912,6 +913,7 @@ object A {
 }
 object B { hp = 3 }
 part P { x = 1 }
+part Q { x = 1 }
 ";
     let message = |here: &str, there: &str| {
         let src = src.replace("// HERE", here).replace("// THERE", there);
@@ -924,7 +926,7 @@ part P { x = 1 }
         ("", "while true { wait 1s }\n n += 1", "this line can never run"),
         ("for each b in 5 { }", "", "for each goes through a list, all(...) or 1 to 5, but this is a plain number"),
         ("for each b in 1 to 3s { }", "", "to needs a plain number, but this is a time"),
-        ("for each b in all(P) { }", "", "no object has a P, so this can never happen"),
+        ("for each b in all(Q) { }", "", "a Q is only kept in lists, so there can be no link to one"),
         ("for each b in all(number) { }", "", "all takes an object or a part, as in all(Gem)"),
         (
             "",

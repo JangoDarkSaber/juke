@@ -3,7 +3,7 @@
 //! This file has the way through a game: every object and part, and every function once for each object that has it. What
 //! that needs is next to it, in `check/`. `types` knows what a value is, `places` where it is kept, `library` what Juke
 //! brings with it, and `here` who is certain to be there. `statements` and `expressions` go through the code, and write
-//! the form.
+//! the form. `alone` looks after the parts that no object has.
 use crate::files::{Files, in_order};
 use crate::ir::{self, First, Place, Role};
 use crate::room::{DEEPEST, with_room};
@@ -11,6 +11,7 @@ use crate::syntax::{At, Expr, Fun, FunKind, Name, Res, Thing, fail};
 use crate::{facts, identity};
 use std::collections::{BTreeMap, BTreeSet};
 
+mod alone;
 mod expressions;
 mod here;
 mod library;
@@ -52,6 +53,9 @@ struct Checker<'a> {
     has: BTreeMap<Name, Vec<(usize, String)>>,
     /// Which objects keep a part in a list, and in which.
     lists: BTreeMap<Name, Vec<(usize, String)>>,
+    /// How many kinds of objects there are. Behind them comes every part as a kind of its own, if there is one that no
+    /// object has. See alone.rs.
+    objects: usize,
     /// The fields of every part that a list keeps, in the order in which they are written: the name, what it is, where
     /// it is among the fields of the list, and its first value.
     rows: BTreeMap<Name, Vec<(Name, Ty, usize, First)>>,
@@ -135,26 +139,36 @@ struct Call<'c> {
 /// A game in one file, or in several.
 pub fn check(files: impl Into<Files>) -> Res<ir::Program> {
     let files = files.into();
-    with_room(|| look_at(&files))
+    with_room(|| look_at(&files, true))
 }
-fn look_at(files: &Files) -> Res<ir::Program> {
+/// The same for files that a game is still to use, so they can have parts and no object.
+pub fn library(files: impl Into<Files>) -> Res<ir::Program> {
+    let files = files.into();
+    with_room(|| look_at(&files, false))
+}
+fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
     let (tree, lines) = in_order(files)?;
-    match look_through(&tree, if files.0.len() > 1 { "game" } else { "file" }) {
+    let done = look_through(&tree).and_then(|p| {
+        if p.kinds.is_empty() && (is_game || tree.is_empty()) {
+            // half-saved files look like this, and taking one would empty the level
+            let all = if files.0.len() > 1 { "game" } else { "file" };
+            return fail(format!("there is no object in this {all}"), At { line: 1, col: 1 });
+        }
+        Ok(p)
+    });
+    match done {
         Ok(p) => Ok(ir::Program { lines, ..p }),
         Err(e) => Err(lines.place(e)),
     }
 }
-fn look_through(tree: &[Thing], all: &str) -> Res<ir::Program> {
-    if tree.iter().all(|t| t.is_part) {
-        // half-saved files look like this, and taking one would empty the level
-        return fail(format!("there is no object in this {all}"), At { line: 1, col: 1 });
-    }
+fn look_through(tree: &[Thing]) -> Res<ir::Program> {
     let mut c = Checker {
         things: BTreeMap::new(),
         kinds: vec![],
         fields: BTreeMap::new(),
         has: BTreeMap::new(),
         lists: BTreeMap::new(),
+        objects: 0,
         rows: BTreeMap::new(),
         out: ir::Program { id: identity::id(tree), ..Default::default() },
         done: BTreeMap::new(),
@@ -183,38 +197,27 @@ fn look_through(tree: &[Thing], all: &str) -> Res<ir::Program> {
         }
     }
     for t in tree.iter().filter(|t| !t.is_part) {
-        let k = c.kinds.len();
-        c.kinds.push(t.name.clone());
-        c.out.kinds.push(ir::Kind {
-            name: t.name.clone(),
-            columns: vec![],
-            update: None,
-            touches: vec![],
-            tasks: vec![],
-        });
-        c.lay_out(k, t, "", &[], 0)?;
-        for f in t.funs.iter().filter(|f| f.kind == FunKind::Task) {
-            c.out.kinds[k].tasks.push(ir::Task { name: f.name.clone(), fun: usize::MAX })
-        }
+        c.kind(t)?
     }
-    // Tasks of parts belong to the object that has the part
-    for (part, all) in c.has.clone() {
-        for (k, prefix) in all {
-            for f in c.things[&part].funs.iter().filter(|f| f.kind == FunKind::Task) {
-                c.out.kinds[k].tasks.push(ir::Task { name: format!("{prefix}{}", f.name).into(), fun: usize::MAX })
-            }
-        }
+    c.objects = c.kinds.len();
+    c.tasks_of_parts(0);
+    let (alone, others): (Vec<&Thing>, Vec<&Thing>) =
+        tree.iter().partition(|t| t.is_part && !c.has.contains_key(&t.name) && !c.lists.contains_key(&t.name));
+    let rows = c.out.rows.len();
+    if !alone.is_empty() {
+        c.every_part_alone(tree)?
     }
-    for t in tree {
-        let seats: Vec<Seat> = if t.is_part {
+    // parts that nobody has come last, so that no function of the game has another number because of them
+    for t in others.into_iter().chain(alone) {
+        let mut seats: Vec<Seat> = if t.is_part {
             let all = [&c.has, &c.lists].map(|all| all.get(&t.name).cloned().unwrap_or_default());
             all.concat().into_iter().map(|(kind, prefix)| Seat { kind, thing: t.name.clone(), prefix }).collect()
         } else {
             let kind = c.kinds.iter().position(|k| *k == t.name).expect("kind");
             vec![Seat { kind, thing: t.name.clone(), prefix: String::new() }]
         };
-        if t.is_part && seats.is_empty() && !t.funs.is_empty() {
-            return fail(format!("no object has {}, so nothing can use it yet", one(&t.name)), t.at);
+        if seats.is_empty() {
+            seats.push(c.alone(&t.name))
         }
         for seat in seats {
             for f in &t.funs {
@@ -241,6 +244,9 @@ fn look_through(tree: &[Thing], all: &str) -> Res<ir::Program> {
         }
     }
     let mut out = c.out;
+    if out.kinds.len() > c.objects {
+        alone::leave_out(&mut out, c.objects, rows)
+    }
     facts::find(&mut out);
     Ok(out)
 }
@@ -248,6 +254,34 @@ fn look_through(tree: &[Thing], all: &str) -> Res<ir::Program> {
 const FIXED: [&str; 6] = ["self", "owner", "true", "false", "none", "dt"];
 
 impl<'a> Checker<'a> {
+    /// An object, or a part as if an object had it.
+    fn kind(&mut self, t: &'a Thing) -> Res<()> {
+        let k = self.kinds.len();
+        self.kinds.push(t.name.clone());
+        self.out.kinds.push(ir::Kind {
+            name: t.name.clone(),
+            columns: vec![],
+            update: None,
+            touches: vec![],
+            tasks: vec![],
+        });
+        self.lay_out(k, t, "", &[], t.is_part as u32)?;
+        for f in t.funs.iter().filter(|f| f.kind == FunKind::Task) {
+            self.out.kinds[k].tasks.push(ir::Task { name: f.name.clone(), fun: usize::MAX })
+        }
+        Ok(())
+    }
+    /// Tasks of parts belong to the object that has the part. For every kind from this one on.
+    fn tasks_of_parts(&mut self, from: usize) {
+        for (part, all) in &self.has {
+            for (k, prefix) in all.iter().filter(|(k, _)| *k >= from) {
+                for f in self.things[part].funs.iter().filter(|f| f.kind == FunKind::Task) {
+                    let name = format!("{prefix}{}", f.name).into();
+                    self.out.kinds[*k].tasks.push(ir::Task { name, fun: usize::MAX })
+                }
+            }
+        }
+    }
     /// Checks a function for one object, the first time that something asks for it.
     fn function(&mut self, seat: &Seat, f: &'a Fun, at: At) -> Res<(usize, Option<Ty>)> {
         let key = (seat.clone(), key_name(f));
@@ -339,13 +373,10 @@ impl<'a> Checker<'a> {
     }
     /// Someone asks for anything with this part. Every object has to have one clear answer.
     fn asks(&self, t: &Ty, at: At) -> Res<()> {
-        let Some(n) = t.who().filter(|n| self.things[*n].is_part) else { return Ok(()) };
+        let Some(n) = t.who().filter(|n| self.things[*n].is_part && !self.is_alone()) else { return Ok(()) };
         let all = self.has.get(n).map(|v| &v[..]).unwrap_or_default();
         if all.is_empty() && self.lists.contains_key(n) {
             return fail(format!("{} is only kept in lists, so there can be no link to one", one(n)), at);
-        }
-        if all.is_empty() {
-            return fail(format!("no object has {}, so this can never happen", one(n)), at);
         }
         for (k, prefix) in all {
             if all.iter().any(|o| o.0 == *k && o.1 != *prefix) {
@@ -364,6 +395,9 @@ impl<'a> Checker<'a> {
     fn seats(&self, n: &Name) -> Vec<Seat> {
         if self.things[n].is_part {
             let all = self.has.get(n).map(|v| &v[..]).unwrap_or_default();
+            if self.is_alone() || all.is_empty() && !self.lists.contains_key(n) {
+                return vec![self.alone(n)];
+            }
             all.iter().map(|(kind, prefix)| Seat { kind: *kind, thing: n.clone(), prefix: prefix.clone() }).collect()
         } else {
             let kind = self.kinds.iter().position(|k| k == n).expect("kind");

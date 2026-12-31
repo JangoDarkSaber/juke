@@ -75,7 +75,7 @@ impl<'a> Checker<'a> {
     /// A new object. Its link goes into a local.
     fn make(&mut self, b: &mut Body<'a>, x: &Expr, out: &mut Pre) -> Res<Got> {
         let Ex::Make(name, values, place) = &x.kind else { unreachable!() };
-        let Some(kind) = self.kinds.iter().position(|k| k == name) else {
+        let Some(kind) = self.kinds[..self.objects].iter().position(|k| k == name) else {
             let is_part = self.things.contains_key(name);
             let why = if is_part { "a part, and belongs to the object that has it" } else { "not known" };
             return fail(format!("{name} is {why}. make takes an object"), x.at);
@@ -153,7 +153,8 @@ impl<'a> Checker<'a> {
                 let (v, m, s) = worth(*v, unit);
                 Got::new(Ty::Num(m, s), I::Num(v))
             }
-            Ex::Text(t) => Got::new(Ty::Text, I::Text(self.text(t))),
+            // a part that nobody has says nothing in this game
+            Ex::Text(t) => Got::new(Ty::Text, I::Text(if self.is_alone() { 0 } else { self.text(t) })),
             Ex::Name(n) => self.name(b, n, x.at)?,
             Ex::Make(..) => self.make(b, x, out)?,
             Ex::New(n, given) => self.new_part(b, n, given, x.at, out)?,

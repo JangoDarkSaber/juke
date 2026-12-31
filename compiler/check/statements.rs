@@ -227,6 +227,7 @@ impl<'a> Checker<'a> {
                 if let ir::Expr::Local(_) = g.x {
                     b.needed.insert(path.clone());
                 }
+                self.asks(&g.ty, x.at)?;
                 let kinds = self.kinds_of(&g.ty);
                 put(out, ir::St::Needs(g.x, kinds))
             }

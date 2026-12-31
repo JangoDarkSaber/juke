@@ -232,6 +232,7 @@ impl<'a> Checker<'a> {
                 match g.ty {
                     Ty::Bool => Ok((g.x, (vec![], vec![]))),
                     Ty::Link(_) | Ty::Maybe(_) => {
+                        self.asks(&g.ty, x.at)?;
                         let kinds = self.kinds_of(&g.ty);
                         Ok((I::Exists(Box::new(g.x), kinds), (g.path.into_iter().collect(), vec![])))
                     }
@@ -296,7 +297,7 @@ mod loop_tests {
         PASSES.set(0);
         FROM_SCRATCH.set(fresh);
         // on this thread, because that is where the two above are
-        let result = look_at(&src.into()).map(|p| crate::c::write(&p, "loops.jk"));
+        let result = look_at(&src.into(), true).map(|p| crate::c::write(&p, "loops.jk"));
         FROM_SCRATCH.set(false);
         (result, PASSES.get())
     }
