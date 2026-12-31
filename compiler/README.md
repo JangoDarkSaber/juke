@@ -8,7 +8,7 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 | --- | --- | --- |
 | Text to tree | `syntax.rs` | No |
 | Several files to one list of objects and parts. Lines go on counting from one file to the next, and `Lines` says which file a line is in | `files.rs` | No |
-| Whom every name means, what a file knows of the others, what the host calls an object, and who is who in a live edit. After that, only what is private depends on files | `names.rs` | No |
+| Whom every name means, what a file knows of the others, what the host calls an object, and who is who in a live edit. After that, only what is private depends on files | `names.rs`, and `names/advice.rs` for what a message proposes if a name is in the way | No |
 | What the program is called, for recorded games. [identity.md](identity.md) says what makes another program of it | `identity.rs` | No |
 | Names, types, units, who may have left. [The checker](#the-checker) says which file knows what | `check.rs` and the folder `check/` | No |
 | The form in between: every name found, every step in order | `ir.rs` | No |
@@ -72,6 +72,7 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 - `tests/identity.rs` has programs whose bytes and numbers never change, and reads the bytes back. It also changes programs in thousands of small ways, to see that whatever makes a difference makes another number. `tests/lines.rs` puts comments, blank lines and spaces wherever they can be, also while tasks are running, to see that nobody notices and that messages name the right lines.
 - `tests/files.rs` divides games at random into several files, and gives things in different files the same name. Everything about the game has to stay the same. `tests/names.rs` edits running games in every way that could take one for the other. `tests/who.rs` makes thousands of random edits, one after the other, and knows by itself who is who.
 - `tests/private.rs` tries everything that code can do with something private of another file. It also hides names in real games and in random ones, where it is known from somewhere else who uses them, and while a game runs. The recorded games are played with hidden names as well.
+- `tests/advice.rs` does what the messages about names propose, also in thousands of random games. After that, every name has to mean who it did, and everybody has to act in the same order, unless the message has said what changes.
 - `tests/facts.rs` says what the facts of small programs have to be, and plays random functions that call each other. The model holds everything that it does against the facts, here and in every other test that uses it.
 - `tests/shortcuts.rs`, `tests/many.rs` and `tests/near.rs` play games with the shortcuts and without, and try everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
 - `tests/planted.rs` makes mistakes in the compiler on purpose, one at a time, and says which of them no test has noticed. The mistakes are in `tests/planted`.
