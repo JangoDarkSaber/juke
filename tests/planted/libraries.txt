@@ -131,6 +131,11 @@ compiler/libraries.rs, libraries::one_more_library_can_change_who_acts_first
 -        Some(name) => format!("library {name}"),
 +        Some(_) => path.into(),
 
+It is certain that old recordings do not fit, although only parts of libraries change places
+compiler/names/advice.rs, libraries::one_more_library_can_change_who_acts_first
+-        let fit = if can_count && !acts { "may not fit" } else { "do not fit" };
++        let fit = if false && can_count && !acts { "may not fit" } else { "do not fit" };
+
 A message proposes something for a main file before it is clear what the names in there mean
 compiler/names.rs, advice::nothing_else_changes_with_libraries_either
 -    every_name_is_clear(&Game { read, home, tree, scopes: &scopes })?;

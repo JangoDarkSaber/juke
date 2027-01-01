@@ -1,6 +1,6 @@
 //! What docs/specification.md says about the files of a game, read from their text: which file a line with `use` means, who stands
-//! where in the order, whom a name can mean, and what the host calls an object. This is not how the compiler does
-//! it, and it shares nothing with that.
+//! where in the order, whom a name can mean, what the host calls an object, and whom the game reaches. This is not how the
+//! compiler does it, and it shares nothing with that.
 //!
 //! It only knows texts that are written as cleanly as those in the tests: everything begins in the first column and ends there.
 #![allow(dead_code)] // not every test needs all of it
@@ -168,4 +168,32 @@ fn give(all: &mut BTreeMap<Who, String>, known: impl Fn(&Who) -> Option<String>,
             *called = to.to_string()
         }
     }
+}
+
+/// Everybody who counts: everything in the game's own files, every object, and every part that one of these names, wherever that
+/// is in there.
+pub fn reached(f: &Files) -> BTreeSet<Who> {
+    let (main, all) = (&f.0[0].0, in_order(f));
+    let counts = |t: &&(String, String, bool)| t.2 || library(&t.0) == library(main);
+    let mut next: Vec<Who> = all.iter().filter(counts).map(|t| (t.0.clone(), t.1.clone())).collect();
+    let mut reached: BTreeSet<Who> = next.iter().cloned().collect();
+    while let Some((file, name)) = next.pop() {
+        for word in code_of(f, &(file.clone(), name)).split(|c: char| !c.is_ascii_alphanumeric() && c != '_') {
+            if let [who] = &can_mean(f, &file, word)[..]
+                && reached.insert(who.clone())
+            {
+                next.push(who.clone())
+            }
+        }
+    }
+    reached
+}
+/// The text of an object or a part, without its first line.
+pub fn code_of(f: &Files, (file, name): &Who) -> String {
+    let mut lines = text(f, file).lines().skip_while(|l| begins(l).is_none_or(|b| b.0 != *name));
+    let first = lines.next().unwrap_or_else(|| panic!("there is no {name} in {file}"));
+    if first.ends_with('}') {
+        return first.split_once('{').unwrap().1.to_string();
+    }
+    lines.take_while(|l| !l.starts_with('}')).map(|l| format!("{l}\n")).collect()
 }

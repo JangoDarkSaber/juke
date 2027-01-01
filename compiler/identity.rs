@@ -16,7 +16,7 @@ use crate::syntax::{Ex, Expr, Field, Fun, FunKind, Name, Over, St, Stmt, Thing, 
 
 pub const VERSION: u32 = 1;
 
-/// The number of this program.
+/// The number of this program. Parts of a library that the game does not reach are not in there, so they are not among these.
 pub fn id(tree: &[Thing]) -> u64 {
     hash(&bytes(tree))
 }

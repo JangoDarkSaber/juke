@@ -314,6 +314,88 @@ impl Shelf {
         None
     }
 
+    /// Something happens to a part that is in a library and not among these, and says what. Nobody among them names it, but others
+    /// can. No file names another one because of it, because such a line would count.
+    pub fn change_others(&mut self, reached: &BTreeSet<usize>, rng: &mut Rng) -> Option<&'static str> {
+        let in_libraries: Vec<usize> = (0..self.files.len()).filter(|f| self.library(*f).is_some()).collect();
+        let others: Vec<usize> = (0..self.all.len()).filter(|i| self.is_there(*i) && !reached.contains(i)).collect();
+        let some = others.get(rng.below(others.len().max(1))).copied();
+        let what = match (rng.below(6), some) {
+            (0 | 1, _) | (_, None) => {
+                let file = in_libraries[rng.below(in_libraries.len())];
+                let new = self.add(file, false, rng)?;
+                // whoever has it would reach it
+                if let For::Somebody(who) = self.all[new].role
+                    && reached.contains(&who)
+                {
+                    self.all[who].names.pop();
+                    self.all[new].role = For::Nobody
+                }
+                (0..3).for_each(|_| self.name_one(new, rng));
+                "one more"
+            }
+            (2, Some(i)) => {
+                self.take_out(i);
+                "one less"
+            }
+            (3, Some(i)) => {
+                let file = self.all[i].file;
+                let is_free = |n: &&str| self.there(file).all(|k| self.all[k].name != *n);
+                let free: Vec<&str> = NAMES.into_iter().filter(is_free).collect();
+                self.all[i].name = free.get(rng.below(free.len().max(1)))?.to_string();
+                "another name"
+            }
+            (4, Some(i)) => {
+                self.all[i].n += 1;
+                self.all[i].names.retain(|(way, _)| *way == Has || rng.below(3) > 0);
+                self.name_one(i, rng);
+                "something else in it"
+            }
+            (_, Some(i)) => {
+                let (from, library) = (self.all[i].file, self.library(self.all[i].file).map(Into::<String>::into));
+                let same: Vec<usize> =
+                    in_libraries.into_iter().filter(|f| self.library(*f) == library.as_deref()).collect();
+                let to = same[rng.below(same.len())];
+                if to != from && self.there(to).any(|k| self.all[k].name == self.all[i].name) {
+                    return None;
+                }
+                self.lines[from].retain(|l| *l != Line::Thing(i));
+                let at = rng.below(self.lines[to].len() + 1);
+                self.lines[to].insert(at, Line::Thing(i));
+                self.all[i].file = to;
+                // nobody can give another name to a part that they cannot use any more
+                for f in (0..self.files.len()).filter(|f| !self.can_see(*f, i)).collect::<Vec<_>>() {
+                    self.other[f].remove(&i);
+                }
+                "another place"
+            }
+        };
+        // whom they name has to be in a file that is used there already
+        for i in (0..self.all.len()).filter(|i| self.is_there(*i)).collect::<Vec<_>>() {
+            let file = self.all[i].file;
+            let knows = |k: usize| {
+                self.is_there(k)
+                    && self.can_see(file, k)
+                    && (self.all[k].file == file || self.uses(file).contains(&self.door(file, k)))
+            };
+            let (fine, lost): (Vec<_>, Vec<_>) = self.all[i].names.iter().copied().partition(|n| knows(n.1));
+            if !lost.is_empty() && reached.contains(&i) {
+                return None;
+            }
+            // a part that somebody has cannot lose them without becoming another one
+            if lost.iter().any(|n| n.0 == Has) {
+                return None;
+            }
+            self.all[i].names = fine
+        }
+        if self.lines.iter().any(Vec::is_empty) {
+            return None;
+        }
+        // other names are not in the number, unless they are for the host, and a new `use` can change the order
+        let (lines, host) = (self.lines.clone(), self.names_for_the_host());
+        self.settle_what_has_to_be(rng);
+        (self.lines == lines && self.names_for_the_host() == host).then_some(what)
+    }
     /// Somebody edits the game anywhere, and everybody in it can still be named by whoever names them. Says what it was.
     pub fn edit(&mut self, rng: &mut Rng) -> Option<&'static str> {
         let here: Vec<usize> = (0..self.all.len()).filter(|i| self.is_there(*i)).collect();
@@ -432,6 +514,9 @@ impl Shelf {
         }
         self.settle_what_has_to_be(rng);
         (!self.lines.iter().any(Vec::is_empty)).then_some(what)
+    }
+    fn names_for_the_host(&self) -> Vec<String> {
+        (0..self.all.len()).filter(|i| self.all[*i].is_object).map(|i| self.for_the_host(i).to_string()).collect()
     }
     /// Takes somebody out of the game, and nobody names them any more.
     pub fn take_out(&mut self, i: usize) {

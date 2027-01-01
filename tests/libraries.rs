@@ -12,7 +12,7 @@ mod shelf;
 mod twins;
 use divide::Rng;
 use follow::do_what_it_says;
-use rules::{for_the_host, in_order};
+use rules::{for_the_host, in_order, reached};
 use shelf::{For, Shelf, Way};
 use twins::Both;
 
@@ -754,7 +754,7 @@ fn one_more_library_can_change_who_acts_first() {
     );
     assert_eq!(turns(&do_what_it_says(&more, false)), "rain farm sky gust");
 
-    // Only parts change places. Nobody acts in another order then, but it is another program
+    // Only parts of libraries change places. If the game does not reach them, they do not count, and nobody knows yet whether it does
     let parts = |more: &str, library: &str| {
         let sound = (format!("libraries/{library}/main.jk"), "part Tone { n = 1 }\n".to_string());
         let mut f = files(&[
@@ -767,10 +767,12 @@ fn one_more_library_can_change_who_acts_first() {
         f.0.push(sound);
         f
     };
-    for (more, before) in [("use third\n", "third.jk"), ("use library echo\n", "the library echo")] {
+    for (more, before, fit) in
+        [("use third\n", "third.jk", "do not fit"), ("use library echo\n", "the library echo", "may not fit")]
+    {
         let why = wrong(&parts(more, "sound"));
         let what =
-            format!("That puts the library sound before {before}, and old recordings do not fit. To keep the order, ");
+            format!("That puts the library sound before {before}, and old recordings {fit}. To keep the order, ");
         assert!(why.contains(&what), "{why}");
         let plain = parts(more, "sound").0.into_iter().map(|(n, t)| (n, t.replace("tone: Tone?", "n = 1"))).collect();
         let order = |f: &Files| in_order(f).into_iter().map(|t| t.1).collect::<Vec<_>>();
@@ -1133,17 +1135,22 @@ fn a_name_for_the_host_stays_with_whoever_had_it() {
 #[test]
 fn a_game_with_libraries_is_what_the_specification_says() {
     let mut rng = Rng(0x2545_f491_4f6c_dd1d);
-    let mut by_others = 0;
+    let (mut not_reached, mut by_others) = (0, 0);
     let games = games(500);
     for _ in 0..games {
         let s = Shelf::new(&mut rng);
         let f = s.files();
         let p = program(&f);
 
-        // the order
-        let all = in_order(&f);
+        // the order, and who is at the end because the game does not reach them
+        let (all, reached) = (in_order(&f), reached(&f));
+        let counts = |t: &&(String, String, bool)| reached.contains(&(t.0.clone(), t.1.clone()));
+        let (first, last): (Vec<_>, Vec<_>) = all.iter().partition(counts);
+        let want = first.iter().chain(&last).map(|t| (t.0.clone(), t.1.clone(), t.2));
         let is = p.names.all.iter().map(|n| (n.id.file.as_deref().unwrap().into(), n.id.name.to_string(), n.is_object));
-        assert!(all.iter().cloned().eq(is), "{f:?}");
+        assert!(want.eq(is), "{f:?}");
+        assert_eq!(p.names.reached, first.len(), "{f:?}");
+        not_reached += last.len();
 
         // what the host calls them
         let called = for_the_host(&f);
@@ -1152,7 +1159,7 @@ fn a_game_with_libraries_is_what_the_specification_says() {
         }
 
         // the same program without any library
-        let order: Vec<usize> = all.iter().map(|t| s.who(&t.0, &t.1)).collect();
+        let order: Vec<usize> = first.iter().map(|t| s.who(&t.0, &t.1)).collect();
         assert_eq!(what_it_does(&program(&s.one_by_one(&order))), what_it_does(&p), "{f:?}");
 
         // in which order the host hands the files over makes no difference
@@ -1171,7 +1178,7 @@ fn a_game_with_libraries_is_what_the_specification_says() {
         assert!(found.iter().eq(p.lines.0.iter().map(|l| &l.0)), "{f:?}");
         by_others += s.found().iter().filter(|l| s.is_main(**l) && !s.uses(0).contains(l)).count() as u32
     }
-    assert!(by_others > games / 3, "{by_others}")
+    assert!(not_reached as u32 > games / 3 && by_others > games / 3, "{not_reached} {by_others}")
 }
 
 /// In the same games, somebody tries to use somebody else: by a name, or through somebody whom they can use. That works if they could
@@ -1257,9 +1264,24 @@ fn who_is_who_as_without_libraries() {
     let mut rng = Rng(0xa54f_f53a_5f1d_36f1);
     let mut count: BTreeMap<String, u32> = BTreeMap::new();
     let games = games(150);
+    // parts that the game does not reach are somebody else, see reached.rs
+    let only_reached = |s: &mut Shelf| {
+        while let Some(i) = {
+            let (f, all) = (s.files(), 0..s.all.len());
+            let reached = reached(&f);
+            let who = |i: &usize| (format!("{}.jk", s.files[s.all[*i].file]), s.all[*i].name.clone());
+            all.filter(|i| s.is_there(*i)).find(|i| !reached.contains(&who(i)))
+        } {
+            s.take_out(i)
+        }
+    };
     let names = |f: &Files| check(f).map(|p| p.names);
     for _ in 0..games {
         let mut s = Shelf::new(&mut rng);
+        only_reached(&mut s);
+        if s.lines.iter().any(Vec::is_empty) {
+            continue;
+        }
         let begin = |new: Names| {
             let (who, past) = Names::default().go_on(&new, &Past::default(), &|_| false).unwrap();
             (Names { who, ..new }, past)
@@ -1277,6 +1299,7 @@ fn who_is_who_as_without_libraries() {
                 s = before;
                 continue;
             }
+            only_reached(&mut s);
             let both = [s.files(), s.without_libraries()];
             if s.lines.iter().any(Vec::is_empty) || s.needs_another_name() {
                 s = before;

@@ -38,14 +38,14 @@ compiler/names.rs, files::mistakes_say_which_file_they_are_in
 
 The number of a program does not say which of two parts is meant
 compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
--            name = format!("{} {n}", t.name).into()
+-            name = format!("{} {n}", tree[i].name).into()
 +            break;
 
 A part can have the name of an object in the number of a program
 compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
--    for (i, t) in tree.iter().enumerate().filter(|t| t.1.is_part) {
+-    for i in parts(true).chain(parts(false)) {
 +    taken.clear();
-+    for (i, t) in tree.iter().enumerate().filter(|t| t.1.is_part) {
++    for i in parts(true).chain(parts(false)) {
 
 The number of a program goes by the own names, so it does not tell two parts apart
 compiler/identity.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
@@ -54,8 +54,8 @@ compiler/identity.rs, names::two_of_a_name_make_another_number_and_other_names_d
 
 A call of a function is taken for a part that no list keeps
 compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
--            if let Some(i) = who(*f, n).filter(|i| !can_be_a_call || kept.contains(i)) {
-+            if let Some(i) = who(*f, n).filter(|_| !can_be_a_call || !kept.is_empty()) {
+-            if let Some(i) = who(home[i], n).filter(|i| !can_be_a_call || kept.contains(i)) {
++            if let Some(i) = who(home[i], n).filter(|_| !can_be_a_call || !kept.is_empty()) {
 
 A call that stands by itself is taken for a new part
 compiler/names.rs, names::a_function_is_not_taken_for_a_part_and_a_field_is_not_either
@@ -150,8 +150,8 @@ compiler/names.rs, names::a_field_far_inside_never_changes_whom_it_leads_to
 
 A task goes over to a program with the same number, in which a name means somebody else
 compiler/names.rs, names::a_task_never_goes_over_to_somebody_else
--        self.who == new.who && self.all.iter().zip(&new.all).all(is_same)
-+        self.who.len() == new.who.len() && self.all.iter().zip(&new.all).all(is_same)
+-        who == others && a.len() == b.len() && a.iter().zip(b).all(is_same)
++        who.is_some() == others.is_some() && a.len() == b.len() && a.iter().zip(b).all(is_same)
 
 Going back to an older version is not asked who everybody is
 compiler/world.rs, names::going_back_is_an_edit_like_any_other

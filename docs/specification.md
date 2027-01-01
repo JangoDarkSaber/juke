@@ -312,6 +312,8 @@ If `farm.jk` said `make Cloud`, the game would not compile: `Cloud is inside of 
 
 The main file of a game can name every object of a library like that. If code cannot use it, the name is only for the world outside, as for something [private](#public-and-private). No other file can do that. It does not work for parts that are inside, because the world outside never hears of parts.
 
+**A library can have more in it than a game needs.** Parts that the game does not reach are checked like everything else, but they [do not count](#17-the-same-on-every-machine). So a library can get new ones, and the recordings of its games still fit.
+
 **It can also be looked at by itself,** with `juke check libraries/weather/main.jk`. Then it finds the same other libraries as in a game. The folder decides that: a main file in `libraries/weather` is a file of this library, also if it is a small game that shows what the library can do.
 
 What Juke brings with it, such as `Body` and `Countdown`, is [known everywhere](#14-the-library), without `use`.
@@ -828,6 +830,7 @@ New code can replace the old one between two ticks. It is checked first, and goe
 | Other code | Everything that begins from now on uses it. Tasks that are running finish with the code that they began with |
 | Only other comments, spaces or blank lines | It is the same program. Everything goes on, running tasks too, and messages name the lines as they are now |
 | Something [is in another file now](#who-is-who), or a file or a library has another name | The same, if the order has stayed. Messages name the files as they are now |
+| A part of a library that the game [does not reach](#17-the-same-on-every-machine) is new, gone, or has something else in it | The same |
 | Something else is [private](#public-and-private) | The same, if every name still means who it did. If another file uses what is private now, the edit does not compile. If one file hides a name and another one shows it, the name can mean [somebody else](#who-is-who) from then on, and that is other code |
 | Another name that a file [gives](#two-files-one-name) to a part or an object | The same. But the world outside goes by the names that the main file gives to objects, so another one there is refused as long as one of them is in the level |
 | An object under a name that the world outside knew for another one | Refused |
@@ -849,7 +852,7 @@ An object or a part is the same one as before if it has the same name in the sam
 
 It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: one had this name before, one has it now, and everything in it is as it was. Spaces and comments do not count. Neither does what another file calls somebody, or whether something is private. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that.
 
-The name of a file includes its folder. So if the folder of a library gets another name, everybody in there moves at once, and for each of them it has to be certain.
+The name of a file includes its folder. So if the folder of a library gets another name, everybody in there moves at once, and for each of them it has to be certain. The names of all files count for that, also those of parts that the game [does not reach](#17-the-same-on-every-machine). But nobody has to know who such a part itself is. Nothing in the world belongs to it, so it can move and change at the same time.
 
 It can be taken out as well, and come back to the same file later. If nobody else has had its name since the game began, it is the same one. Otherwise everything in it has to be as it was, because another one could be in its place.
 
@@ -870,6 +873,10 @@ When Juke loads or edits a game, works out the length of a tick, or runs one, it
 A world has a **hash**. Two worlds with the same hash go on in the same way, given the same inputs and edits, whatever they have been through before. It covers every field, which tuning is an object's own, what every waiting task needs and remembers, which code runs, who touches whom, and the limits. It leaves out names and places in memory.
 
 For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines, and the line and the file in which something stands do not, and neither does a name that a file [gives to somebody else](#two-files-one-name), unless the main file gives it to an object. Whether something is [private](#public-and-private) does not either. But whom a name means does: if the same text means somebody else because of that, it is another program. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
+
+**From a library, only that counts which the game reaches.** In the files of the game itself, everything does. So does every object of a library, because the world outside can make one at any time. And so does every part that is named anywhere in something that counts: as a type, in a list, in the code of a function, or for all of them. Whoever counts does so with everything in there, also with a function that nobody calls. Other parts make no difference, whatever is in them and whatever they are called. A line with `use` is no part, so it still brings in what is in that file, and [can change the order](#files-that-only-others-name), wherever it stands.
+
+**So a file of a game can become a library and the number stays,** if `use library` stands where its `use` was. There is one exception: in the file, parts that nobody names have counted, and in the library they do not. Then the game has another number from there on, and its old recordings do not fit.
 
 ## 18. The world outside
 

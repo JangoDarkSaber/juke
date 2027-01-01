@@ -177,9 +177,13 @@ impl Game<'_> {
         let Some((before, after, acts)) = self.moves(f, to) else {
             return if f == main { format!(", so that the order stays as it is{then}") } else { then };
         };
+        // parts of a library only count if the game reaches them, and as long as a name is unclear, nobody knows whether it does
+        let can_count =
+            [before, after].iter().all(|f| self.library(*f).is_some() && self.library(*f) != self.library(0));
+        let fit = if can_count && !acts { "may not fit" } else { "do not fit" };
         let [before, after] = [before, after].map(|f| self.show(main, f));
         let acts = if acts { ", so its objects act first" } else { "" };
-        let what = format!("That puts {after} before {before}{acts}, and old recordings do not fit{then}");
+        let what = format!("That puts {after} before {before}{acts}, and old recordings {fit}{then}");
         let lines = |all: &[usize]| {
             let one = |to: &usize| format!("\"use {}\"", line(self.read[main].file, self.read[*to].path));
             all.iter().map(one).collect::<Vec<_>>().join(" and ")

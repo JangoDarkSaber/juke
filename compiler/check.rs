@@ -152,7 +152,7 @@ pub fn library(files: impl Into<Files>) -> Res<ir::Program> {
 }
 fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
     let Game { tree, lines, names, scopes } = in_order(files, is_game)?;
-    let done = look_through(&tree, &lines).and_then(|p| {
+    let done = look_through(&tree, &lines, names.reached).and_then(|p| {
         if p.kinds.is_empty() && (is_game || tree.is_empty()) {
             // half-saved files look like this, and taking one would empty the level
             let all = if files.0.len() > 1 { "game" } else { "file" };
@@ -168,7 +168,8 @@ fn look_at(files: &Files, is_game: bool) -> Res<ir::Program> {
         }
     }
 }
-fn look_through(tree: &[Thing], lines: &Lines) -> Res<ir::Program> {
+/// The game reaches so many of them. The others are behind those.
+fn look_through(tree: &[Thing], lines: &Lines, reached: usize) -> Res<ir::Program> {
     let mut c = Checker {
         things: BTreeMap::new(),
         lines,
@@ -178,7 +179,7 @@ fn look_through(tree: &[Thing], lines: &Lines) -> Res<ir::Program> {
         lists: BTreeMap::new(),
         objects: 0,
         rows: BTreeMap::new(),
-        out: ir::Program { id: identity::id(tree), ..Default::default() },
+        out: ir::Program { id: identity::id(&tree[..reached]), ..Default::default() },
         done: BTreeMap::new(),
         busy: vec![],
         deep: 0,

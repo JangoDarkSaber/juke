@@ -25,7 +25,9 @@ use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
 mod advice;
+mod reached;
 use advice::{Game, code_says, then_it_means};
+use reached::reached;
 
 /// Who somebody is.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -72,10 +74,12 @@ pub struct Field {
     pub who: usize,
     pub line: u32,
 }
-/// Everybody in a game, in the order of the game.
+/// Everybody in a game, in the order of the game. Parts of a library that it does not reach come behind all of that.
 #[derive(Clone, PartialEq, Debug, Default)]
 pub struct Names {
     pub all: Vec<Somebody>,
+    /// How many of them it reaches. Only they are in the number of the program.
+    pub reached: usize,
     pub fields: Vec<Field>,
     /// The numbers that they have in the world that runs this. Nothing as long as none does.
     pub who: Vec<usize>,
@@ -129,26 +133,31 @@ pub(crate) struct Scopes {
     aliases: Vec<BTreeMap<usize, Called>>,
     /// What everybody is called outside of their library. That is their own name, unless the library says something else.
     outside: Vec<Called>,
+    /// Who has which place in the end, and so which number behind their name. Here, everybody is where the files put them.
+    order: Vec<usize>,
 }
 
-/// Finds out whom every name means. After that, everybody has the same name everywhere. `home` has the file of each. If this is
-/// no game yet, it can be a library by itself, and then the main file of a game is still to come.
-pub(crate) fn settle(read: &[Read], home: &[usize], tree: &mut [Thing], is_game: bool) -> Res<(Names, Scopes)> {
-    let scopes = look_up(read, home, tree)?;
+/// Finds out whom every name means. After that, everybody has the same name everywhere, and whoever the game does not reach is at
+/// the end. `home` has the file of each. If this is no game yet, it can be a library by itself, and then the main file of a game
+/// is still to come.
+pub(crate) fn settle(read: &[Read], home: &[usize], tree: &mut Vec<Thing>, is_game: bool) -> Res<(Names, Scopes)> {
+    let mut scopes = look_up(read, home, tree)?;
     every_name_is_clear(&Game { read, home, tree, scopes: &scopes })?;
     nobody_shares_a_name_outside(&Game { read, home, tree, scopes: &scopes })?;
-    let given = name_for_the_host(&Game { read, home, tree, scopes: &scopes }, is_game)?;
-    tree.iter_mut().zip(&given).for_each(|(t, called)| t.called = called.0.clone());
-    rename(home, tree, &scopes);
-    let one = |((t, id), called): ((&Thing, &Id), Called)| Somebody {
-        id: id.clone(),
-        is_object: !t.is_part,
-        at: t.at,
-        called,
-        written: identity::apart(t),
-    };
-    let all = tree.iter().zip(&scopes.ids).zip(given).map(one).collect();
-    Ok((Names { all, ..Default::default() }, scopes))
+    let reached = reached(read, home, tree, &scopes);
+    let given = name_for_the_host(&Game { read, home, tree, scopes: &scopes }, &reached, is_game)?;
+    let (first, last): (Vec<usize>, Vec<usize>) = (0..tree.len()).partition(|i| reached[*i]);
+    scopes.order = [&first[..], &last].concat();
+    rename(home, tree, &scopes, &reached);
+    let mut all: Vec<Option<Thing>> = tree.drain(..).map(Some).collect();
+    tree.extend(scopes.order.iter().map(|i| all[*i].take().expect("everybody has one place")));
+    let mut names = Names { reached: first.len(), ..Default::default() };
+    for (i, t) in scopes.order.iter().zip(tree) {
+        let (id, called) = (scopes.ids[*i].clone(), given[*i].clone());
+        t.called = called.0.clone();
+        names.all.push(Somebody { id, is_object: !t.is_part, at: t.at, called, written: identity::apart(t) })
+    }
+    Ok((names, scopes))
 }
 /// Where in the list everybody with this name is.
 fn by_name<'a>(all: impl Iterator<Item = &'a Id>) -> BTreeMap<&'a Name, Vec<usize>> {
@@ -168,6 +177,7 @@ fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
         knows: read.iter().map(|_| BTreeMap::new()).collect(),
         aliases: vec![BTreeMap::new(); read.len()],
         outside: tree.iter().map(|t| (t.name.clone(), t.at)).collect(),
+        order: vec![],
     };
     let mut own: Own = vec![BTreeMap::new(); read.len()];
     for (i, t) in tree.iter().enumerate() {
@@ -328,8 +338,8 @@ fn nobody_shares_a_name_outside(game: &Game) -> Res<()> {
 }
 /// Finds out what the host calls everybody, and where the game says so. The host has to tell objects apart, so nobody can have the
 /// name of another one. It never hears of parts. But the number of the program has to say which of them is meant, so one whose name
-/// is taken gets a number behind it.
-fn name_for_the_host(game: &Game, is_game: bool) -> Res<Vec<Called>> {
+/// is taken gets a number behind it. Whoever is not in there takes no name away from whoever is.
+fn name_for_the_host(game: &Game, reached: &[bool], is_game: bool) -> Res<Vec<Called>> {
     let Game { read, home, tree, scopes } = *game;
     let (mut all, mut taken): (_, BTreeMap<Name, usize>) = (scopes.outside.clone(), BTreeMap::new());
     let library = |i: usize| of(read[home[i]].file);
@@ -345,33 +355,42 @@ fn name_for_the_host(game: &Game, is_game: bool) -> Res<Vec<Called>> {
             return fail(why, at);
         }
     }
-    for (i, t) in tree.iter().enumerate().filter(|t| t.1.is_part) {
-        let (mut name, mut n) = (t.name.clone(), 1);
+    let parts = |is: bool| (0..tree.len()).filter(move |i| tree[*i].is_part && reached[*i] == is);
+    for i in parts(true).chain(parts(false)) {
+        let (mut name, mut n) = (tree[i].name.clone(), 1);
         while taken.contains_key(&name) {
             n += 1;
-            name = format!("{} {n}", t.name).into()
+            name = format!("{} {n}", tree[i].name).into()
         }
         taken.insert(name.clone(), i);
-        all[i] = (name, t.at)
+        all[i] = (name, tree[i].at)
     }
     Ok(all)
 }
 /// Gives everybody a name that is there once, wherever they are named.
-fn rename(home: &[usize], tree: &mut [Thing], scopes: &Scopes) {
-    let once: Vec<Name> = scopes.ids.iter().enumerate().map(|(i, id)| format!("{}#{i}", id.name).into()).collect();
+fn rename(home: &[usize], tree: &mut [Thing], scopes: &Scopes, reached: &[bool]) {
+    let mut once: Vec<Name> = scopes.ids.iter().map(|id| id.name.clone()).collect();
+    scopes.order.iter().enumerate().for_each(|(n, i)| once[*i] = format!("{}#{n}", once[*i]).into());
     let who = |f: usize, n: &Name| match scopes.knows[f].get(n) {
         Some(Found::One(i)) => Some(*i),
         _ => None,
     };
-    let mut kept = BTreeSet::new();
-    for (t, f) in tree.iter().zip(home) {
+    // the parts that somebody keeps in a list, and those that somebody does whom the game reaches
+    let (mut kept, mut kept_by_reached) = (BTreeSet::new(), BTreeSet::new());
+    for (i, t) in tree.iter().enumerate() {
         let lists = t.fields.iter().filter_map(|x| x.ty.as_ref()).filter(|t| t.list);
-        kept.extend(lists.filter_map(|t| who(*f, &t.name)).filter(|i| tree[*i].is_part))
+        for part in lists.filter_map(|t| who(home[i], &t.name)).filter(|i| tree[*i].is_part) {
+            kept.insert(part);
+            if reached[i] {
+                kept_by_reached.insert(part);
+            }
+        }
     }
-    for (t, f) in tree.iter_mut().zip(home) {
+    for (i, t) in tree.iter_mut().enumerate() {
+        let kept = if reached[i] { &kept_by_reached } else { &kept };
         named_in(t, &mut |n, can_be_a_call| {
             // `Coin()` is a new part if a list keeps those, and a call otherwise, as in the checker
-            if let Some(i) = who(*f, n).filter(|i| !can_be_a_call || kept.contains(i)) {
+            if let Some(i) = who(home[i], n).filter(|i| !can_be_a_call || kept.contains(i)) {
                 *n = once[i].clone()
             }
         })
@@ -460,8 +479,8 @@ impl Scopes {
         let mut out = parts.next().unwrap_or_default().to_string();
         for part in parts {
             let digits = part.find(|c: char| !c.is_ascii_digit()).unwrap_or(part.len());
-            let place: Option<usize> = part[..digits].parse().ok();
-            let Some(i) = place.filter(|i| self.ids.get(*i).is_some_and(|id| out.ends_with(&*id.name))) else {
+            let place = part[..digits].parse().ok().and_then(|n: usize| self.order.get(n).copied());
+            let Some(i) = place.filter(|i| out.ends_with(&*self.ids[*i].name)) else {
                 out = out + "#" + part;
                 continue;
             };
@@ -535,7 +554,8 @@ impl Names {
     fn who(&self, new: &Names, past: &Past) -> Result<Vec<usize>, (usize, usize, Option<usize>)> {
         let (before, now) = (by_name(self.all.iter().map(|s| &s.id)), by_name(new.all.iter().map(|s| &s.id)));
         let ever = by_name(past.last.iter());
-        let (mut who, mut moved, mut back) = (vec![], vec![], vec![]);
+        let (mut who, mut moved) = (vec![], vec![]);
+        let mut back: Vec<(Option<usize>, usize, Vec<usize>)> = vec![];
         for (j, s) in new.all.iter().enumerate() {
             let [before, now, ever] = [&before, &now, &ever].map(|all| all.get(&s.id.name).map_or(&[][..], |a| a));
             let was_here = |k: usize, was: &Id| *was == s.id || past.last[k] == s.id;
@@ -546,21 +566,27 @@ impl Names {
             };
             let is_as_it_was = |g: &Gone| s.id.file.is_some() && g.written.0 == s.written.0;
             let is_back = |g: &&Gone| was_here(g.who, &g.id) && (ever.len() == 1 || is_as_it_was(g));
+            // nothing in the world has ever come from a part that the game did not reach, or goes on in one that it does not reach
+            // now. So nobody has to know whether that is still the same one, and it can be somebody new
+            let has_to_be = from.filter(|i| *i < self.reached && j < new.reached);
             who.push(if let Some(i) = before.iter().find(|i| was_here(self.who[**i], &self.all[**i].id)) {
                 Some(self.who[*i])
             } else if let Some(i) = from.filter(|i| self.all[*i].written.0 == s.written.0) {
-                moved.push((i, j));
+                match has_to_be {
+                    Some(_) => moved.push((i, j)),
+                    None => back.push((None, j, self.whom(i))),
+                }
                 Some(self.who[i])
             } else if let Some(g) = past.gone.iter().rfind(is_back) {
                 if ever.len() > 1 {
-                    back.push((from, j, &g.written.1))
+                    back.push((has_to_be, j, g.written.1.clone()))
                 }
                 Some(g.who)
             } else if let ([_], [k]) = (now, ever)
                 && !have_files(*k)
             {
                 Some(*k)
-            } else if let Some(i) = from {
+            } else if let Some(i) = has_to_be {
                 return Err((i, j, None));
             } else {
                 None
@@ -585,7 +611,7 @@ impl Names {
         while let Some(n) = back.iter().position(|(_, j, whom)| !names(&who, *j, whom)) {
             let (from, j, whom) = back.remove(n);
             if let Some(i) = from {
-                return Err((i, j, unclear(&who, j, whom)));
+                return Err((i, j, unclear(&who, j, &whom)));
             }
             who[j] = None
         }
@@ -595,10 +621,12 @@ impl Names {
         let mut next = past.last.len()..;
         Ok(who.into_iter().map(|k| k.or_else(|| next.next()).expect("there is no last number")).collect())
     }
-    /// Whether this is the same program: the same everybody, in the same order, and with the same in them.
+    /// Whether this is the same program: the same everybody, in the same order, and with the same in them. That is about those who
+    /// are reached, because nothing that runs has anything to do with the others.
     pub fn is_same(&self, new: &Names) -> bool {
+        let [(a, who), (b, others)] = [self, new].map(|n| (&n.all[..n.reached], n.who.get(..n.reached)));
         let is_same = |(a, b): (&Somebody, &Somebody)| a.called.0 == b.called.0 && a.written == b.written;
-        self.who == new.who && self.all.iter().zip(&new.all).all(is_same)
+        who == others && a.len() == b.len() && a.iter().zip(b).all(is_same)
     }
     /// Whether a game that runs can go on with this version, as far as names go, and who everybody in there is then. Neither
     /// a name that the host has once known nor a field may come to mean somebody else.

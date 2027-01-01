@@ -267,6 +267,43 @@ fn in_several_files_it_is_the_same_game() {
         assert_eq!(recorded, evenings(&files, speed, None), "{files:?}")
     }
 }
+/// The dice can come from a library, if that stands where they were. The library can also have more in it than this game needs, and it
+/// can get more while somebody plays.
+#[test]
+fn with_a_library_it_is_the_same_game() {
+    let recorded = include_str!("../examples/gems/recorded-ids-1.txt");
+    let all = divide::things(GAME);
+    let (dice, others): (Vec<String>, Vec<String>) = all.into_iter().partition(|t| t.contains("\npart Dice {"));
+    let [dice] = &dice[..] else { panic!("{dice:?}") };
+    let at = GAME.find(dice).unwrap();
+    assert_eq!(others.concat().len() + dice.len(), GAME.len());
+    let game = format!("{}use library dice\n{}", &GAME[..at], &GAME[at + dice.len()..]);
+    let cards = "part Cards {\n    left = 52\n    dice: Dice\n    hand: list of Card\n    \
+                 function draw() {\n        hand.add(Card(worth: 1))\n        left -= 1\n    }\n}\npart Card { worth = 0 }\n";
+    let with = |library: String, more: &str| {
+        Files(vec![
+            ("gems.jk".into(), game.clone()),
+            ("libraries/dice/main.jk".into(), library),
+            ("libraries/dice/more.jk".into(), format!("use main\n{more}part Coin {{ heads: bool }}\n")),
+        ])
+    };
+    let [plain, more] =
+        [with(dice.clone(), ""), with(format!("{cards}use more\n{dice}"), "private part Dice { n = 1 }\n")];
+    for (files, speed) in [(&plain, Speed::Edit), (&more, Speed::Play)] {
+        assert_eq!(recorded, evenings(files, speed, None))
+    }
+    // the library gets a new version every second
+    let mut p = Play::with(&plain, Options::default());
+    let mut twin = Play::with(GAME, Options::default());
+    for t in 1..=1200 {
+        [&mut p, &mut twin].into_iter().for_each(|p| p.tick(Player::Careful));
+        assert_eq!((p.w.hash(), p.w.events()), (twin.w.hash(), twin.w.events()), "tick {t}");
+        if t % 60 == 0 {
+            p.w.reload(if t % 120 == 0 { &plain } else { &more }).unwrap();
+            assert_eq!(p.w.kept().versions, 1, "tick {t}")
+        }
+    }
+}
 /// The evenings that were recorded before are still the same evenings.
 #[test]
 fn evenings_from_before_go_the_same_way() {
