@@ -525,8 +525,9 @@ fn a_running_game_can_begin_to_use_a_part() {
     assert_eq!(num(&w, "lamp.left"), Some(1.0))
 }
 
-/// Who is who goes by all names, also by those of parts that the game does not reach. So if somebody who counts moves, and somebody
-/// else of that name does not count, it is not certain who that is. That is the same rule as without libraries.
+/// Whether a recording fits and who is who are two questions. A part that the game does not reach is not in the number, because it
+/// does nothing. But somebody can be mixed up with it. So if somebody who counts moves, and there is a part of that name which does
+/// not count, it is not certain who that is. This is meant to be so, and it is the same rule as without libraries.
 #[test]
 fn a_name_has_to_be_there_once_to_move() {
     let f = mill();

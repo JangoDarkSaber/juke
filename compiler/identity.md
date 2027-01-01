@@ -46,6 +46,15 @@ A [library](../docs/specification.md#libraries) is for several games, and none o
 
 **A line with `use` is not a part.** It brings in a file or a library, with its objects and its place in the order. So it can make another program also if it stands in a file in which nobody counts.
 
+**Who is who is another question.** Two things are asked about a program, and each of them has its own rule:
+
+| What is asked | What it goes by | Parts that the game does not reach |
+| --- | --- | --- |
+| Does a recording still fit? | What the game does, and the number stands for that | They do nothing, so they are left out |
+| Is this still the same object or part, after a [live edit](../docs/specification.md#who-is-who)? | Names, as long as nobody else can be meant | Somebody can be mixed up with them, so they are looked at |
+
+So a part can be left out of the number, and still be the reason why an edit is refused: if the folder of a library gets another name while there is a part of the same name somewhere else. This was decided on 1 January 2027, and is meant to stay. It only changes if there is a way to tell who is who that is more certain than a name. The other way round, the same number never means that a running game can go over to another program. Everybody in there has to be the same one as well.
+
 **No number has changed because of this.** A program without libraries has everything in its own files. So `VERSION` stays as it is. But if a file of a game becomes a library, the parts in it that nobody names do not count any more. If there are any, the game has another number from then on, and its old recordings do not fit. `tests/reached.rs` has all of this, also for random games, and `tests/libraries.rs` holds games with libraries against the same games without any.
 
 ## What it does not go by
