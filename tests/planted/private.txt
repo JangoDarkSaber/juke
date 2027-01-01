@@ -65,13 +65,13 @@ compiler/names.rs, private::a_name_for_the_host_opens_nothing
 
 Code of the main file can use a name that is for the host
 compiler/names.rs, private::a_name_for_the_host_opens_nothing
--            let is_for_code = home[i] == f || !tree[i].is_private;
-+            let is_for_code = home[i] == f || !tree[i].is_private || f == 0;
+-        let is_for_code = |i: usize| home[i] == f || !tree[i].is_private;
++        let is_for_code = |i: usize| home[i] == f || !tree[i].is_private || f == 0;
 
 A name for the host can mean somebody else in code
 compiler/names.rs, private::a_name_for_the_host_opens_nothing
--            knows.insert(name, if is_for_code { Found::One(i) } else { Found::Host(i) });
-+            is_for_code.then(|| knows.insert(name, Found::One(i)));
+-            knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
++            is_for_code(i).then(|| knows.insert(name, Found::One(i)));
 
 Advice names a file that keeps it to itself
 compiler/names.rs, private::a_private_name_is_never_in_the_way

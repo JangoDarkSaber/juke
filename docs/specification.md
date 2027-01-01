@@ -97,7 +97,7 @@ object Wolf {
 - **The main file decides the order.** Whatever goes [by the order of the files](#10-time-and-order) goes through the main file from top to bottom, and through each file that it names at the place where it names it. What other files name changes nothing about that. Files that only others name come [after everything in the main file](#files-that-only-others-name).
 - **Two files can have the same name for something.** Whoever needs both [gives one of them another name](#two-files-one-name).
 
-A game can be divided without changing it: if the order stays the same, it is the same program, with the same [number](#17-the-same-on-every-machine). A recorded game goes the same way. The order stays the same if the things that go into a file have been next to each other, and its `use` stands where they were. What is in one file stays together, so a file with things from different places changes the order.
+A game can be divided without changing it: if every name still means who it did and the order stays the same, it is the same program, with the same [number](#17-the-same-on-every-machine). A recorded game goes the same way. What a file calls others is only known in there, so a new file repeats the `use` lines that its things need, with [the same names](#two-files-one-name) behind `with`. For what has stayed in the old file, it uses that one as well. The order stays the same if the things that go into a file have been next to each other, and its `use` stands where they were. What is in one file stays together, so a file with things from different places changes the order.
 
 `use` stands between objects and parts, in a line of its own. Everywhere else it is a name like any other, so a door can have a `function use()`.
 

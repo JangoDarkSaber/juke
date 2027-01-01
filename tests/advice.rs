@@ -206,6 +206,73 @@ fn if_nobody_can_know_whom_a_name_means_the_message_says_it() {
     }
 }
 
+/// Several have a name, and the message gives another one to only one of them. As long as more than one is left after that, the name
+/// still means nobody. So nothing says whom it means until that is true.
+#[test]
+fn as_long_as_several_are_left_a_name_means_nobody() {
+    const FILES: [&str; 4] = ["ash", "bay", "elm", "fir"];
+    let game = |main: &str, thing: &str, private: &str| {
+        let mut all = files(&[("main.jk", main)]);
+        for (i, file) in FILES.iter().enumerate() {
+            let is_private = if *file == private { "private " } else { "" };
+            all.0.push((format!("{file}.jk"), format!("{is_private}{}", looks_the_same(thing, i as u32 + 1))))
+        }
+        all
+    };
+    // two, three or four files have it, and each of them can be the first one
+    for (n, first) in [(2, 0), (2, 1), (3, 0), (3, 1), (3, 2), (4, 0), (4, 3)] {
+        let all: Vec<usize> = (first..first + n).map(|i| i % n).collect();
+        let uses: String = all.iter().map(|i| format!("use {}\n", FILES[*i])).collect();
+        let mut f = game(&format!("{uses}{CODE}"), "Spark", "");
+        for left in (2..=n).rev() {
+            let there: Vec<String> = all[..left].iter().map(|i| format!("{}.jk", FILES[*i])).collect();
+            let last = FILES[all[left - 1]];
+            let new = format!("{}{}Spark", last[..1].to_uppercase(), &last[1..]);
+            let how = format!("of them another name, as in \"use {last} with Spark as {new}\"");
+            let how = match left {
+                2 => format!("Give one {how}. Then Spark in this file means the one in {}", there[0]),
+                _ => format!("Give all but one {how}"),
+            };
+            assert_eq!(wrong(&f), format!("main.jk:{}:11: Spark is in {}. {how}", n + 2, there.join(" and in ")));
+            f = do_what_it_says(&f, false)
+        }
+        assert_eq!(made(&f), first as f32 + 1.0, "{f:?}")
+    }
+
+    // This file has given it to three, or to two next to one of its own. Something private does not count, because the code here
+    // cannot mean it
+    let is_lamp = |new: &str| {
+        let (file, name) = (new.to_lowercase(), format!("{new}Lamp"));
+        format!("Spark is Lamp in ash.jk in this file, so Lamp in {file}.jk needs another name here, such as {name}")
+    };
+    let is_own = |new: &str| is_lamp(new).replace("Spark is Lamp in ash.jk", "there is an object Spark");
+    let [then_lamp, then_own] =
+        ["Lamp in ash.jk", "the one in main.jk"].map(|who| format!(". Then Spark in this file means {who}"));
+    for (uses, own, private, steps, left) in [
+        (&FILES[..3], "", "", vec![is_lamp("Bay"), is_lamp("Elm") + &then_lamp], 1.0),
+        (&FILES[..], "", "", vec![is_lamp("Bay"), is_lamp("Elm"), is_lamp("Fir") + &then_lamp], 1.0),
+        (&FILES[..3], "", "elm", vec![is_lamp("Bay") + &then_lamp, is_lamp("Elm")], 1.0),
+        (&FILES[..3], "", "bay", vec![is_lamp("Bay"), is_lamp("Elm") + &then_lamp], 1.0),
+        (&FILES[..2], "own", "", vec![is_own("Ash"), is_own("Bay") + &then_own], 9.0),
+        (&FILES[..2], "own", "bay", vec![is_own("Ash") + &then_own, is_own("Bay")], 9.0),
+    ] {
+        let uses: String = uses.iter().map(|file| format!("use {file} with Lamp as Spark\n")).collect();
+        let own = if own.is_empty() { String::new() } else { looks_the_same("Spark", 9) };
+        for code in [CODE, "object Main { }\n"] {
+            let mut f = game(&format!("{uses}{own}{code}"), "Lamp", private);
+            for step in &steps {
+                // if no code says the name, there is nothing to explain
+                let how = if code == CODE { step } else { step.split(". Then ").next().unwrap() };
+                let why = wrong(&f);
+                assert!(why.ends_with(&format!(": {how}")), "{why}\n{how}");
+                f = do_what_it_says(&f, false)
+            }
+            assert!(code != CODE || made(&f) == left, "{f:?}");
+            program(&f);
+        }
+    }
+}
+
 const MOVES: &str =
     "That puts magic.jk before dust.jk, so its objects act first, and old recordings do not fit. To keep the order,";
 
@@ -380,51 +447,128 @@ fn one_more_file_can_change_who_acts_first() {
     assert!(why.contains(how), "{why}")
 }
 
-/// One more file brings everything that is public in there. So it can settle other names as well that this file does not know yet.
-/// That happens to whoever puts an object into a file of its own: the name of somebody who was next to it is not known there any
-/// more. If the new file has somebody of that name too, the game would compile with that one.
+/// Somebody puts an object into a file of its own, and that one does not know yet whom its names have meant. What the message about
+/// one of them proposes can settle another one as well. Then the game compiles, and a door is made, but not the same one as before.
+/// So the message has to say whom that name means then. This looks at who is really there after a step.
 #[test]
-fn one_more_file_can_settle_other_names() {
-    let door = |n: u32| format!("object Door {{ n = {n} }}\n");
-    let wand = "object Wand { spark: Spark?\n door: Door? }\n";
-    let magic = "object Spark { n = 1 }\n".to_string() + &door(2);
-    let main = format!("use magic with Door as MagicDoor\n{}", door(1));
-    let game = |main: &str, wand: &str| files(&[("main.jk", main), ("wand.jk", wand), ("magic.jk", &magic)]);
-    let next_to_it = program(&game(&format!("{main}{wand}"), wand)).id;
-    let f = game(&format!("{main}use wand\n"), wand);
-    let how = "Spark is in magic.jk. Write \"use magic\" at the top of this file to use it here";
-    let door = "Then Door in this file means the one in magic.jk";
-    assert_eq!(wrong(&f), format!("wand.jk:1:22: {how}. {door}"));
-    // whoever meant the other door can see that. This is the same game as before, and that is another one
-    assert_ne!(program(&do_what_it_says(&f, false)).id, next_to_it);
-    let right = game(&format!("{main}use wand\n"), &format!("use main\nuse magic with Door as MagicDoor\n{wand}"));
-    assert_eq!(program(&right).id, next_to_it);
-    // nobody else has a door, or this file knows one already. Then nobody could have been meant but that one
-    let mut alone = f.clone();
-    alone.0[0].1 = "use wand\nuse magic\nobject Main { }\n".into();
-    assert_eq!(wrong(&alone), format!("wand.jk:1:22: {how}"));
-    let known = game(&format!("{main}use wand\n"), &format!("use main\n{wand}"));
-    assert_eq!(
-        wrong(&known),
-        format!("wand.jk:2:22: {}", how.replace("at the top of this file", "below \"use main\""))
-    );
+fn code_that_moves_can_have_meant_somebody_else() {
+    let wand = "object Wand {\n    on update {\n        make Spark\n        make Door\n    }\n}\n";
+    let magic = "use magic with Door as MagicDoor\n";
+    for (uses, own, town, new_file) in [
+        // only the old file calls that gate a door
+        ("use town with Gate as Door\n", "", "object Gate { }\n", Some("use town with Gate as Door\n")),
+        // the door is next to it, and nobody else can use it
+        ("use town\n", "private object Door { }\n", "object Gate { }\n", None),
+        ("use town\n", "object Door { }\n", "object Gate { }\n", Some("use main\n")),
+        // another file has a door as well
+        ("use town\n", "", "object Door { }\n", Some("use town\n")),
+    ] {
+        let game = |main: &str, wand: &str| {
+            files(&[
+                ("main.jk", &format!("{uses}{magic}{main}{own}object Main {{ }}\n")),
+                ("wand.jk", wand),
+                ("town.jk", town),
+                ("magic.jk", "object Spark { }\nobject Door { }\n"),
+            ])
+        };
+        let doors = |f: &Files| {
+            let mut w = World::new(f, Options::default()).unwrap_or_else(|e| panic!("{e:?}\n{f:?}"));
+            assert!(w.spawn("Wand", "", 0).is_some() && w.tick(&[]));
+            (["Spark", "Door", "MagicDoor"].map(|name| w.all(name).len()), w)
+        };
+        let before = game(wand, wand);
+        let (there, mut running) = doors(&before);
+        assert_eq!(there, [1, 1, 0]);
 
-    // the main file needs several, and another file would have to come first
-    let main = "use wands\nobject Main { a: Spark?\n b: Door?\n c: Gate?\n d: Lamp? }\n";
-    let f = files(&[
-        ("main.jk", main),
-        ("wands.jk", "use dust\nuse magic\nuse town\nobject Wand { }\n"),
-        ("dust.jk", "object Dust { }\nobject Gate { }\n"),
-        ("magic.jk", &magic),
-        ("town.jk", "part Door { }\npart Gate { }\npart Lamp { }\n"),
-    ]);
-    let why = wrong(&f);
-    let names = "Then Door in this file means the one in magic.jk, and Gate the one in dust.jk";
-    assert!(why.ends_with(&format!("write \"use dust\" before it. {names}")), "{why}")
+        let moved = game("use wand\n", wand);
+        let how = "Spark is in magic.jk. Write \"use magic\" at the top of this file to use it here";
+        let then = "Then Door in this file means the one in magic.jk";
+        assert_eq!(wrong(&moved), format!("wand.jk:3:14: {how}. {then}"));
+        let followed = do_what_it_says(&moved, false);
+        assert_eq!(doors(&followed).0, [1, 0, 1], "the message says so, and so it is");
+        assert_ne!(program(&followed).id, program(&before).id);
+        // a game that runs does not take the one for the other
+        assert!(running.reload(&followed).is_err());
+
+        // if the new file says what the old one has said, it is the same game as before
+        if let Some(lines) = new_file {
+            let right = game("use wand\n", &format!("{lines}{magic}{wand}"));
+            assert_eq!((doors(&right).0, program(&right).id), (there, program(&before).id));
+            assert!(running.reload(&right).is_ok())
+        }
+    }
 }
 
-/// A name that a message proposes is that of nobody in the game. Otherwise it would be in the way of somebody again, or the code
-/// would mean somebody else by it.
+/// One more file brings everything that is public in there. If the code says some of it and this file does not know that yet, the
+/// message names all of that, also if nobody else in the game has such a name.
+#[test]
+fn one_more_file_can_settle_other_names() {
+    let magic = "object Spark { }\nobject Door { }\nobject Gate { }\nprivate object Lamp { }\npart Key { n = 1 }\nobject Hat { }\n";
+    for (says, then) in [
+        ("", ""),
+        ("Door", ". Then Door in this file means the one in magic.jk"),
+        ("Gate Door Gate", ". Then Door and Gate in this file mean the ones in magic.jk"),
+        // it is private in there, so the code can only have meant somebody else
+        ("Lamp", ""),
+        // this file knows one already, or has one itself. If two could be meant after that, the next message says so
+        ("Key", ""),
+        ("Hat", ""),
+        // nobody has one
+        ("Coin", ""),
+        ("Key Door Lamp Hat Coin", ". Then Door in this file means the one in magic.jk"),
+    ] {
+        let fields = says.split_whitespace().enumerate().map(|(i, n)| format!("    f{i}: {n}?\n")).collect::<String>();
+        let wand = format!("object Wand {{\n    spark: Spark?\n{fields}}}\npart Hat {{ n = 1 }}\n");
+        let town = "use magic\nobject Key { }\n";
+        let f = files(&[
+            ("main.jk", "use wand\nobject Main { }\n"),
+            ("wand.jk", &format!("use town\n{wand}")),
+            ("town.jk", town),
+            ("magic.jk", magic),
+        ]);
+        let how = "Write \"use magic\" below \"use town\" to use it here";
+        assert_eq!(wrong(&f), format!("wand.jk:3:12: Spark is in magic.jk. {how}{then}"));
+        // The same if all that is in the main file, where the object comes from. That one can have any name
+        for (main, how) in [
+            ("main", "Write \"use main\" below \"use town\" to use it here"),
+            ("My game", "Call that file My_game.jk, and write \"use My_game\" at the top of this one"),
+        ] {
+            let f = files(&[
+                (&format!("{main}.jk"), &format!("use wand\n{magic}")),
+                ("wand.jk", &format!("use town\n{wand}")),
+                ("town.jk", town.trim_start_matches("use magic\n")),
+            ]);
+            let then = then.replace("magic", main);
+            assert_eq!(wrong(&f), format!("wand.jk:3:12: Spark is in {main}.jk. {how}{then}"))
+        }
+    }
+
+    // The main file needs several, and another file would have to come first. That one can have such names too. If both have one, it
+    // is unclear again
+    let fields = "a: Spark?\n b: Door?\n c: Gate?\n d: Key?\n e: Lamp?";
+    let f = files(&[
+        ("main.jk", &format!("use wands\nobject Main {{ {fields} }}\n")),
+        ("wands.jk", "use dust\nuse magic\nuse town\nobject Wand { }\n"),
+        ("dust.jk", "object Dust { }\nobject Gate { }\nobject Key { }\n"),
+        ("magic.jk", "object Spark { }\nobject Door { }\npart Key { n = 1 }\n"),
+        ("town.jk", "part Door { }\npart Gate { }\npart Lamp { }\n"),
+    ]);
+    let (only_this, _) = MOVES.split_once(". To keep").unwrap();
+    let only_this = format!("{only_this}. Then Door and Key in this file mean the ones in magic.jk");
+    let both = "Key in this file could mean the one in dust.jk or the one in magic.jk";
+    let with_both =
+        format!("write \"use dust\" before it. Then Gate in this file means the one in dust.jk, and {both}");
+    let how = "Write \"use magic\" at the end of this file to use it here";
+    assert_eq!(
+        wrong(&f),
+        format!("main.jk:2:18: Spark is in magic.jk. {how}. {only_this}. To keep the order, {with_both}")
+    );
+    let why = wrong(&do_what_it_says(&f, true));
+    assert!(why.contains(": Key is in dust.jk and in magic.jk. Give one of them another name"), "{why}")
+}
+
+/// A name that a message proposes is that of nobody in the game, and the code here does not say it yet. Otherwise it would be in the
+/// way of somebody again, or the code would mean somebody else by it.
 #[test]
 fn a_proposed_name_is_new() {
     let game = |uses: &str, more: &str| {
@@ -445,6 +589,28 @@ fn a_proposed_name_is_new() {
         let f = game(uses, more);
         assert!(wrong(&f).ends_with(&format!("as in \"use open with {new}\"")), "{}", wrong(&f));
         program(&do_what_it_says(&f, false));
+    }
+    // Code that comes from another file says it, and nobody knows here who that was. If that were the new name of the one in open.jk,
+    // the code would mean that one, and nothing would say so
+    for (uses, says, how) in [
+        ("use fire with Flame as Spark\nuse open", "OpenSpark", "as in \"use open with Spark as OpenSpark2\""),
+        ("use sparks\nuse open", "OpenSpark", "as in \"use open with Spark as OpenSpark2\""),
+        ("use fire with Flame as Spark\nuse open with Lamp as Spark", "OpenLamp", "such as OpenLamp2"),
+    ] {
+        let main = format!("{uses}\nobject Main {{\n    mine: Spark?\n    other: {says}?\n}}\n");
+        let f = files(&[
+            ("main.jk", &main),
+            ("fire.jk", "object Flame { }\n"),
+            ("sparks.jk", "part Spark { }\n"),
+            ("open.jk", "object Spark { }\nobject Lamp { }\n"),
+        ]);
+        assert!(wrong(&f).contains(how), "{}", wrong(&f));
+        let mut fixed = do_what_it_says(&f, false);
+        // the object in open.jk that is not in the way of the code can still be in the way for the host
+        if wrong(&fixed).contains("for the host, ") {
+            fixed = do_what_it_says(&fixed, false)
+        }
+        assert!(wrong(&fixed).ends_with(&format!(": there is no type called {says}")), "{}", wrong(&fixed))
     }
     // The name that is proposed first is the one that both have. So it needs another one
     let main = "use fire with Flame as OpenSpark\nuse open with Spark as OpenSpark\nobject Main { }\n";
@@ -496,21 +662,84 @@ fn in_order(f: &Files) -> Vec<(String, String, bool)> {
     all
 }
 
-/// An object or a part in a random game. Its number is its place among all, and it has a field with this number that nobody else has.
-struct Thing {
-    file: usize,
-    name: &'static str,
-    is_object: bool,
-    is_private: bool,
+/// Everything in a file, read from the text: the name, and whether it is private.
+fn things_in(f: &Files, file: &str) -> Vec<(String, bool)> {
+    let text = &f.0.iter().find(|t| t.0 == file).unwrap().1;
+    let thing = |line: &str| {
+        let open = line.strip_prefix("private ").unwrap_or(line);
+        let name = ["object ", "part "].iter().find_map(|word| open.strip_prefix(word))?;
+        Some((name.split(' ').next().unwrap().to_string(), open != line))
+    };
+    text.lines().filter_map(thing).collect()
 }
+/// Everybody whom a name can mean in the code of a file, as the specification says it, with file and own name. What the file says
+/// itself comes first: what is in there, and the names that it gives to others. After that comes what is public in the files that
+/// it uses. What the main file calls something private is only for the host, and in the way of everybody else.
+fn can_mean(f: &Files, file: &str, name: &str) -> Vec<(String, String)> {
+    let own = things_in(f, file).into_iter().filter(|t| t.0 == name);
+    let mut here: Vec<(String, String)> = own.map(|t| (file.to_string(), t.0)).collect();
+    let (mut used, mut is_for_the_host) = (vec![], false);
+    let text = &f.0.iter().find(|t| t.0 == file).unwrap().1;
+    for line in text.lines().filter_map(|l| l.strip_prefix("use ")) {
+        let (path, with) = line.split_once(" with ").unwrap_or((line, ""));
+        let given: Vec<(&str, &str)> = with.split(", ").filter_map(|w| w.split_once(" as ")).collect();
+        for (own, is_private) in things_in(f, &format!("{path}.jk")) {
+            let who = (format!("{path}.jk"), own.clone());
+            match given.iter().find(|g| g.0 == own) {
+                Some((_, to)) if *to == name && is_private => is_for_the_host = true,
+                Some((_, to)) if *to == name => here.push(who),
+                None if own == name && !is_private => used.push(who),
+                _ => {}
+            }
+        }
+    }
+    if here.is_empty() && !is_for_the_host { used } else { here }
+}
+/// The names that the code in a file says, in lines that are made for that.
+fn said_in(text: &str) -> Vec<&str> {
+    text.lines().filter_map(|l| l.trim().strip_prefix("for each it in all(")?.split(')').next()).collect()
+}
+/// Whom names mean after somebody has done what a message says, as it says it. If that is several, it says that they could.
+fn says(message: &str, keep_the_order: bool) -> BTreeMap<String, Vec<(String, String)>> {
+    let mut all = BTreeMap::new();
+    if let Some((first, _)) = message.split_once(". Write \"use ") {
+        // the one that the message is about
+        let (name, files) = first.split_once(" is in ").unwrap();
+        all.insert(name.to_string(), vec![(files.split(' ').next().unwrap().to_string(), name.to_string())]);
+    }
+    let (first, order) = message.split_once(". To keep the order, ").unwrap_or((message, ""));
+    for part in [first, if keep_the_order { order } else { "" }] {
+        for one in part.split_once(". Then ").iter().flat_map(|p| p.1.split(", and ")) {
+            let (names, who) = one.split_once(" in this file ").unwrap_or_else(|| panic!("{message}"));
+            let could = who.strip_prefix("could mean ");
+            let who = could
+                .or(who.strip_prefix("means "))
+                .or(who.strip_prefix("mean "))
+                .unwrap_or_else(|| panic!("{message}"));
+            for name in names.split(" and ") {
+                let whom = |one: &str| {
+                    let (own, file) = one.split_once(" in ").unwrap();
+                    (file.to_string(), if own.starts_with("the one") { name } else { own }.to_string())
+                };
+                let whom: Vec<(String, String)> = who.split(" or ").map(whom).collect();
+                assert_eq!(could.is_some(), whom.len() > 1, "{message}");
+                all.insert(name.to_string(), whom);
+            }
+        }
+    }
+    all
+}
+
 const NAMES: [&str; 6] = ["main", "fire", "magic", "dust", "town", "hats"];
-/// Random files that use each other, in which names are in the way of each other everywhere.
-fn random(rng: &mut Rng) -> (Vec<Thing>, Files) {
-    let mut all = vec![];
+/// Random files that use each other, in which names are in the way of each other everywhere. All things look the same, but each has
+/// a field with its own number as well.
+fn random(rng: &mut Rng) -> Files {
+    // file, name, whether it is an object, and whether it is private
+    let mut all: Vec<(usize, &str, bool, bool)> = vec![];
     for file in 0..NAMES.len() {
         for name in ["Spark", "Flame", "Door"] {
             if rng.below(if file == 0 { 6 } else { 3 }) == 0 {
-                all.push(Thing { file, name, is_object: rng.below(5) > 1, is_private: rng.below(4) == 0 })
+                all.push((file, name, rng.below(5) > 1, rng.below(4) == 0))
             }
         }
     }
@@ -530,136 +759,110 @@ fn random(rng: &mut Rng) -> (Vec<Thing>, Files) {
             uses[f].insert(at, to)
         }
     }
-    // names that a file gives to others. Only the main file can give one to a private object, and that is for the host
-    let mut given: BTreeMap<(usize, usize), &str> = BTreeMap::new();
-    for f in 0..NAMES.len() {
-        for (i, t) in all.iter().enumerate() {
-            if uses[f].contains(&t.file) && (!t.is_private || f == 0 && t.is_object) && rng.below(4) == 0 {
-                given.insert((f, i), ["Spark", "Flame", "Door", "Ember", "Gate", "MagicSpark"][rng.below(6)]);
-            }
-        }
-    }
-    // The code uses the field of whoever it means. If a name can only mean one, that is the one. Otherwise it could be each of
-    // them, and nobody but whoever wrote it knows which
-    let mut code = |f: usize| {
+    // The names that the code says, and that a file gives to others. Some of them are like the ones that messages propose
+    const SAID: [&str; 7] = ["Spark", "Flame", "Door", "Ember", "Gate", "MagicSpark", "FireDoor"];
+    let mut text = |f: usize| {
         let mut out = String::new();
-        for name in ["Spark", "Flame", "Door", "Ember", "Gate"] {
-            let has_it = |i: &usize| !given.contains_key(&(f, *i)) && all[*i].name == name;
-            let who = |is_it: &dyn Fn(&usize) -> bool| (0..all.len()).filter(is_it).collect::<Vec<_>>();
-            let here = who(&|i| all[*i].file == f && has_it(i) || given.get(&(f, *i)) == Some(&name));
-            let open = who(&|i| here.contains(i) && (all[*i].file == f || !all[*i].is_private));
-            let used = who(&|i| uses[f].contains(&all[*i].file) && !all[*i].is_private && has_it(i));
-            let far = who(&|i| all[*i].name == name && !all[*i].is_private);
-            let some = if !here.is_empty() {
-                // What the file says itself comes first. But the name of an object can be new in the main file, and somebody of a
-                // file that it uses can have had it before
-                let objects = f == 0 && open.iter().chain(&used).all(|i| all[*i].is_object);
-                [&open[..], if objects && !open.is_empty() { &used } else { &[] }].concat()
-            } else if !used.is_empty() {
-                used
-            } else if far.iter().all(|i| !given.contains_key(&(f, *i))) {
-                far
-            } else {
-                vec![]
-            };
-            if !some.is_empty() && rng.below(3) > 0 {
-                let who = some[rng.below(some.len())];
-                out += &format!("        for each it in all({name}) {{ n += it.mark_{who} }}\n")
+        for to in &uses[f] {
+            let mut with = vec![];
+            for (_, name, is_object, is_private) in all.iter().filter(|t| t.0 == *to) {
+                // only the main file can give a name to a private object, and that is for the host
+                if (!is_private || f == 0 && *is_object) && rng.below(4) == 0 {
+                    with.push(format!("{name} as {}", SAID[rng.below(SAID.len())]))
+                }
             }
+            let with = if with.is_empty() { String::new() } else { format!(" with {}", with.join(", ")) };
+            out += &format!("use {}{with}\n", NAMES[*to])
         }
+        for (i, (_, name, is_object, is_private)) in all.iter().enumerate().filter(|t| t.1.0 == f) {
+            let word =
+                if *is_private { "private " } else { "" }.to_string() + if *is_object { "object" } else { "part" };
+            out += &format!("{word} {name} {{\n    left = 1\n    mark_{i} = 1\n}}\n")
+        }
+        let code: Vec<&str> = SAID.into_iter().filter(|_| rng.below(3) == 0).collect();
+        let code: String =
+            code.iter().map(|n| format!("        for each it in all({n}) {{ n += it.left }}\n")).collect();
         // a file can also have nothing but parts, or nothing but `use`
-        let is_needed = f == 0 || !out.is_empty() || uses[f].is_empty() || rng.below(4) == 0;
-        if is_needed {
-            format!("object Code{f} {{\n    n = 0\n    on update {{\n{out}    }}\n}}\n")
-        } else {
-            String::new()
+        if f == 0 || !code.is_empty() || uses[f].is_empty() || rng.below(4) == 0 {
+            out += &format!("object Code{f} {{\n    n = 0\n    on update {{\n{code}    }}\n}}\n")
         }
+        (format!("{}.jk", NAMES[f]), out)
     };
-    let text = |f: usize| {
-        let line = |to: &usize| {
-            let with = given.iter().filter(|g| g.0.0 == f && all[g.0.1].file == *to);
-            let with: Vec<String> = with.map(|((_, i), to)| format!("{} as {to}", all[*i].name)).collect();
-            format!("use {}{}{}\n", NAMES[*to], if with.is_empty() { "" } else { " with " }, with.join(", "))
-        };
-        let thing = |(i, t): (usize, &Thing)| {
-            let private = if t.is_private { "private " } else { "" };
-            format!("{private}{} {} {{\n    mark_{i} = 1\n}}\n", if t.is_object { "object" } else { "part" }, t.name)
-        };
-        let things: String = all.iter().enumerate().filter(|t| t.1.file == f).map(thing).collect();
-        (format!("{}.jk", NAMES[f]), uses[f].iter().map(line).collect::<String>() + &things + &code(f))
-    };
-    let files = Files((0..NAMES.len()).map(text).collect());
-    (all, files)
+    Files((0..NAMES.len()).map(&mut text).collect())
 }
 
-/// Everything that the messages propose is done in random games, one after the other, until they compile. Nothing may be different
-/// after that unless a message has said so: the order only changes in the way that it says, and if a name means somebody else than
-/// whoever wrote the code had in mind, the message has said whom.
+/// Everything that the messages propose is done in random games, one after the other, until they compile. Each time, this looks at
+/// every name that the code of any file says, and at the order, before and after:
+///
+/// - A name that could only mean one still means that one. Another file can be in the way for a while, and then the game does not
+///   compile. But what the next messages propose leads back to the same one.
+/// - If nobody knew whom a name means, and now it can only mean one, the message has said whom.
+/// - Everything that the message says about names and about the order is true.
 #[test]
 fn nothing_else_changes_unless_the_message_says_so() {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut count: BTreeMap<&str, u32> = BTreeMap::new();
     for _ in 0..std::env::var("GAMES").map_or(2000, |n| n.parse().unwrap()) {
-        let (all, first) = random(&mut rng);
+        let first = random(&mut rng);
         let mut game = first.clone();
-        // whom a name means in a file, as the messages have said it
-        let mut said: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
+        // whom a name in a file could only mean at some time
+        let mut meant: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
         for step in 0.. {
-            let e = match check(&game) {
-                Err(e) if step < 80 => e,
-                Err(_) => panic!("this never ends: {first:?}"),
-                Ok(p) => {
-                    // the order that is worked out here is the one that the compiler has
-                    let objects = in_order(&game).into_iter().filter(|t| t.2);
-                    let kinds: Vec<&str> = p.kinds.iter().map(|k| &*k.columns[0].name).collect();
-                    let mark = |(file, name, _): (String, String, bool)| {
-                        let is_it = |t: &Thing| format!("{}.jk", NAMES[t.file]) == file && t.name == name;
-                        all.iter().position(is_it).map_or("n".into(), |i| format!("mark_{i}"))
-                    };
-                    assert_eq!(kinds, objects.map(mark).collect::<Vec<_>>(), "{game:?}");
-                    break;
-                }
-            };
+            assert!(step < 200, "this never ends: {first:?}");
+            let Err(e) = check(&game) else { break };
             let tell = || format!("step {step}: {e:?}\n{game:?}\n---- at first\n{first:?}");
-            if e.message.contains("no mark_") {
-                // Whoever wrote this had somebody else in mind. A message has said whom the name means now, and that is true
+            let kinds = [
+                ("for the host, ", "for the host"),
+                (" needs another name here, such as ", "one name for two in a file"),
+                (". Give one of them another name, as in ", "two files have it"),
+                (". Give all but one of them another name, as in ", "more files have it"),
+                (". Write \"use ", "one more file"),
+            ];
+            let Some((_, kind)) = kinds.into_iter().find(|k| e.message.contains(k.0)) else {
+                // Nothing is proposed, because nobody can have this name here. So the code does not say it any more
                 let text = &mut game.0.iter_mut().find(|t| t.0 == e.file).unwrap().1;
                 let line = text.lines().nth(e.at.line as usize - 1).unwrap().to_string();
-                let name = line.split(['(', ')']).nth(1).unwrap().to_string();
-                let (file, own) =
-                    said.get(&(e.file.clone(), name)).unwrap_or_else(|| panic!("nobody said so: {e:?}\n{first:?}"));
-                let i = all.iter().position(|t| format!("{}.jk", NAMES[t.file]) == *file && t.name == own).unwrap();
-                let new = format!("{}.mark_{i} }}", line.split(".mark_").next().unwrap());
-                assert_ne!(new, line, "that is not true: {e:?}\n{first:?}");
-                *text = text.replace(&line, &new);
-                *count.entry("a name means somebody else").or_default() += 1;
+                assert!(line.contains(" in all("), "{e:?}\n{first:?}");
+                *text = text.replacen(&(line + "\n"), "", 1);
                 continue;
-            }
-            // whom a name means from now on: the file, and the name there
-            let mut say = |name: &str, whom: &str| {
-                let own = whom.strip_prefix("the one in ").map(|file| (file.to_string(), name.to_string()));
-                let whom = own.unwrap_or_else(|| whom.split_once(" in ").map(|(n, f)| (f.into(), n.into())).unwrap());
-                said.insert((e.file.clone(), name.into()), whom);
             };
-            if let Some((_, rest)) =
-                e.message.split_once(" to use the first one here").and(e.message.split_once(" is in "))
-            {
-                let name = e.message.split(' ').next().unwrap();
-                say(name, &format!("the one in {}", rest.split(' ').next().unwrap()))
-            }
-            if let Some((name, rest)) = e.message.split_once(". In this file, ").and_then(|m| m.1.split_once(" means "))
-            {
-                say(name, rest.split(", so give").next().unwrap())
-            }
-            if let Some((_, rest)) = e.message.split_once(". Then ") {
-                let (name, rest) = rest.split_once(" in this file means ").unwrap_or_else(|| panic!("{}", tell()));
-                let mut all = rest.split(", and ");
-                say(name, all.next().unwrap());
-                all.map(|more| more.split_once(' ').unwrap()).for_each(|(name, whom)| say(name, whom))
-            }
-            // The order, before and after. Every other time, what the message says about it is done as well
+            *count.entry(kind).or_default() += 1;
+            // every other time, what the message says about the order is done as well
             let keep = rng.below(2) == 0;
             let next = do_what_it_says(&game, keep);
+
+            // whom a name means already, as the reason why the other one gets another name
+            if let Some((name, rest)) = e.message.split_once(". In this file, ").and_then(|m| m.1.split_once(" means "))
+            {
+                let [(file, own)] = &can_mean(&game, &e.file, name)[..] else { panic!("{}", tell()) };
+                let whom = [format!("{own} in {file}, so give"), format!("the one in {file}, so give")];
+                assert!(rest.starts_with(&whom[usize::from(own == name)]), "{}", tell());
+                *count.entry("said whom it means already").or_default() += 1
+            }
+            let said = says(&e.message, keep);
+            for (name, whom) in &said {
+                let now = can_mean(&next, &e.file, name);
+                assert_eq!(&now, whom, "{name} in {} does not mean what the message says. {}", e.file, tell());
+                *count.entry(if whom.len() > 1 { "said to be unclear" } else { "said whom it means" }).or_default() += 1
+            }
+            for (file, text) in &game.0 {
+                for name in said_in(text) {
+                    let [before, after] = [&game, &next].map(|f| can_mean(f, file, name));
+                    let place = (file.clone(), name.to_string());
+                    if let [one] = &before[..] {
+                        meant.insert(place.clone(), one.clone());
+                    }
+                    if let Some(one) = meant.get(&place) {
+                        assert!(after.contains(one), "{name} in {file} meant {one:?}, and now {after:?}. {}", tell());
+                        let count = count.entry("in the way for a while").or_default();
+                        *count += u32::from(before.len() > 1 && after.len() == 1)
+                    } else if let [_] = &after[..] {
+                        let said = said.get(name).filter(|_| *file == e.file);
+                        assert_eq!(said, Some(&after), "nobody says whom {name} in {file} means now. {}", tell())
+                    }
+                }
+            }
+
             let [before, after] = [&game, &next].map(in_order);
             let change = e.message.split_once("That puts ").map(|(_, rest)| {
                 let (first, rest) = rest.split_once(" before ").unwrap();
@@ -675,18 +878,43 @@ fn nothing_else_changes_unless_the_message_says_so() {
                 };
                 assert_eq!(change, two(true).or(two(false)), "{}", tell())
             }
-            let order = change.map(|(_, _, acts)| match (keep, acts) {
-                (true, _) => "the order is kept",
-                (_, true) => "other objects act first",
-                (_, false) => "only another program",
-            });
-            let kinds =
-                ["for the host", "needs another name here", "Give one of them another name, as in", "Write \"use "];
-            let kind = kinds.into_iter().find(|k| e.message.contains(k)).unwrap_or_else(|| panic!("{}", tell()));
-            order.into_iter().chain([kind]).for_each(|what| *count.entry(what).or_default() += 1);
+            if let Some((_, _, acts)) = change {
+                let order =
+                    [["only another program", "other objects act first"][usize::from(acts)], "the order is kept"];
+                *count.entry(order[usize::from(keep)]).or_default() += 1
+            }
             game = next
         }
+
+        // Now it compiles, and the compiler means the same by every name as this test, and has the same order
+        let mark = |file: &str, name: &str| {
+            let text = &game.0.iter().find(|t| t.0 == file).unwrap().1;
+            let own = text
+                .lines()
+                .skip_while(|l| !l.contains(&format!("object {name} {{")) && !l.contains(&format!("part {name} {{")));
+            own.take(3)
+                .find_map(|l| l.trim().split(' ').next().filter(|w| w.starts_with("mark_")))
+                .unwrap_or("n")
+                .to_string()
+        };
+        let mut exact = game.clone();
+        for (file, text) in &mut exact.0 {
+            for name in said_in(&text.clone()) {
+                let [(of, own)] = &can_mean(&game, file, name)[..] else {
+                    panic!("{name} in {file} is unclear: {game:?}")
+                };
+                let line = |field: &str| format!("all({name}) {{ n += it.{field} }}");
+                *text = text.replace(&line("left"), &line(&mark(of, own)))
+            }
+        }
+        let objects = in_order(&game).into_iter().filter(|t| t.2).map(|(file, name, _)| mark(&file, &name));
+        let kinds = program(&exact).kinds;
+        let kinds = kinds
+            .iter()
+            .map(|k| k.columns.iter().find(|c| c.name.starts_with("mark_")).map_or("n".into(), |c| c.name.to_string()));
+        assert!(kinds.eq(objects), "{game:?}");
+        *count.entry("games").or_default() += 1
     }
     println!("{count:#?}");
-    assert!(count.values().filter(|n| **n > 100).count() >= 7, "{count:?}")
+    assert!(count.values().filter(|n| **n > 50).count() >= 11, "{count:?}")
 }

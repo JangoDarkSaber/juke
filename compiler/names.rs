@@ -107,10 +107,10 @@ pub(crate) struct Read<'f> {
     pub uses: Uses,
 }
 /// Whom a name in a file can mean, by their places among all.
-#[derive(Clone, Copy)]
 enum Found {
     One(usize),
-    Two(usize, usize),
+    /// Several files that this one uses have that name. They are in the order in which it uses them.
+    Several(Vec<usize>),
     /// What the main file calls a private object of another file. That is only for the host, and code cannot use it.
     Host(usize),
 }
@@ -153,8 +153,10 @@ fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
     }
     for (f, r) in read.iter().enumerate() {
         let (mut says, mut aliases) = (own[f].clone(), BTreeMap::new());
-        for Alias { of, from: (from, from_at), to: (to, at) } in &r.aliases {
-            let of = read.iter().position(|o| *o.path == **of).expect("a file that was read");
+        let file_of = |a: &Alias| read.iter().position(|o| *o.path == *a.of).expect("a file that was read");
+        let is_for_code = |i: usize| home[i] == f || !tree[i].is_private;
+        for alias @ Alias { from: (from, from_at), to: (to, at), .. } in &r.aliases {
+            let of = file_of(alias);
             let Some(i) = own[of].get(from).copied() else {
                 return fail(format!("there is no {from} in {}", read[of].file), *from_at);
             };
@@ -180,25 +182,25 @@ fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
                 None => continue,
             };
             let (id, how) = (&all.ids[who], another(r, &all.ids, read[home[who]].path, &all.ids[who].name));
-            // if the one that gets another name is private, the code here cannot have meant it
+            // If the one that gets another name is private, the code here cannot have meant it. And if more than one is left after
+            // that, the name still means nobody
+            let given = r.aliases.iter().filter(|a| a.to.0 == *to).filter_map(|a| own[file_of(a)].get(&a.from.0));
+            let left = given.chain(own[f].get(to)).filter(|i| **i != who && is_for_code(**i)).count();
             let then = match other {
-                Some(o) if code_says(r, to) && !tree[who].is_private => then_it_means(to, &all.ids[o]),
+                Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &all.ids[o]),
                 _ => String::new(),
             };
             return fail(format!("{why}, so {id} needs another name here, such as {how}{then}"), at);
         }
-        let mut knows: BTreeMap<Name, Found> = BTreeMap::new();
+        let mut open: BTreeMap<&Name, Vec<usize>> = BTreeMap::new();
         let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
         for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]).filter(|n| is_open(n.1)) {
-            let found = match knows.get(name) {
-                Some(Found::One(o) | Found::Two(o, _) | Found::Host(o)) => Found::Two(*o, *i),
-                None => Found::One(*i),
-            };
-            knows.insert(name.clone(), found);
+            open.entry(name).or_default().push(*i)
         }
+        let found = |all: Vec<usize>| if let [i] = all[..] { Found::One(i) } else { Found::Several(all) };
+        let mut knows: BTreeMap<Name, Found> = open.into_iter().map(|(name, all)| (name.clone(), found(all))).collect();
         for (name, i) in says {
-            let is_for_code = home[i] == f || !tree[i].is_private;
-            knows.insert(name, if is_for_code { Found::One(i) } else { Found::Host(i) });
+            knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
         }
         all.knows.push(knows);
         all.aliases.push(aliases)
@@ -222,12 +224,17 @@ fn every_name_is_clear(read: &[Read], home: &[usize], tree: &[Thing], scopes: &S
                     Some(i) => hidden(*i),
                     None => continue,
                 },
-                (Some(Found::Two(a, b)), _) => {
-                    let then = then_it_means(name, &scopes.ids[*a]);
-                    let [a, b] = [a, b].map(|i| &read[home[*i]]);
-                    let how = with_another(r, &scopes.ids, b.path, name);
-                    let both = format!("{name} is in {} and in {}", a.file, b.file);
-                    format!("{both}. Give one of them another name, as in {how}{then}")
+                (Some(Found::Several(here)), _) => {
+                    let files: Vec<&str> = here.iter().map(|i| read[home[*i]].file).collect();
+                    let last = here.last().expect("there are several");
+                    let how = with_another(r, &scopes.ids, read[home[*last]].path, name);
+                    let (who, then) = match here[..] {
+                        [first, _] => ("one", then_it_means(name, &scopes.ids[first])),
+                        // after this line, more than one is left, and the name still means nobody
+                        _ => ("all but one", String::new()),
+                    };
+                    let all = files.join(" and in ");
+                    format!("{name} is in {all}. Give {who} of them another name, as in {how}{then}")
                 }
                 (None, [i, ..]) if aliases.contains_key(i) => {
                     format!("{} is called {} in this file", scopes.ids[*i], aliases[i])

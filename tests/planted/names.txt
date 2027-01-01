@@ -3,13 +3,13 @@
 
 What is in another file comes before what this file says itself
 compiler/names.rs, names::every_file_has_its_own_names
--            knows.insert(name, if is_for_code { Found::One(i) } else { Found::Host(i) });
-+            knows.entry(name).or_insert(if is_for_code { Found::One(i) } else { Found::Host(i) });
+-            knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
++            knows.entry(name).or_insert(if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
 
 If two files have a name, the first one is taken
 compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
--                Some(Found::One(o) | Found::Two(o, _) | Found::Host(o)) => Found::Two(*o, *i),
-+                Some(Found::One(o) | Found::Two(o, _) | Found::Host(o)) => Found::One(*o),
+-        let found = |all: Vec<usize>| if let [i] = all[..] { Found::One(i) } else { Found::Several(all) };
++        let found = |all: Vec<usize>| if all.len() < 99 { Found::One(all[0]) } else { Found::Several(all) };
 
 Whoever has another name in this file has the old one as well
 compiler/names.rs, names::every_file_has_its_own_names
