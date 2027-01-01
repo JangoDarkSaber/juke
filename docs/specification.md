@@ -314,7 +314,7 @@ The main file of a game can name every object of a library like that. If code ca
 
 **A library can have more in it than a game needs.** Parts that the game does not reach are checked like everything else, but they [do not count](#17-the-same-on-every-machine). So a library can get new ones, and the recordings of its games still fit.
 
-**It can also be looked at by itself,** with `juke check libraries/weather/main.jk`. Then it finds the same other libraries as in a game. The folder decides that: a main file in `libraries/weather` is a file of this library, also if it is a small game that shows what the library can do.
+**It can also be looked at by itself,** with `juke check libraries/weather/main.jk`. Then it finds the same other libraries as in a game. The folder decides that: a main file in `libraries/weather` is a file of this library, also if it is a small game that shows what the library can do. So do not keep a game in a folder that happens to be called `libraries`. It would be taken for a library, and would look for others next to itself.
 
 **If the folder is a link, it counts where the link is,** and not where it leads to. The library is called what the link is called, and the others that it uses are next to the link. So games that share `weather` can each have a `wind` of their own. Nothing that lies around the shared folder gets into a game. This is so for everybody who looks for files, also if somebody only looks at the library by itself.
 
