@@ -84,7 +84,9 @@ typedef struct juke_file {
     const char *source;
     size_t length;
 } juke_file;
-/* The same three as above. `which` gets the number of the file that the diagnostic is about, from 0. It can be null. */
+/* The same three as above. `which` gets the number of the file that the diagnostic is about, from 0. It can be null.
+ * The files go in together, so they have to be from one moment. If one of them has changed while a host was reading the
+ * others, it reads all of them once more. Otherwise, a game could run with files that nobody has written for each other. */
 juke_status juke_check_files(const juke_file *files, size_t count, size_t *which, juke_diagnostic *why);
 juke_status juke_open_files(const juke_file *files, size_t count, const juke_options *how, juke_world **out,
                             size_t *which, juke_diagnostic *why);

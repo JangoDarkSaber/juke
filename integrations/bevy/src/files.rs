@@ -6,6 +6,7 @@ use std::os::unix::fs::MetadataExt;
 use std::{
     env::{current_dir, var_os},
     fs,
+    io::{self, ErrorKind},
     path::{Path, PathBuf, absolute},
     time::SystemTime,
 };
@@ -16,13 +17,24 @@ pub struct GameFile {
     /// The main file. The others are found from its folder.
     pub path: PathBuf,
     folder: PathBuf,
-    /// Every file that was read the last time, and those that were named and not there. That includes the files of libraries, also
-    /// if only another library uses them.
-    names: Vec<String>,
-    seen: Vec<Stamp>,
-    taken: Vec<Stamp>,
+    /// The last look at them, and what the game has.
+    seen: Look,
+    taken: Look,
     /// When everything was last as it was taken.
     same: SystemTime,
+    #[doc(hidden)]
+    pub while_reading: Option<WhileReading>,
+}
+/// For tests, so that they can change something at exactly this moment. It is told the name of every file right after opening it, and
+/// nothing when all have been read.
+#[doc(hidden)]
+pub type WhileReading = Box<dyn FnMut(&str) + Send + Sync>;
+/// The files of the game, and how each of them looked. Among them are those that were named and not there, and those of libraries,
+/// also if only another library uses them.
+#[derive(Clone, PartialEq, Default)]
+struct Look {
+    names: Vec<String>,
+    stamps: Vec<Stamp>,
 }
 /// When a file was written, how long it is, and which one it is. Nothing if it is not there.
 type Stamp = Option<(SystemTime, u64, Which)>;
@@ -39,53 +51,90 @@ type Which = (Option<SystemTime>, Option<PathBuf>);
 impl GameFile {
     /// Opens the files and returns what is in them, if the main file can be read.
     pub fn open(path: &Path) -> (Self, Option<Vec<File>>) {
+        GameFile::open_while(path, None)
+    }
+    #[doc(hidden)]
+    pub fn open_while(path: &Path, while_reading: Option<WhileReading>) -> (Self, Option<Vec<File>>) {
         let ((folder, main), same) = (place(path), SystemTime::now());
-        let mut file = GameFile { path: path.into(), folder, names: vec![main], seen: vec![], taken: vec![], same };
-        let all = file.read();
-        (file, all)
+        let (path, seen) = (path.into(), Look { names: vec![main], stamps: vec![] });
+        let mut file = GameFile { path, folder, seen, taken: Look::default(), same, while_reading };
+        // nothing runs yet. So if somebody is just changing something, all of it can be read again at once
+        let all = (0..100).find_map(|_| file.read());
+        if all.is_some() {
+            file.taken = file.seen.clone()
+        }
+        (file, all.filter(|a| !a.is_empty()))
     }
     /// Report the files again on the next look, because what they held at the start could not be used.
     pub fn retry(mut self) -> Self {
-        self.taken.clear();
+        self.taken = Look::default();
         self
     }
     /// All files, and since when they are new, once per save. Editors often write in two steps, so everything must look the same
-    /// twice running.
+    /// twice running, and still when all of it has been read.
     pub fn new_files(&mut self) -> Option<(Vec<File>, SystemTime)> {
-        let now: Vec<Stamp> = self.names.iter().map(|n| stamp(&self.folder.join(n))).collect();
-        let settled = now.first()?.is_some() && now == self.seen && now != self.taken;
-        if now == self.taken {
-            self.same = SystemTime::now()
-        }
-        self.seen = now;
-        if !settled {
+        let is_settled = self.look();
+        if self.seen == self.taken {
+            self.same = SystemTime::now();
             return None;
         }
+        if !is_settled || self.seen.stamps.first()?.is_none() {
+            return None;
+        }
+        let before = self.seen.clone();
         let all = self.read()?;
-        if all[0].1.is_empty() {
-            self.taken.clear();
+        if self.seen != before {
+            // other files belong to the game now, and those have to look the same twice as well
+            return None;
+        }
+        self.taken = before;
+        if all.first()?.1.is_empty() {
+            self.taken = Look::default();
             return None;
         }
         // if it is only a link that leads somewhere else now, all of them can be old
-        Some((all, self.taken.iter().flatten().map(|s| s.0).max()?.max(self.same)))
+        Some((all, self.taken.stamps.iter().flatten().map(|s| s.0).max()?.max(self.same)))
     }
+    /// Looks at all of them, and says whether they are as they were the last time.
+    fn look(&mut self) -> bool {
+        let at = self.seen.names.iter().map(|n| self.folder.join(n));
+        let now: Vec<Stamp> = at.map(|at| stamp(&at, fs::metadata(&at))).collect();
+        let before = std::mem::replace(&mut self.seen.stamps, now);
+        before == self.seen.stamps
+    }
+    /// Reads all files. It gives them back if every one of them is still the same after the last has been read. Otherwise, one can be
+    /// from before a change and the next from after it, and nobody has ever written those two for each other.
     fn read(&mut self) -> Option<Vec<File>> {
-        self.names.truncate(1);
-        let (mut all, mut stamps) = (vec![], vec![]);
-        while let Some(name) = self.names.get(stamps.len()).cloned() {
+        self.seen.names.truncate(1);
+        self.seen.stamps.clear();
+        let mut all = vec![];
+        while let Some(name) = self.seen.names.get(self.seen.stamps.len()).cloned() {
             let at = self.folder.join(&name);
-            // before it is read, so that nothing is missed that somebody writes meanwhile
-            stamps.push(stamp(&at));
-            if let Some(text) =
-                fs::read_to_string(&at).ok().filter(|_| stamps.len() == 1 || is_there(&self.folder, &name))
+            let open = fs::File::open(&at);
+            self.tell(&name);
+            // this is about the file that has been opened, wherever its path leads to by now. And if there was none, that stays so,
+            // also if it comes back before the last look
+            self.seen.stamps.push(match &open {
+                Ok(f) => stamp(&at, f.metadata()),
+                Err(e) if e.kind() == ErrorKind::NotFound => None,
+                Err(_) => stamp(&at, fs::metadata(&at)),
+            });
+            let text = open.and_then(io::read_to_string).ok();
+            if let Some(text) = text.filter(|_| name == self.seen.names[0] || !is_called_otherwise(&self.folder, &name))
             {
                 let file = (name, text);
-                self.names.extend(uses_in(&file).into_iter().filter(|n| !self.names.contains(n)).collect::<Vec<_>>());
+                let names = &mut self.seen.names;
+                names.extend(uses_in(&file).into_iter().filter(|n| !names.contains(n)).collect::<Vec<_>>());
                 all.push(file)
             }
         }
-        (self.seen, self.taken) = (stamps.clone(), stamps);
-        self.taken[0].is_some().then_some(all).filter(|a| a.first().is_some_and(|f| f.0 == self.names[0]))
+        self.tell("");
+        self.look().then_some(all)
+    }
+    fn tell(&mut self, name: &str) {
+        if let Some(tell) = &mut self.while_reading {
+            tell(name)
+        }
     }
 }
 /// The folder that all files are looked for in, and what the main file is called from there. That is its own folder. If it is the
@@ -137,23 +186,27 @@ fn here() -> PathBuf {
     let is_here = shell.is_absolute() && shell.canonicalize().is_ok_and(|s| here.canonicalize().is_ok_and(|h| s == h));
     if is_here { shell } else { here }
 }
-/// Whether there is a file that is called exactly like this. Some disks do not care about small and capital letters, and the game
-/// would only work there.
-fn is_there(folder: &Path, name: &str) -> bool {
+/// Whether a file is only found because the disk does not care about small and capital letters. The game would only work there. If
+/// there is none of this name at all, it has gone away just now, and then the last look notices that.
+fn is_called_otherwise(folder: &Path, name: &str) -> bool {
     let mut at = Path::new(".").join(folder);
-    name.split('/').all(|n| {
-        let found = fs::read_dir(&at).is_ok_and(|all| all.flatten().any(|e| e.file_name() == *n));
+    name.split('/').any(|n| {
+        let all: Vec<_> = fs::read_dir(&at).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
         at.push(n);
-        found
+        all.iter().all(|e| e != n) && all.iter().any(|e| e.eq_ignore_ascii_case(n))
     })
 }
-fn stamp(p: &Path) -> Stamp {
-    let m = fs::metadata(p).ok()?;
-    #[cfg(unix)]
-    let which = (m.created().ok(), m.dev(), m.ino());
-    #[cfg(not(unix))]
-    let which = (m.created().ok(), p.canonicalize().ok());
-    Some((m.modified().ok()?, m.len(), which))
+fn stamp(at: &Path, known: io::Result<fs::Metadata>) -> Stamp {
+    let m = known.ok()?;
+    Some((m.modified().ok()?, m.len(), which(at, &m)))
+}
+#[cfg(unix)]
+fn which(_: &Path, m: &fs::Metadata) -> Which {
+    (m.created().ok(), m.dev(), m.ino())
+}
+#[cfg(not(unix))]
+fn which(at: &Path, m: &fs::Metadata) -> Which {
+    (m.created().ok(), at.canonicalize().ok())
 }
 pub(crate) fn ms_since(t: SystemTime) -> f64 {
     t.elapsed().map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)

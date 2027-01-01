@@ -5,6 +5,7 @@ use juke_bevy::{Controls, Cue, First, GameFile, GamePlugin, HostPlugin, Juke, No
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
@@ -86,6 +87,16 @@ impl Game {
         std::thread::sleep(std::time::Duration::from_millis(15));
         std::fs::write(path, text).unwrap();
         self.answers()
+    }
+    /// Does this while the plugin reads a file of this name the next time.
+    fn while_reading(&mut self, file: &'static str, does: impl FnOnce() + Send + Sync + 'static) {
+        let mut does = Some(does);
+        let tell = move |name: &str| {
+            if let Some(does) = does.take_if(|_| name == file) {
+                does()
+            }
+        };
+        self.app.world_mut().resource_mut::<GameFile>().while_reading = Some(Box::new(tell))
     }
     /// What it says in the next few ticks about files that somebody has saved.
     fn answers(&mut self) -> Vec<Saved> {
@@ -530,6 +541,14 @@ fn the_plugin_finds_the_same_files_as_the_command() {
             assert!(juke::check::library(&juke::Files(found.clone())).is_ok(), "{library}: {found:?}")
         }
     }
+    // small and capital letters differ on every machine, also where the disk does not care
+    let root = folder.join("letters");
+    std::fs::create_dir_all(root.join("More")).unwrap();
+    for (name, text) in [("main.jk", "use wind\nuse more/gusts\n"), ("Wind.jk", ""), ("More/gusts.jk", "")] {
+        std::fs::write(root.join(name), text).unwrap()
+    }
+    let found = [juke::Files::read(&root.join("main.jk")).unwrap().0, GameFile::open(&root.join("main.jk")).1.unwrap()];
+    assert!(found.iter().all(|f| f.len() == 1), "{found:?}");
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -773,6 +792,52 @@ object Nest {
         assert_eq!(by, [before, after], "{place}");
         assert!(is_live(&said), "{place}")
     }
+    // It is read file by file, and somebody can change the link just then. There is a version with 3 and one with 8. With one file of
+    // each, it would be 4 or 6
+    let (main, strong_jk) = ("libraries/air/main.jk", "libraries/air/strong.jk");
+    let change = |g: &mut Game, file, place: &str| {
+        let (at, to) = (air.clone(), to(place));
+        g.while_reading(file, move || {
+            linked::unlink(&at);
+            assert!(linked::link(&to, &at))
+        })
+    };
+    for (first, then, after) in [("one", "two", 8.0), ("two", "one", 3.0)] {
+        for file in [main, strong_jk] {
+            switch("new");
+            next(&mut g);
+            change(&mut g, file, then);
+            switch(first);
+            let (by, said) = next(&mut g);
+            assert_eq!(by, [15.0, after], "{first}, and {then} from {file} on");
+            assert!(is_live(&said), "{first}, and {then} from {file} on")
+        }
+    }
+    // if the other version is only there while one file is read, nothing of it shows any more when the plugin looks the next time
+    for file in [main, strong_jk] {
+        switch("new");
+        next(&mut g);
+        change(&mut g, file, "two");
+        switch("one");
+        (0..2).for_each(|_| _ = g.tick(0.0, false));
+        switch("one");
+        assert_eq!(next(&mut g).0, [15.0, 3.0], "two only while {file} is read")
+    }
+    // and if all is as before in the end, there is nothing to say
+    change(&mut g, main, "one");
+    switch("two");
+    let (by, said) = next(&mut g);
+    assert!(by == [3.0] && said.is_empty());
+    // it can also go away while it is read. Then the game stays as it is
+    let at = air.clone();
+    g.while_reading(strong_jk, move || linked::unlink(&at));
+    switch("two");
+    let (by, said) = next(&mut g);
+    let is_missed = |w: &str| w.contains("there is no library called air");
+    assert!(by == [3.0] && matches!(&said[..], [Saved::Refused { message, .. }] if is_missed(message)));
+    assert!(linked::link(&to("two"), &air));
+    let (by, said) = next(&mut g);
+    assert!(by == [3.0, 8.0] && is_live(&said));
     // one that does not work changes nothing
     switch("bad");
     let (by, said) = next(&mut g);
@@ -832,5 +897,152 @@ object Nest {
         is_taken(n)
     }
     drop(g);
+    std::fs::remove_dir_all(&root).unwrap()
+}
+
+/// The files of a game and of its library can change at any point: between two looks, and while any of them is read. Whatever the
+/// plugin hands over was on the disk like that at the look before, and still is. And the last of it is what is there in the end.
+/// `GAMES=100000` tries more.
+#[test]
+fn whatever_happens_the_files_are_from_one_moment() {
+    let root = std::env::temp_dir().join(format!("juke-game-{}-moment", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let date = SystemTime::now() - Duration::from_secs(86_400);
+    /// A new file with this date.
+    fn put(at: PathBuf, text: &str, date: SystemTime) {
+        let _ = std::fs::remove_file(&at);
+        std::fs::write(&at, text).unwrap();
+        std::fs::File::options().write(true).open(&at).unwrap().set_modified(date).unwrap()
+    }
+    /// The versions of the library. One has a file more, and one names a file that is not there.
+    const VERSIONS: [(&str, &str); 5] = [("new", ""), ("one", ""), ("two", ""), ("more", "gusts"), ("less", "waves")];
+    /// What somebody can do: let the link lead to a version, take the link or a file away, put another file in its place, or write
+    /// into it.
+    #[derive(Clone, Copy, Debug)]
+    enum Change {
+        To(&'static str),
+        Away,
+        Lose(&'static str),
+        Find(&'static str),
+        Write(&'static str),
+    }
+    use Change::*;
+    const ALL: [Change; 11] = [
+        To("new"),
+        To("one"),
+        To("two"),
+        To("more"),
+        To("less"),
+        Away,
+        Lose("one/air/strong.jk"),
+        Find("one/air/strong.jk"),
+        Lose("more/air/gusts.jk"),
+        Find("more/air/gusts.jk"),
+        Write("two/air/strong.jk"),
+    ];
+    let change = move |root: &Path, what: Change| {
+        let air = root.join("farm/libraries/air");
+        if matches!(what, To(_) | Away) && air.is_symlink() {
+            linked::unlink(&air)
+        }
+        match what {
+            To(place) => assert!(linked::link(&Path::new("..").join("..").join(place).join("air"), &air)),
+            Away => {}
+            Lose(file) => _ = std::fs::remove_file(root.join(file)),
+            Find(file) => put(root.join(file), "part Found { n = 1000 }\n", date),
+            Write(file) => std::fs::write(root.join(file), "part Written { n = 2000 }\n").unwrap(),
+        }
+    };
+    for (n, (place, more)) in VERSIONS.iter().enumerate() {
+        std::fs::create_dir_all(root.join(place).join("air")).unwrap();
+        let more = if more.is_empty() { String::new() } else { format!("use {more}\n") };
+        put(root.join(place).join("air/main.jk"), &format!("use strong\n{more}part Wind {{ n = {n} }}\n"), date)
+    }
+    std::fs::create_dir_all(root.join("farm/libraries")).unwrap();
+    let main = root.join("farm/nest.jk");
+    put(main.clone(), "use library air\nobject Nest { wind: Wind }\n", date);
+    /// Counts what the plugin does: every look, every file that it opens, and the end of reading. At some of these points, something
+    /// changes.
+    struct Clock {
+        now: usize,
+        plan: Vec<(usize, Change)>,
+        /// What is there, after each of the changes.
+        was: Vec<Vec<(String, String)>>,
+    }
+    let count = std::env::var("GAMES").map_or(300, |n| n.parse().unwrap());
+    let mut rng = divide::Rng(0x3c6e_f372_fe94_f82b);
+    // The plugin opens the game at the first four, and looks for the first time at the fifth. Something changes there, and something
+    // else at one of the points that follow. Or nothing has changed before that, and the game is just being opened
+    let first = ALL.map(|what| (5, what)).into_iter().chain([(0, To("new"))]);
+    let pairs =
+        first.flat_map(|first| (1..11).flat_map(move |after| ALL.map(|then| vec![first, (first.0 + after, then)])));
+    // or there is another version, or none, and soon after that the same one again
+    let moments = [(0, To("new")), (5, To("one")), (5, To("more"))].into_iter().flat_map(|first| {
+        let back = move |at, then| (1..4).map(move |n| vec![first, (at, then), (at + n, first.1)]);
+        (1..11).flat_map(move |after| ALL.into_iter().take(6).flat_map(move |then| back(first.0 + after, then)))
+    });
+    // a file is missed, and for a moment there is a version that misses another one. Then the first file comes
+    let gusts = "more/air/gusts.jk";
+    let missed = (6..10).flat_map(|at| {
+        let less =
+            move |n| vec![(1, Lose(gusts)), (1, To("more")), (at, To("less")), (at + n, To("more")), (30, Find(gusts))];
+        (1..7).map(less)
+    });
+    let some =
+        (0..count).map(|_| (0..1 + rng.below(6)).map(|_| (1 + rng.below(20), ALL[rng.below(ALL.len())])).collect());
+    // and somebody who does not stop while the plugin tries to open the game
+    let never = (1..=410).map(|at| (at, ALL[1 + at % 2])).collect();
+    let all: Vec<Vec<_>> = pairs.chain(moments).chain(missed).chain(some).chain([never]).collect();
+    let mut wrong = vec![];
+    'plans: for plan in &all {
+        for (n, (place, _)) in VERSIONS.iter().enumerate() {
+            put(root.join(place).join("air/strong.jk"), &format!("part Strong {{ n = {n} }}\n"), date)
+        }
+        put(root.join("more/air/gusts.jk"), "part Gusts { n = 3 }\n", date);
+        if !root.join("farm/libraries/air").is_symlink()
+            && !linked::link(&Path::new("..").join("..").join("new").join("air"), &root.join("farm/libraries/air"))
+        {
+            return;
+        }
+        change(&root, To("new"));
+        let was = vec![juke::Files::read(&main).unwrap().0];
+        let clock = Arc::new(Mutex::new(Clock { now: 0, plan: plan.clone(), was }));
+        let next = {
+            let (clock, root, main) = (clock.clone(), root.clone(), main.clone());
+            move || {
+                let mut c = clock.lock().unwrap();
+                c.now += 1;
+                let due: Vec<_> = c.plan.iter().filter(|p| p.0 == c.now).map(|p| p.1).collect();
+                for what in due {
+                    change(&root, what);
+                    c.was.push(juke::Files::read(&main).unwrap().0)
+                }
+            }
+        };
+        let is = || clock.lock().unwrap().was.last().unwrap().clone();
+        let last = plan.iter().map(|p| p.0).max().unwrap();
+        let tell = next.clone();
+        let (mut files, mut has) = GameFile::open_while(&main, Some(Box::new(move |_| tell())));
+        let mut is_right = has == (last < 100).then(is);
+        let mut quiet = 0;
+        while quiet < 6 {
+            let before = is();
+            next();
+            if let Some((new, _)) = files.new_files() {
+                is_right &= new == before && new == is();
+                has = Some(new)
+            }
+            if !is_right {
+                wrong.push(format!("{plan:?}: nobody has written this like that, or only just now: {has:?}"));
+                continue 'plans;
+            }
+            quiet += (clock.lock().unwrap().now > last) as usize
+        }
+        if has != Some(is()) || (0..3).any(|_| files.new_files().is_some()) {
+            wrong.push(format!("{plan:?}: this is not the last of it, or it comes again: {has:?}"))
+        }
+    }
+    let some = wrong.iter().take(5).fold(String::new(), |all, w| all + w + "\n");
+    assert!(wrong.is_empty(), "{} of {} went wrong:\n{some}", wrong.len(), all.len());
     std::fs::remove_dir_all(&root).unwrap()
 }
