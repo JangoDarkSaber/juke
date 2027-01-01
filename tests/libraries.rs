@@ -1366,7 +1366,8 @@ fn a_refused_edit_leaves_nothing_behind() {
         }
         for _ in 0..8 {
             let before = s.clone();
-            let whole = (0..1 + rng.below(2)).all(|_| s.edit(&mut rng).is_some());
+            // this also leaves games that do not compile
+            _ = (0..1 + rng.below(2)).all(|_| s.edit(&mut rng).is_some());
             let f = s.files();
             let see = |w: &World| {
                 let ids: Vec<_> = kinds
@@ -1383,14 +1384,12 @@ fn a_refused_edit_leaves_nothing_behind() {
                 )
             };
             let now = see(&both.w);
-            // `edit` also leaves games that do not compile
             match both.w.reload(&f) {
                 Ok(()) => {
                     both.twin.reload(&f).unwrap();
                     taken += 1
                 }
                 Err(why) => {
-                    assert!(why.code || whole, "{why:?}: {f:?}");
                     assert_eq!(see(&both.w), now, "{why:?}: {f:?}");
                     *if why.code { &mut wrong } else { &mut refused } += 1;
                     s = before

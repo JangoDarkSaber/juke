@@ -400,6 +400,9 @@ impl Shelf {
     pub fn edit(&mut self, rng: &mut Rng) -> Option<&'static str> {
         let here: Vec<usize> = (0..self.all.len()).filter(|i| self.is_there(*i)).collect();
         let gone: Vec<usize> = (0..self.all.len()).filter(|i| !self.is_there(*i)).collect();
+        if here.is_empty() {
+            return None;
+        }
         let (i, f) = (here[rng.below(here.len())], rng.below(self.files.len()));
         let what = match rng.below(10) {
             0 => {
