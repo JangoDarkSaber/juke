@@ -40,6 +40,7 @@ What comes after them has no order yet:
 ## The world outside
 
 - Input that a host defines. Now it is a direction, a jump and a dash for each object.
+- **Whole messages for hosts, before version 1.0.** `juke_diagnostic` has room for 255 bytes, and a longer message is cut. What gets lost is often what somebody can do, such as how to keep the order of a game with one more library. `juke check` says all of it, and the Bevy plugin says when something is missing. Hosts need a new function in `juke.h` for that, so it is a step of its own.
 - The old `volley_*` names in the C interface go when the runtime from before Juke does, and not earlier.
 
 ## Tools
