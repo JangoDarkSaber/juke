@@ -1,12 +1,22 @@
 //! The command `juke`, as somebody types it.
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::process::Command;
+mod linked;
 
 fn juke(args: &[&str]) -> (i32, String, String) {
     juke_in(Path::new(env!("CARGO_MANIFEST_DIR")), args)
 }
 fn juke_in(folder: &Path, args: &[&str]) -> (i32, String, String) {
-    let out = Command::new(env!("CARGO_BIN_EXE_juke")).args(args).current_dir(folder).output().unwrap();
+    juke_by(&linked::Way { here: folder.into(), shell: None, path: String::new() }, args)
+}
+fn juke_by(way: &linked::Way, args: &[&str]) -> (i32, String, String) {
+    let mut juke = Command::new(env!("CARGO_BIN_EXE_juke"));
+    juke.args(args).current_dir(&way.here);
+    if let Some(shell) = &way.shell {
+        juke.env("PWD", shell);
+    }
+    let out = juke.output().unwrap();
     let text = |b| String::from_utf8(b).unwrap().replace("\r\n", "\n");
     (out.status.code().unwrap(), text(out.stdout), text(out.stderr))
 }
@@ -186,12 +196,12 @@ fn a_library_can_be_checked_by_itself() {
     put("libraries/wind/more/gusts.jk", "object Gust { n = 1 }\n");
     let library = root.join("libraries/weather");
     let ways = [
-        (root.clone(), "libraries/weather/main.jk", "libraries"),
-        (library.clone(), "main.jk", "../../libraries"),
-        (root.join("libraries"), "weather/main.jk", "weather/../../libraries"),
-        (root.join("libraries/wind"), "../weather/main.jk", "../weather/../../libraries"),
+        (root.clone(), "libraries/weather/main.jk"),
+        (library.clone(), "main.jk"),
+        (root.join("libraries"), "weather/main.jk"),
+        (root.join("libraries/wind"), "../weather/main.jk"),
     ];
-    for (folder, main, _) in &ways {
+    for (folder, main) in &ways {
         assert_eq!(juke_in(folder, &["check", main]), (0, format!("{main} is fine, with 3 more files\n"), "".into()))
     }
     // the whole path, and the game
@@ -205,11 +215,12 @@ fn a_library_can_be_checked_by_itself() {
         let why = format!(":1:{}: m is not known here. A first value can only use tuning from above\n", text.len() - 3);
         let old = std::fs::read_to_string(root.join("libraries").join(file)).unwrap();
         put(&format!("libraries/{file}"), text);
-        for (folder, main, libraries) in &ways {
+        for (folder, main) in &ways {
             let (code, out, said) = juke_in(folder, &["check", main]);
-            let place = Path::new(said.strip_suffix(&why).unwrap_or_else(|| panic!("{said}")));
-            assert!(code == 1 && out.is_empty() && place == Path::new(libraries).join(file), "{said}");
-            assert_eq!(std::fs::read_to_string(folder.join(place)).unwrap(), text)
+            let place = folder.join(said.strip_suffix(&why).unwrap_or_else(|| panic!("{said}")));
+            assert!(code == 1 && out.is_empty(), "{said}");
+            let is = root.join("libraries").join(file);
+            assert_eq!(place.canonicalize().unwrap(), is.canonicalize().unwrap(), "{said}")
         }
         assert_eq!(juke_in(&root, &["check", "farm.jk"]), (1, String::new(), format!("libraries/{file}{why}")));
         put(&format!("libraries/{file}"), &old)
@@ -223,30 +234,56 @@ fn a_library_can_be_checked_by_itself() {
     std::fs::remove_dir_all(&root).unwrap()
 }
 
-/// Several games can share a library that is somewhere else. In the folder `libraries` of each, there is only a link to it.
-#[cfg(unix)]
+/// Several games can share a library that is somewhere else. In the folder `libraries` of each, there is only a link to it. It is
+/// like a folder, whatever way somebody writes to it: it is called what the link is called, and finds the libraries that are next to
+/// the link. What is around the place where the link leads to has nothing to do with the game.
 #[test]
 fn a_library_can_be_a_link() {
     let root = std::env::temp_dir().join(format!("juke-link-{}", std::process::id()));
-    let put = |name: &str, text: &str| {
-        let path = root.join(name);
-        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        std::fs::write(path, text).unwrap()
-    };
-    put("shared/weather/main.jk", "use clouds\nuse library wind\npart Wet { wind: Wind }\n");
-    put("shared/weather/clouds.jk", "part Sky { n = 1 }\n");
-    put("shared/wind/main.jk", "part Wind { n = 1 }\n");
-    for game in ["farm", "town"] {
-        put(&format!("{game}/game.jk"), "use library weather\nobject Game { wet: Wet }\n");
-        std::fs::create_dir(root.join(game).join("libraries")).unwrap();
-        for library in ["weather", "wind"] {
-            let link = root.join(game).join("libraries").join(library);
-            std::os::unix::fs::symlink(Path::new("../../shared").join(library), link).unwrap()
+    let _ = std::fs::remove_dir_all(&root);
+    let (games, mut wrong) = (linked::games(&root), vec![]);
+    for g in &games {
+        let fine =
+            |main: &str, n: u32, more: &str| (0, format!("{main} is fine, with {n} more files{more}\n"), String::new());
+        let game = fine("game.jk", 3, "");
+        assert_eq!(juke_in(&g.folder, &["check", "game.jk"]), game);
+        // the shell can speak of another folder, if somebody else has started this
+        let other = linked::Way { here: g.folder.clone(), shell: Some(g.inside()), path: String::new() };
+        assert_eq!(juke_by(&other, &["check", "game.jk"]), game);
+        for way in g.ways() {
+            let at = |file: &str| way.path.clone() + file;
+            let mut is = |what: &str, is: bool| {
+                if !is {
+                    wrong.push(format!("{what}: {} {}, in {}", g.library, at(""), way.here.display()))
+                }
+            };
+            let alone = ". It has no object, so it is no game by itself";
+            is("check", juke_by(&way, &["check", &at("main.jk")]) == fine(&at("main.jk"), 2, alone));
+            is("check a demo", juke_by(&way, &["check", &at("demo.jk")]) == fine(&at("demo.jk"), 3, ""));
+            // where a debugger finds the files. Each of them says what place it is from
+            let (_, c, _) = juke_by(&way, &["c", &at("demo.jk")]);
+            let lines = c
+                .lines()
+                .filter_map(|l| l.strip_prefix("#line ")?.split_once(' ')?.1.strip_prefix('"')?.strip_suffix('"'));
+            let files: BTreeSet<String> = lines.filter(|f| *f != "juke").map(|f| f.replace("\\\\", "\\")).collect();
+            let texts: BTreeSet<_> = files.iter().map(|f| std::fs::read_to_string(way.here.join(f)).ok()).collect();
+            let all: BTreeSet<_> = g.found("demo.jk").into_iter().map(|f| Some(f.1)).collect();
+            is("c", texts.len() > 1 && texts.is_subset(&all));
+            // a mistake in every other file. Somebody can open what the message names
+            for (name, text) in &g.found("main.jk")[1..] {
+                let broken = text.replace("n = 1", "n = m");
+                std::fs::write(g.folder.join(name), &broken).unwrap();
+                let (code, _, why) = juke_by(&way, &["check", &at("main.jk")]);
+                let file = why.split_once(": m is not known here").and_then(|w| w.0.rsplitn(3, ':').nth(2));
+                is(
+                    name,
+                    code == 1
+                        && file.is_some_and(|f| std::fs::read_to_string(way.here.join(f)).is_ok_and(|t| t == broken)),
+                );
+                std::fs::write(g.folder.join(name), text).unwrap()
+            }
         }
-        let fine = |main: &str, n: u32| (0, format!("{main} is fine, with {n} more files\n"), String::new());
-        assert_eq!(juke_in(&root.join(game), &["check", "game.jk"]), fine("game.jk", 3));
-        let (code, out, _) = juke_in(&root.join(game), &["check", "libraries/weather/main.jk"]);
-        assert!(code == 0 && out.starts_with("libraries/weather/main.jk is fine, with 2 more files"), "{out}")
     }
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
     std::fs::remove_dir_all(&root).unwrap()
 }

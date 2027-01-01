@@ -6,6 +6,8 @@ use std::path::{Path, PathBuf};
 
 #[path = "../../../tests/divide/mod.rs"]
 mod divide;
+#[path = "../../../tests/linked/mod.rs"]
+mod linked;
 #[path = "../../../tests/shelf/mod.rs"]
 mod shelf;
 
@@ -79,6 +81,10 @@ impl Game {
     fn save_to(&mut self, path: &std::path::Path, text: &str) -> Vec<Saved> {
         std::thread::sleep(std::time::Duration::from_millis(15));
         std::fs::write(path, text).unwrap();
+        self.answers()
+    }
+    /// What it says in the next few ticks about files that somebody has saved.
+    fn answers(&mut self) -> Vec<Saved> {
         let mut out = vec![];
         for _ in 0..4 {
             self.tick(0.0, false);
@@ -521,4 +527,151 @@ fn the_plugin_finds_the_same_files_as_the_command() {
         }
     }
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A library can be a link to a folder that is somewhere else. The plugin and `juke check` find the same files then as well, whatever
+/// way somebody writes: those of the game, and nothing from around the place where the link leads to. And an edit of one is seen.
+///
+/// A way begins in the folder that a process is in, so this test starts itself again in each of them.
+#[test]
+fn a_link_to_a_library_is_like_its_folder() {
+    const NAMES: [&str; 4] = ["JUKE_TEST_PATH", "JUKE_TEST_GAME", "JUKE_TEST_LIBRARY", "JUKE_TEST_REAL"];
+    if let [Ok(path), Ok(folder), Ok(library), Ok(real)] = NAMES.map(std::env::var) {
+        return look(&path, &linked::Shared { folder: folder.into(), library, real: real.into() });
+    }
+    let root = std::env::temp_dir().join(format!("juke-game-{}-links", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut wrong = vec![];
+    for g in &linked::games(&root) {
+        for way in g.ways() {
+            let texts = [&way.path, g.folder.to_str().unwrap(), &g.library, g.real.to_str().unwrap()];
+            let out = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "a_link_to_a_library_is_like_its_folder", "--nocapture"])
+                .envs(NAMES.into_iter().zip(texts))
+                .envs(way.shell.as_ref().map(|s| ("PWD", s)))
+                .current_dir(&way.here)
+                .output()
+                .unwrap();
+            if !out.status.success() {
+                let said = String::from_utf8_lossy(&out.stderr);
+                wrong.push(format!("{} {}, in {}: {said}", g.library, way.path, way.here.display()))
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+    std::fs::remove_dir_all(&root).unwrap()
+}
+/// Both look at a library that is there, and then somebody edits it. That is what the test above starts.
+fn look(path: &str, g: &linked::Shared) {
+    for file in ["main.jk", "demo.jk"] {
+        let (main, all) = (PathBuf::from(format!("{path}{file}")), g.found(file));
+        assert_eq!(juke::Files::read(&main).unwrap().0, all, "the command");
+        let (mut files, found) = GameFile::open(&main);
+        assert_eq!(found, Some(all), "the plugin");
+        assert!(files.new_files().is_none(), "nobody has done anything");
+        let root = g.folder.parent().unwrap();
+        for place in ["", "shared", "shared/weather"] {
+            let other = root.join(place).join("libraries/weather/clouds.jk");
+            let text = std::fs::read_to_string(&other).unwrap();
+            std::fs::write(&other, format!("{text}// another one\n")).unwrap();
+            assert!((0..3).all(|_| files.new_files().is_none()), "{} is not in the game", other.display())
+        }
+        let (at, text) = (g.real.join("clouds.jk"), std::fs::read_to_string(g.real.join("clouds.jk")).unwrap());
+        for text in [format!("{text}// more\n"), text] {
+            std::fs::write(&at, text).unwrap();
+            assert!(files.new_files().is_none(), "it has to look the same twice");
+            assert_eq!(files.new_files().map(|f| f.0), Some(g.found(file)), "after an edit");
+            assert!(files.new_files().is_none(), "once is enough")
+        }
+    }
+}
+
+/// Two games share libraries that are only linked into their folders, and a third one is a demo in such a library. One edit reaches
+/// all of them while they run. If nobody can take it, all go on as they were. Later, a link can lead to another folder.
+#[test]
+fn games_that_share_a_library_all_hear_of_an_edit() {
+    let root = std::env::temp_dir().join(format!("juke-game-{}-shared", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let put = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap()
+    };
+    let strong = |times: &str| {
+        format!(
+            "part Strong {{\n    tuning {{ times = {times} }}\n    n = 0\n    function lift() {{ return 1m/s * times }}\n}}\n"
+        )
+    };
+    // those of the games, others that one of them is to have later, and those that are only near
+    for (place, times) in [("shared", "3"), ("other", "4"), ("libraries", "9"), ("shared/libraries", "9")] {
+        put(
+            &format!("{place}/birds/main.jk"),
+            "use library air\nobject Bird {\n    body: Body(radius: 0.2m)\n    wind: Wind\n    on update { body.velocity.y = wind.lift() }\n}\n",
+        );
+        let wind = "use strong\npart Wind {\n    strong: Strong\n    function lift() { return strong.lift() }\n}\n";
+        put(&format!("{place}/air/main.jk"), wind);
+        put(&format!("{place}/air/strong.jk"), &strong(times))
+    }
+    let up = Path::new("..").join("..");
+    for (game, library) in [("farm", "birds"), ("farm", "air"), ("town", "birds"), ("town", "air")] {
+        let libraries = root.join(game).join("libraries");
+        std::fs::create_dir_all(&libraries).unwrap();
+        if !linked::link(&up.join("shared").join(library), &libraries.join(library)) {
+            return;
+        }
+    }
+    let nest = "object Nest {
+    body: Body(radius: 1m)
+    input: Input
+    on update { if input.jump.pressed { make Bird at body.place } }
+}
+";
+    let mut games = [
+        Game::at(root.join("farm/nest.jk"), &format!("use library birds\n{nest}")),
+        Game::at(root.join("town/nest.jk"), &format!("use library birds\n{nest}")),
+        // this one is a file of the library, and looks at it through the link
+        Game::at(root.join("town/libraries/birds/demo.jk"), &format!("use main\n{nest}")),
+    ];
+    games.iter_mut().for_each(|g| _ = g.tick(0.0, true));
+    /// How fast the only bird goes up in each of them.
+    fn lifts(games: &mut [Game]) -> Vec<f32> {
+        let one = |g: &mut Game| {
+            let before = g.birds()[0].1.now.y;
+            g.tick(0.0, false);
+            ((g.birds()[0].1.now.y - before) * 60.0).round()
+        };
+        games.iter_mut().map(one).collect()
+    }
+    assert_eq!(lifts(&mut games), [3.0, 3.0, 3.0]);
+    let save = |games: &mut [Game], name: &str, text: &str| -> Vec<Vec<Saved>> {
+        std::thread::sleep(std::time::Duration::from_millis(15));
+        put(name, text);
+        games.iter_mut().map(Game::answers).collect()
+    };
+    let live = |s: &Vec<Saved>| matches!(s[..], [Saved::Live { .. }]);
+
+    assert!(save(&mut games, "shared/air/strong.jk", &strong("5")).iter().all(live));
+    assert_eq!(lifts(&mut games), [5.0, 5.0, 5.0]);
+    for answers in save(&mut games, "shared/air/strong.jk", &strong("5m + 1")) {
+        let [Saved::Refused { file, line, .. }] = &answers[..] else { panic!("{} answers", answers.len()) };
+        assert_eq!((&file[..], *line), ("libraries/air/strong.jk", 2))
+    }
+    assert_eq!(lifts(&mut games), [5.0, 5.0, 5.0]);
+    for near in ["libraries/air/strong.jk", "shared/libraries/air/strong.jk"] {
+        assert!(save(&mut games, near, &strong("8")).iter().all(Vec::is_empty), "{near} is in none of them")
+    }
+    assert!(save(&mut games, "shared/air/strong.jk", &strong("2")).iter().all(live));
+    assert_eq!(lifts(&mut games), [2.0, 2.0, 2.0]);
+    // in one of the games, the link leads to another folder now
+    let air = root.join("farm/libraries/air");
+    linked::unlink(&air);
+    assert!(linked::link(&up.join("other").join("air"), &air));
+    let answers: Vec<_> = games.iter_mut().map(Game::answers).collect();
+    assert!(live(&answers[0]) && answers[1..].iter().all(Vec::is_empty));
+    assert_eq!(lifts(&mut games), [4.0, 2.0, 2.0]);
+    let answers = save(&mut games, "shared/air/strong.jk", &strong("6"));
+    assert!(answers[0].is_empty() && answers[1..].iter().all(live));
+    assert_eq!(lifts(&mut games), [4.0, 6.0, 6.0]);
+    drop(games);
+    std::fs::remove_dir_all(&root).unwrap()
 }

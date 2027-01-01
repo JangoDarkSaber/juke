@@ -69,7 +69,9 @@ juke_status juke_reload(juke_world *world, const char *source, size_t length, ju
  * file should have a name as well: after an edit, the files say who is who, and a game that was one text without a name could
  * be from any of them.
  * The files of a library are called libraries/weather/main.jk, libraries/weather/clouds.jk and so on, whoever uses it. Where
- * they are kept is up to the host, so several games can share them.
+ * they are kept is up to the host, so several games can share them. A host that opens a file in there by itself calls it the
+ * same, and looks for the others from the folder around `libraries`. It gets there by taking the last two names off the path.
+ * ".." behind them does not do: if the library is a link, that leads to somewhere else, where other libraries can be.
  * If two files have an object of the same name, the main file gives one of them another name, and that is its kind here:
  * "DungeonDoor" after `use dungeon with Door as DungeonDoor`. That is so for what is inside of a library as well. While a world
  * is open, such a name never comes to mean another object. An edit that would do that is refused.

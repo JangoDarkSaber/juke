@@ -2,6 +2,7 @@
 use crate::ffi::{File, uses_in};
 use bevy::prelude::*;
 use std::{
+    env::{current_dir, var_os},
     fs,
     path::{Component, Path, PathBuf, absolute},
     time::SystemTime,
@@ -70,20 +71,36 @@ impl GameFile {
     }
 }
 /// The folder that all files are looked for in, and what the main file is called from there. That is its own folder. If it is the
-/// one of a library, as for a demo in `libraries/weather/demo.jk`, it is the folder around `libraries`, as for `juke check`.
+/// one of a library, as for a demo in `libraries/weather/demo.jk`, it is the folder around `libraries`.
+///
+/// This is what `juke check` does, because both have to find the same files. It is in compiler/files.rs, and a test compares them.
 fn place(main: &Path) -> (PathBuf, String) {
     let folder = main.parent().unwrap_or(Path::new(""));
     let name = main.file_name().unwrap_or_default().to_string_lossy();
-    let goes_up = folder.components().any(|c| c == Component::ParentDir);
-    let full = if goes_up { folder.canonicalize() } else { absolute(Path::new(".").join(folder)) };
-    let library = full.ok().and_then(|f| {
-        let is_one = f.parent()?.file_name()? == "libraries";
-        is_one.then(|| f.file_name()?.to_str().map(Into::<String>::into))?
+    let in_library = way_to(folder).and_then(|way| {
+        let library = way.file_name()?.to_str()?;
+        // two names go away. If `..` stood behind them instead, it would go by where a link leads to
+        let is_written = folder.ends_with(Path::new("libraries").join(library));
+        let root = if is_written { folder } else { &way }.parent()?.parent()?;
+        way.parent()?.ends_with("libraries").then(|| (root.into(), format!("libraries/{library}/{name}")))
     });
-    match library {
-        Some(library) => (folder.join("../.."), format!("libraries/{library}/{name}")),
-        None => (folder.into(), name.into()),
-    }
+    in_library.unwrap_or_else(|| (folder.into(), name.into()))
+}
+/// The whole way to a folder, as somebody has written it. A library can be a link, and then it counts where the link is, not where
+/// it leads to. Only `..` goes by that, so what stands before one has to be looked up.
+fn way_to(folder: &Path) -> Option<PathBuf> {
+    let way = absolute(here().join(folder)).ok()?;
+    let all: Vec<Component> = way.components().collect();
+    let Some(up) = all.iter().rposition(|c| *c == Component::ParentDir) else { return Some(way) };
+    let (before, after) = all.split_at(up + 1);
+    Some(before.iter().collect::<PathBuf>().canonicalize().ok()?.join(after.iter().collect::<PathBuf>()))
+}
+/// The folder that we are in, by the way that somebody has taken there. If that goes through a link, only the shell still knows it.
+fn here() -> PathBuf {
+    let here = current_dir().unwrap_or_default();
+    let shell = PathBuf::from(var_os("PWD").unwrap_or_default());
+    let is_here = shell.is_absolute() && shell.canonicalize().is_ok_and(|s| here.canonicalize().is_ok_and(|h| s == h));
+    if is_here { shell } else { here }
 }
 /// Whether there is a file that is called exactly like this. Some disks do not care about small and capital letters, and the game
 /// would only work there.

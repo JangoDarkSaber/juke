@@ -6,6 +6,7 @@ use crate::names::{Names, Read, Scopes, settle};
 use crate::room::with_room;
 use crate::syntax::{At, Error, Res, Text, Thing, Top, fail, file, used};
 use std::collections::BTreeMap;
+use std::env::{current_dir, var_os};
 use std::path::{Component, Path, PathBuf, absolute};
 
 /// The files of a game, each with its name and its text: `enemies.jk`, `enemies/wolf.jk` if it is in a folder, or
@@ -52,20 +53,37 @@ impl Files {
 /// The folder that all files of a game are looked for in, and what its main file is called from there. That is the folder that it
 /// is in. But somebody can also look at a library by itself, and it has to find the same others as in a game. So if that is the
 /// folder of one, as for `libraries/weather/main.jk`, it is the one around `libraries`.
+///
+/// The plugin for Bevy only knows the C interface, so it has the same once more. Its tests compare what both find.
 pub fn place(main: &Path) -> (PathBuf, String) {
     let folder = main.parent().unwrap_or(Path::new(""));
     let name = main.file_name().unwrap_or_default().to_string_lossy();
-    // `main.jk` does not say which folder that is, and neither does `../main.jk`
-    let goes_up = folder.components().any(|c| c == Component::ParentDir);
-    let full = if goes_up { folder.canonicalize() } else { absolute(Path::new(".").join(folder)) };
-    let library = full.ok().and_then(|f| {
-        let is_one = f.parent()?.file_name()? == FOLDER.trim_end_matches('/');
-        is_one.then(|| f.file_name()?.to_str().map(Into::<String>::into))?
+    let in_library = way_to(folder).and_then(|way| {
+        let library = way.file_name()?.to_str()?;
+        // two names go away. If `..` stood behind them instead, it would go by where a link leads to
+        let is_written = folder.ends_with(Path::new("libraries").join(library));
+        let root = if is_written { folder } else { &way }.parent()?.parent()?;
+        way.parent()?.ends_with("libraries").then(|| (root.into(), format!("{FOLDER}{library}/{name}")))
     });
-    let Some(library) = library else { return (folder.into(), name.into()) };
-    let up = |f: &Path| f.file_name().and(f.parent().map(Path::to_path_buf));
-    let around = up(folder).and_then(|f| up(&f)).unwrap_or_else(|| folder.join("../.."));
-    (around, format!("{FOLDER}{library}/{name}"))
+    in_library.unwrap_or_else(|| (folder.into(), name.into()))
+}
+/// The whole way to a folder, as somebody has written it. A library can be a link to a folder somewhere else, and then it counts
+/// where the link is. Around the other folder, there can be other libraries. Only `..` goes by where a link leads to, so what stands
+/// before one has to be looked up.
+fn way_to(folder: &Path) -> Option<PathBuf> {
+    let way = absolute(here().join(folder)).ok()?;
+    let all: Vec<Component> = way.components().collect();
+    let Some(up) = all.iter().rposition(|c| *c == Component::ParentDir) else { return Some(way) };
+    let (before, after) = all.split_at(up + 1);
+    Some(before.iter().collect::<PathBuf>().canonicalize().ok()?.join(after.iter().collect::<PathBuf>()))
+}
+/// The folder that we are in, by the way that somebody has taken there. If that goes through a link, the system only says where it
+/// leads to, but the shell still knows the way. It can also speak of another folder, if somebody else has started us.
+fn here() -> PathBuf {
+    let here = current_dir().unwrap_or_default();
+    let shell = PathBuf::from(var_os("PWD").unwrap_or_default());
+    let is_here = shell.is_absolute() && shell.canonicalize().is_ok_and(|s| here.canonicalize().is_ok_and(|h| s == h));
+    if is_here { shell } else { here }
 }
 /// The files that this one names with `use`, such as `enemies.jk`. This is for whoever has to find them before the game can be
 /// compiled, so it also works if there is a mistake somewhere else in the file.

@@ -802,6 +802,41 @@ fn one_more_library_can_change_who_acts_first() {
     assert_eq!(turns(&do_what_it_says(&inside("    hail: Hail?\n"), true)), turns(&inside("")))
 }
 
+/// The main file of a game can be in a library itself: a small game that shows what the library can do, also what is inside. A host
+/// that compiles it finds every file again by the name that it has given to it.
+#[test]
+fn the_main_file_can_be_in_a_library() {
+    let f = files(&[
+        (
+            "libraries/weather/demo.jk",
+            "use clouds\nuse library wind\nobject Demo {
+    sky: Sky
+    wind: Wind
+    on update {
+        if sky.more() + wind.more() == 3 { cue(\"both\") }
+    }
+}
+",
+        ),
+        (
+            "libraries/weather/clouds.jk",
+            "part Sky {\n    n = 0\n    function more() {\n        n += 1\n        return n\n    }\n}\n",
+        ),
+        (
+            "libraries/wind/main.jk",
+            "part Wind {\n    n = 0\n    function more() {\n        n += 2\n        return n\n    }\n}\n",
+        ),
+    ]);
+    let mut w = World::new(&f, Options::default()).unwrap();
+    w.spawn("Demo", "", 0).unwrap();
+    assert!(w.tick(&[]));
+    assert!(matches!(&w.events()[..], [Event::Cue { name, .. }] if name == "both"));
+    let c = juke::c::write(&program(&f), "");
+    let named: BTreeSet<&str> = c.lines().filter_map(|l| l.strip_prefix("#line ")?.split('"').nth(1)).collect();
+    let all = f.0.iter().map(|f| f.0.as_str()).chain(["juke"]);
+    assert_eq!(named, all.collect())
+}
+
 /// A game with a library that needs another one, and everybody in it does something: fields, lists, tuning, and tasks that wait.
 const GARDEN: &str = "use library weather
 object Pumpkin {

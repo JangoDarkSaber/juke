@@ -155,5 +155,40 @@ compiler/names.rs, names::a_second_one_of_the_same_name_can_come_in
 
 Somebody looks at a library by itself, and it only finds what is next to it
 compiler/files.rs, command::a_library_can_be_checked_by_itself
--        is_one.then(|| f.file_name()?.to_str().map(Into::<String>::into))?
-+        (false && is_one).then(|| f.file_name()?.to_str().map(Into::<String>::into))?
+-        way.parent()?.ends_with("libraries").then(|| (root.into(), format!("{FOLDER}{library}/{name}")))
++        way.parent()?.ends_with("nowhere").then(|| (root.into(), format!("{FOLDER}{library}/{name}")))
+
+`..` stands behind a library, also if that is a link to somewhere else
+compiler/files.rs, command::a_library_can_be_a_link
+-        let root = if is_written { folder } else { &way }.parent()?.parent()?;
++        let root = &folder.join("../..");
+
+A link is taken for the folder that it leads to
+compiler/files.rs, command::a_library_can_be_a_link
+-    let way = absolute(here().join(folder)).ok()?;
++    let way = here().join(folder).canonicalize().ok()?;
+
+Nobody asks the shell for the way, if somebody has gone through a link
+compiler/files.rs, command::a_library_can_be_a_link
+-    if is_here { shell } else { here }
++    if is_here && shell == here { shell } else { here }
+
+The shell is believed, whatever folder it speaks of
+compiler/files.rs, command::a_library_can_be_a_link
+-    if is_here { shell } else { here }
++    if is_here || shell.is_absolute() { shell } else { here }
+
+Two names go away that nobody has written
+compiler/files.rs, command::a_library_can_be_checked_by_itself
+-        let is_written = folder.ends_with(Path::new("libraries").join(library));
++        let is_written = !library.is_empty();
+
+A debugger looks for all files of a library next to its main file
+compiler/c.rs, command::a_library_can_be_a_link
+-        Some(_) => place(main).0,
++        Some(_) => main.parent().unwrap_or(Path::new("")).to_path_buf(),
+
+A host that compiles by itself gives the files of a library other names
+compiler/c.rs, libraries::the_main_file_can_be_in_a_library
+-        Some(_) if file.is_empty() => Default::default(),
++        Some(_) if file.is_empty() => main.parent().unwrap_or(Path::new("")).into(),
