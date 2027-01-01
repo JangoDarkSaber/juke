@@ -108,6 +108,15 @@ impl Game {
         out
     }
 }
+/// Gives a file this date. It is also the time at which the file was made then, and nobody can set that on Linux.
+fn set_date(at: &Path, date: SystemTime) {
+    let times = std::fs::FileTimes::new().set_modified(date);
+    #[cfg(target_os = "macos")]
+    let times = std::os::macos::fs::FileTimesExt::set_created(times, date);
+    #[cfg(windows)]
+    let times = std::os::windows::fs::FileTimesExt::set_created(times, date);
+    std::fs::File::options().write(true).open(at).unwrap().set_times(times).unwrap()
+}
 impl Drop for Game {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
@@ -547,8 +556,13 @@ fn the_plugin_finds_the_same_files_as_the_command() {
     for (name, text) in [("main.jk", "use wind\nuse more/gusts\n"), ("Wind.jk", ""), ("More/gusts.jk", "")] {
         std::fs::write(root.join(name), text).unwrap()
     }
-    let found = [juke::Files::read(&root.join("main.jk")).unwrap().0, GameFile::open(&root.join("main.jk")).1.unwrap()];
+    let (mut files, found) = GameFile::open(&root.join("main.jk"));
+    let found = [juke::Files::read(&root.join("main.jk")).unwrap().0, found.unwrap()];
     assert!(found.iter().all(|f| f.len() == 1), "{found:?}");
+    // once one of them has the right name, it is there
+    std::fs::rename(root.join("Wind.jk"), root.join("wind.jk")).unwrap();
+    assert!(files.new_files().is_none(), "it has to look the same twice");
+    assert_eq!(files.new_files().map(|f| f.0.len()), Some(2));
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -717,7 +731,7 @@ fn another_version_can_look_the_same() {
     let root = std::env::temp_dir().join(format!("juke-game-{}-same", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let date = SystemTime::now() - Duration::from_secs(86_400);
-    let age = |path: &Path| std::fs::File::options().write(true).open(path).unwrap().set_modified(date).unwrap();
+    let age = |path: &Path| set_date(path, date);
     let put = |name: &str, text: &str| {
         let path = root.join(name);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -738,7 +752,8 @@ fn another_version_can_look_the_same() {
         for file in ["main.jk", "strong.jk"] {
             let look = |place: &str| std::fs::metadata(root.join(place).join("air").join(file)).unwrap();
             let (this, one) = (look(place), look("one"));
-            assert_eq!((this.modified().unwrap(), this.len()), (one.modified().unwrap(), one.len()))
+            assert_eq!((this.modified().unwrap(), this.len()), (one.modified().unwrap(), one.len()));
+            assert!(cfg!(target_os = "linux") || this.created().unwrap() == one.created().unwrap())
         }
     }
     let near = ["libraries", "one/libraries", "one/air/libraries", "two/air/libraries"];
@@ -828,6 +843,22 @@ object Nest {
     switch("two");
     let (by, said) = next(&mut g);
     assert!(by == [3.0] && said.is_empty());
+    // it is the same while a game is opened
+    for (first, then) in [("one", "two"), ("two", "one")] {
+        for file in [main, strong_jk] {
+            switch(first);
+            let (at, to) = (air.clone(), to(then));
+            let mut is_first = true;
+            let tell = move |name: &str| {
+                if name == file && std::mem::take(&mut is_first) {
+                    linked::unlink(&at);
+                    assert!(linked::link(&to, &at))
+                }
+            };
+            let found = GameFile::open_while(&g.path, Some(Box::new(tell))).1;
+            assert_eq!(found, Some(juke::Files::read(&g.path).unwrap().0), "{first}, and {then} from {file} on")
+        }
+    }
     // it can also go away while it is read. Then the game stays as it is
     let at = air.clone();
     g.while_reading(strong_jk, move || linked::unlink(&at));
@@ -889,8 +920,8 @@ object Nest {
         assert!(files.new_files().is_none(), "once is enough")
     };
     is_taken(2);
-    // many disks give the number of a file that is gone to the next one. Windows even gives it the time at which the other was made
-    for n in if cfg!(windows) { 0..0 } else { 3..8 } {
+    // many disks give the number of a file that is gone to the next one
+    for n in 3..8 {
         std::thread::sleep(Duration::from_millis(15));
         std::fs::remove_file(root.join("two/pool.jk")).unwrap();
         pool("two", n);
@@ -912,7 +943,7 @@ fn whatever_happens_the_files_are_from_one_moment() {
     fn put(at: PathBuf, text: &str, date: SystemTime) {
         let _ = std::fs::remove_file(&at);
         std::fs::write(&at, text).unwrap();
-        std::fs::File::options().write(true).open(&at).unwrap().set_modified(date).unwrap()
+        set_date(&at, date)
     }
     /// The versions of the library. One has a file more, and one names a file that is not there.
     const VERSIONS: [(&str, &str); 5] = [("new", ""), ("one", ""), ("two", ""), ("more", "gusts"), ("less", "waves")];
