@@ -8,7 +8,8 @@ From the text of a game to native code, and a way to run it from Rust. [docs/spe
 | --- | --- | --- |
 | Text to tree | `syntax.rs` | No |
 | Several files to one list of objects and parts. Lines go on counting from one file to the next, and `Lines` says which file a line is in | `files.rs` | No |
-| Whom every name means, what a file knows of the others, what the host calls an object, and who is who in a live edit. After that, only what is private depends on files | `names.rs`, and `names/advice.rs` for what a message proposes if a name is in the way | No |
+| Which library a file is in, which file `use` means, whether one file can use another one at all, and in which order everything counts | `libraries.rs` | No |
+| Whom every name means, what a file knows of the others, what the host calls an object, and who is who in a live edit. After that, only the borders depend on files: what is private, and what is inside of a library | `names.rs`, and `names/advice.rs` for what a message proposes if a name is in the way | No |
 | What the program is called, for recorded games. [identity.md](identity.md) says what makes another program of it | `identity.rs` | No |
 | Names, types, units, who may have left. [The checker](#the-checker) says which file knows what | `check.rs` and the folder `check/` | No |
 | The form in between: every name found, every step in order | `ir.rs` | No |
@@ -36,7 +37,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 
 | File | What it knows |
 | --- | --- |
-| `types.rs` | What a value is, with its unit. What a message calls it, and what fits where. And whether the code in a line may use something of somebody else, or if that is private in another file: `may_use` is the one place that every way to a field, a function or a task goes through |
+| `types.rs` | What a value is, with its unit. What a message calls it, and what fits where. And whether the code in a line may use something of somebody else, or if that is private in another file or inside of a library: `may_use` is the one place that every way to a field, a function or a task goes through |
 | `places.rs` | Where the values of an object and its parts are kept, and what is in there first |
 | `library.rs` | What Juke brings with it: the fields and functions of `Body` and the others, what vectors and lists can do, and functions such as `min` |
 | `here.rs` | Who is certain to be there, and what a call or another turn of a loop takes away |
@@ -62,7 +63,7 @@ Inside of the C that is generated, names still begin with `v` or `V`, as in `v_k
 
 `Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag` are part of the compiler and the runtime, about 350 lines together. `check/library.rs` knows their fields and their functions, `c.rs` writes them down, and `juke_rt.c` has effects (`add_effect`, `amount`) and movement (`move_bodies`).
 
-Once Juke has modules, a standard library can be written in Juke. It would get a folder `library/` next to this one, and the compiler would contain its text, as it contains the runtime now. Then only what needs C stays here.
+Now that games can use [libraries](../docs/specification.md#libraries), a standard library can be written in Juke. It would get a folder `library/` next to this one, and the compiler would contain its text, as it contains the runtime now. Then only what needs C stays here.
 
 ## Testing it
 
@@ -72,7 +73,8 @@ Once Juke has modules, a standard library can be written in Juke. It would get a
 - `tests/identity.rs` has programs whose bytes and numbers never change, and reads the bytes back. It also changes programs in thousands of small ways, to see that whatever makes a difference makes another number. `tests/lines.rs` puts comments, blank lines and spaces wherever they can be, also while tasks are running, to see that nobody notices and that messages name the right lines.
 - `tests/files.rs` divides games at random into several files, and gives things in different files the same name. Everything about the game has to stay the same. `tests/names.rs` edits running games in every way that could take one for the other. `tests/who.rs` makes thousands of random edits, one after the other, and knows by itself who is who.
 - `tests/private.rs` tries everything that code can do with something private of another file. It also hides names in real games and in random ones, where it is known from somewhere else who uses them, and while a game runs. The recorded games are played with hidden names as well.
-- `tests/advice.rs` does what the messages about names propose, also in thousands of random games. After each step, every name has to mean who it did, and everybody has to act in the same order, unless the message has said what changes. Whatever it says about that has to be true.
+- `tests/libraries.rs` makes random games with libraries that use each other, and holds each against the specification and against the same game without any library. It also tries to get over the border in every way that there is, and edits libraries while a game runs.
+- `tests/advice.rs` does what the messages about names propose, also in thousands of random games, with libraries and without. After each step, every name has to mean who it did, and everybody has to act in the same order, unless the message has said what changes. Whatever it says about that has to be true.
 - `tests/facts.rs` says what the facts of small programs have to be, and plays random functions that call each other. The model holds everything that it does against the facts, here and in every other test that uses it.
 - `tests/shortcuts.rs`, `tests/many.rs` and `tests/near.rs` play games with the shortcuts and without, and try everything that could make one wrong. With `Speed::Check`, compiled code looks at every shortcut whether it leads to the right place, and ends the program if not.
 - `tests/planted.rs` makes mistakes in the compiler on purpose, one at a time, and says which of them no test has noticed. The mistakes are in `tests/planted`.

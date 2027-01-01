@@ -3,10 +3,12 @@
 //! - **Who somebody is:** the file that an object or a part is written in, and its name there. No alias changes that, and live
 //!   edits go by it.
 //! - **What a file calls them:** that name, or the one that this file gives them with `as`. Nobody else knows it.
-//! - **What the host calls an object:** its name, or the one that the main file gives it.
+//! - **What the host calls an object:** its name, or the one that the main file gives it. Before that, the `main.jk` of a library
+//!   says what its objects are called outside.
 //!
-//! What is private in a file is nobody else's business, so other files do not know it at all. The main file can still say what
-//! the host calls a private object, because the host has to tell objects apart. Its code cannot use that name either.
+//! What is private in a file is nobody else's business, and what is inside of a library is that of the library alone. So other
+//! files do not know it at all. The main file can still say what the host calls such an object, because the host has to tell
+//! objects apart. Its code cannot use that name either.
 //!
 //! Here, everybody gets a name that is there once, such as `Health#3`, and nothing after this knows another one. Nobody can
 //! write that. So nobody is taken for somebody else, and a message can use the names of the file that it is about.
@@ -15,6 +17,7 @@
 use crate::check::is_taken;
 use crate::files::Uses;
 use crate::identity;
+use crate::libraries::{Step, can_use, main_of, needs_this, of, opens, who_uses_whom};
 use crate::syntax::{Alias, At, Ex, Expr, Name, Over, Res, St, Stmt, Thing, fail};
 use crate::world::Refusal;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
@@ -22,7 +25,7 @@ use std::fmt::{Display, Formatter};
 use std::sync::Arc;
 
 mod advice;
-use advice::{another, code_says, then_it_means, with_another};
+use advice::{Game, code_says, then_it_means};
 
 /// Who somebody is.
 #[derive(Clone, PartialEq, Eq, PartialOrd, Ord, Debug)]
@@ -101,35 +104,48 @@ pub(crate) struct Read<'f> {
     /// Its name with and without `.jk`.
     pub file: &'f str,
     pub path: &'f str,
+    /// Where it begins.
+    pub first: At,
     pub named: Vec<(Name, At)>,
     pub aliases: Vec<Alias>,
     /// Files are known by their places among all of them.
     pub uses: Uses,
+    pub steps: Vec<Step>,
 }
 /// Whom a name in a file can mean, by their places among all.
 enum Found {
     One(usize),
     /// Several files that this one uses have that name. They are in the order in which it uses them.
     Several(Vec<usize>),
-    /// What the main file calls a private object of another file. That is only for the host, and code cannot use it.
+    /// What the main file calls an object of another file that its code cannot use. That is only for the host.
     Host(usize),
 }
+/// What somebody is called, and where that is said.
+type Called = (Name, At);
 /// What each file calls whom.
 pub(crate) struct Scopes {
     ids: Vec<Id>,
     knows: Vec<BTreeMap<Name, Found>>,
-    aliases: Vec<BTreeMap<usize, Name>>,
+    aliases: Vec<BTreeMap<usize, Called>>,
+    /// What everybody is called outside of their library. That is their own name, unless the library says something else.
+    outside: Vec<Called>,
 }
 
-/// Finds out whom every name means. After that, everybody has the same name everywhere. `home` has the file of each.
-pub(crate) fn settle(read: &[Read], home: &[usize], tree: &mut [Thing]) -> Res<(Names, Scopes)> {
+/// Finds out whom every name means. After that, everybody has the same name everywhere. `home` has the file of each. If this is
+/// no game yet, it can be a library by itself, and then the main file of a game is still to come.
+pub(crate) fn settle(read: &[Read], home: &[usize], tree: &mut [Thing], is_game: bool) -> Res<(Names, Scopes)> {
     let scopes = look_up(read, home, tree)?;
-    every_name_is_clear(read, home, tree, &scopes)?;
-    let given = name_for_the_host(read, home, tree, &scopes)?;
+    every_name_is_clear(&Game { read, home, tree, scopes: &scopes })?;
+    nobody_shares_a_name_outside(&Game { read, home, tree, scopes: &scopes })?;
+    let given = name_for_the_host(&Game { read, home, tree, scopes: &scopes }, is_game)?;
+    tree.iter_mut().zip(&given).for_each(|(t, called)| t.called = called.0.clone());
     rename(home, tree, &scopes);
-    let one = |((t, id), at): ((&Thing, &Id), At)| {
-        let (id, called) = (id.clone(), (t.called.clone(), at));
-        Somebody { id, is_object: !t.is_part, at: t.at, called, written: identity::apart(t) }
+    let one = |((t, id), called): ((&Thing, &Id), Called)| Somebody {
+        id: id.clone(),
+        is_object: !t.is_part,
+        at: t.at,
+        called,
+        written: identity::apart(t),
     };
     let all = tree.iter().zip(&scopes.ids).zip(given).map(one).collect();
     Ok((Names { all, ..Default::default() }, scopes))
@@ -140,94 +156,123 @@ fn by_name<'a>(all: impl Iterator<Item = &'a Id>) -> BTreeMap<&'a Name, Vec<usiz
     all.enumerate().for_each(|(i, id)| out.entry(&id.name).or_default().push(i));
     out
 }
-/// What each file calls whom: first what it says itself, and then what is public in the files that it uses.
+/// What is in each file by itself.
+type Own = Vec<BTreeMap<Name, usize>>;
+/// What each file calls whom.
 fn look_up(read: &[Read], home: &[usize], tree: &[Thing]) -> Res<Scopes> {
     let has_files = read.len() > 1 || read.iter().any(|r| !r.file.is_empty());
     let file = |f: usize| has_files.then(|| read[f].file.into());
     let ids = tree.iter().zip(home).map(|(t, f)| Id { file: file(*f), name: t.name.clone() });
-    let mut all = Scopes { ids: ids.collect(), knows: vec![], aliases: vec![] };
-    let mut own: Vec<BTreeMap<Name, usize>> = vec![BTreeMap::new(); read.len()];
+    let mut all = Scopes {
+        ids: ids.collect(),
+        knows: read.iter().map(|_| BTreeMap::new()).collect(),
+        aliases: vec![BTreeMap::new(); read.len()],
+        outside: tree.iter().map(|t| (t.name.clone(), t.at)).collect(),
+    };
+    let mut own: Own = vec![BTreeMap::new(); read.len()];
     for (i, t) in tree.iter().enumerate() {
         // if there are two in one file, both get the name of the first one, and the checker finds them
         own[home[i]].entry(t.name.clone()).or_insert(i);
     }
-    for (f, r) in read.iter().enumerate() {
-        let (mut says, mut aliases) = (own[f].clone(), BTreeMap::new());
-        let file_of = |a: &Alias| read.iter().position(|o| *o.path == *a.of).expect("a file that was read");
-        let is_for_code = |i: usize| home[i] == f || !tree[i].is_private;
-        for alias @ Alias { from: (from, from_at), to: (to, at), .. } in &r.aliases {
-            let of = file_of(alias);
-            let Some(i) = own[of].get(from).copied() else {
-                return fail(format!("there is no {from} in {}", read[of].file), *from_at);
-            };
-            if tree[i].is_private && (f > 0 || tree[i].is_part) {
-                let host = if tree[i].is_part { "" } else { ". The main file can say what the host calls it" };
-                return fail(private_in(from, read[of].file) + host, *from_at);
-            }
-            if let Some(name) = aliases.insert(i, to.clone()) {
-                return fail(format!("{} already has another name in this file: {name}", all.ids[i]), *at);
-            }
-            let (mut who, mut other, mut at) = (i, says.insert(to.clone(), i), *at);
-            // If only the other one is private, that one gets another name, because code here can only mean this one
-            if let Some(o) = other.filter(|o| home[*o] != f && tree[*o].is_private && !tree[i].is_private) {
-                at = r.aliases.iter().find(|a| a.to.0 == *to).expect("where it got its name").to.1;
-                (who, other) = (o, Some(i))
-            }
-            let why = match other {
-                Some(o) if home[o] == f => {
-                    format!("there is {} {to} in this file", if tree[o].is_part { "a part" } else { "an object" })
-                }
-                Some(o) => format!("{to} is {} in this file", all.ids[o]),
-                None if is_taken(to) => format!("{to} is something that Juke brings with it"),
-                None => continue,
-            };
-            let (id, how) = (&all.ids[who], another(r, &all.ids, read[home[who]].path, &all.ids[who].name));
-            // If the one that gets another name is private, the code here cannot have meant it. And if more than one is left after
-            // that, the name still means nobody
-            let given = r.aliases.iter().filter(|a| a.to.0 == *to).filter_map(|a| own[file_of(a)].get(&a.from.0));
-            let left = given.chain(own[f].get(to)).filter(|i| **i != who && is_for_code(**i)).count();
-            let then = match other {
-                Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &all.ids[o]),
-                _ => String::new(),
-            };
-            return fail(format!("{why}, so {id} needs another name here, such as {how}{then}"), at);
-        }
-        let mut open: BTreeMap<&Name, Vec<usize>> = BTreeMap::new();
-        let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
-        for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]).filter(|n| is_open(n.1)) {
-            open.entry(name).or_default().push(*i)
-        }
-        let found = |all: Vec<usize>| if let [i] = all[..] { Found::One(i) } else { Found::Several(all) };
-        let mut knows: BTreeMap<Name, Found> = open.into_iter().map(|(name, all)| (name.clone(), found(all))).collect();
-        for (name, i) in says {
-            knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
-        }
-        all.knows.push(knows);
-        all.aliases.push(aliases)
+    // the main file of a game goes by what the `main.jk` of a library calls its objects, so libraries come first
+    let (libraries, others): (Vec<usize>, Vec<usize>) = (0..read.len()).partition(|f| of(read[*f].file).is_some());
+    for &f in &libraries {
+        (all.knows[f], all.aliases[f]) = knows(&Game { read, home, tree, scopes: &all }, &own, f)?
+    }
+    for main in libraries.into_iter().filter(|f| opens(read[*f].file).is_some()) {
+        let is_ours = |i: &usize| !tree[*i].is_part && of(read[home[*i]].file) == of(read[main].file);
+        all.aliases[main].iter().filter(|a| is_ours(a.0)).for_each(|(i, called)| all.outside[*i] = called.clone())
+    }
+    for f in others {
+        (all.knows[f], all.aliases[f]) = knows(&Game { read, home, tree, scopes: &all }, &own, f)?
     }
     Ok(all)
 }
-/// Whoever names somebody has to know who that is.
-fn every_name_is_clear(read: &[Read], home: &[usize], tree: &[Thing], scopes: &Scopes) -> Res<()> {
+/// What this file calls whom: first what it says itself, and then what is public in the files that it uses.
+fn knows(game: &Game, own: &Own, f: usize) -> Res<(BTreeMap<Name, Found>, BTreeMap<usize, Called>)> {
+    let Game { read, home, tree, scopes } = *game;
+    let (r, ids) = (&read[f], &scopes.ids);
+    let (mut says, mut aliases): (_, BTreeMap<usize, Called>) = (own[f].clone(), BTreeMap::new());
+    let file_of = |a: &Alias| read.iter().position(|o| *o.path == *a.of).expect("a file that was read");
+    let is_for_code = |i: usize| home[i] == f || !tree[i].is_private && can_use(r.file, read[home[i]].file);
+    for alias @ Alias { from: (from, from_at), to: (to, at), .. } in &r.aliases {
+        let i = match game.whom(own, f, file_of(alias), from) {
+            Ok(i) => i,
+            Err(why) => return fail(why, *from_at),
+        };
+        if let Some((name, _)) = aliases.insert(i, (to.clone(), *at)) {
+            return fail(format!("{} already has another name in this file: {name}", ids[i]), *at);
+        }
+        let (mut who, mut other, mut at) = (i, says.insert(to.clone(), i), *at);
+        // If code here can only mean this one, and not the other one, that one gets another name
+        if let Some(o) = other.filter(|o| !is_for_code(*o) && is_for_code(i)) {
+            at = r.aliases.iter().find(|a| a.to.0 == *to).expect("where it got its name").to.1;
+            (who, other) = (o, Some(i))
+        }
+        let why = match other {
+            Some(o) if home[o] == f => {
+                format!("there is {} {to} in this file", if tree[o].is_part { "a part" } else { "an object" })
+            }
+            Some(o) => format!("{to} is {} in this file", ids[o]),
+            None if is_taken(to) => format!("{to} is something that Juke brings with it"),
+            None => continue,
+        };
+        let (id, how) = (&ids[who], game.another(f, who));
+        // If code here cannot use the one that gets another name, it cannot have meant that one. And if more than one is left after
+        // that, the name still means nobody
+        let given = r.aliases.iter().filter(|a| a.to.0 == *to).filter_map(|a| own[file_of(a)].get(&a.from.0));
+        let left = given.chain(own[f].get(to)).filter(|i| **i != who && is_for_code(**i)).count();
+        let then = match other {
+            Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &ids[o]),
+            _ => String::new(),
+        };
+        return fail(format!("{why}, so {id} needs another name here, such as {how}{then}"), at);
+    }
+    let mut open: BTreeMap<&Name, Vec<usize>> = BTreeMap::new();
+    let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
+    for (name, i) in r.uses.iter().flat_map(|u| &own[u.0]).filter(|n| is_open(n.1)) {
+        open.entry(name).or_default().push(*i)
+    }
+    let found = |all: Vec<usize>| if let [i] = all[..] { Found::One(i) } else { Found::Several(all) };
+    let mut knows: BTreeMap<Name, Found> = open.into_iter().map(|(name, all)| (name.clone(), found(all))).collect();
+    for (name, i) in says {
+        knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
+    }
+    Ok((knows, aliases))
+}
+/// Whoever names somebody has to know who that is. Files that decide the order come before those that they decide about. So a
+/// message that proposes something for one of them can rely on the names in there.
+fn every_name_is_clear(game: &Game) -> Res<()> {
+    let Game { read, home, tree, scopes } = *game;
     let anywhere = by_name(scopes.ids.iter());
-    let hidden = |i: usize| private_in(&scopes.ids[i].name, read[home[i]].file);
     for (f, r) in read.iter().enumerate() {
         let (knows, aliases) = (&scopes.knows[f], &scopes.aliases[f]);
+        let file = |i: usize| read[home[i]].file;
+        let hidden = |i: usize| only_for(&scopes.ids[i].name, r.file, file(i));
         for (name, at) in &r.named {
-            let all = anywhere.get(name).map_or(&[][..], |a| a);
-            let there: Vec<usize> = all.iter().copied().filter(|i| !tree[*i].is_private).collect();
+            let all = match (knows.get(name), anywhere.get(name)) {
+                (Some(Found::One(_)), _) => continue,
+                (_, all) => all.map_or(&[][..], |a| a),
+            };
+            let is_open = |i: &usize| !tree[*i].is_private && can_use(r.file, file(*i));
+            let goes_round = |i: &usize| needs_this(read, r.file, file(*i));
+            let (round, there): (Vec<usize>, Vec<usize>) =
+                all.iter().copied().filter(is_open).partition(|i| goes_round(i).is_some());
             let why = match (knows.get(name), &there[..]) {
                 (Some(Found::One(_)), _) => continue,
                 (Some(Found::Host(i)), _) => format!("{name} is only a name for the host. {}", hidden(*i)),
                 // one in a file that this one uses is more likely to be meant
-                (None, []) => match all.iter().find(|i| r.uses.iter().any(|u| u.0 == home[**i])).or(all.first()) {
-                    Some(i) => hidden(*i),
-                    None => continue,
+                (None, []) => match (&round[..], all.iter().find(|i| game.uses(f, **i)).or(all.first())) {
+                    ([i, ..], _) => {
+                        let way = goes_round(i).map_or(String::new(), |way| who_uses_whom(&way));
+                        format!("{name} is in {}, and {way}. Libraries cannot use each other in a circle", file(*i))
+                    }
+                    (_, Some(i)) => hidden(*i),
+                    _ => continue,
                 },
                 (Some(Found::Several(here)), _) => {
-                    let files: Vec<&str> = here.iter().map(|i| read[home[*i]].file).collect();
-                    let last = here.last().expect("there are several");
-                    let how = with_another(r, &scopes.ids, read[home[*last]].path, name);
+                    let files: Vec<&str> = here.iter().map(|i| file(*i)).collect();
+                    let how = game.with_another(f, *here.last().expect("there are several"));
                     let (who, then) = match here[..] {
                         [first, _] => ("one", then_it_means(name, &scopes.ids[first])),
                         // after this line, more than one is left, and the name still means nobody
@@ -237,13 +282,12 @@ fn every_name_is_clear(read: &[Read], home: &[usize], tree: &[Thing], scopes: &S
                     format!("{name} is in {all}. Give {who} of them another name, as in {how}{then}")
                 }
                 (None, [i, ..]) if aliases.contains_key(i) => {
-                    format!("{} is called {} in this file", scopes.ids[*i], aliases[i])
+                    format!("{} is called {} in this file", scopes.ids[*i], aliases[i].0)
                 }
                 (None, [i, ..]) => {
                     let files: Vec<String> = there.iter().map(|i| format!("{}.jk", read[home[*i]].path)).collect();
                     let it = if there.len() > 1 { "the first one" } else { "it" };
-                    let how = advice::Game { read, home, tree, scopes }.use_it(f, home[*i], name, it);
-                    format!("{name} is in {}. {how}", files.join(" and in "))
+                    format!("{name} is in {}. {}", files.join(" and in "), game.use_it(f, home[*i], name, it))
                 }
             };
             return fail(why, *at);
@@ -251,38 +295,66 @@ fn every_name_is_clear(read: &[Read], home: &[usize], tree: &[Thing], scopes: &S
     }
     Ok(())
 }
-/// Why nobody else can use something: `water` in `crops.jk`, or in the main file if that has no name.
-pub(crate) fn private_in(name: &str, file: &str) -> String {
-    let file = if file.is_empty() { "the main file" } else { file };
-    format!("{name} is private in {file}, so only that file can use it")
+/// Why code in one file cannot use something in another one, as in "`water` is private in `crops.jk`, so only that file can use
+/// it".
+pub(crate) fn only_for(name: &str, from: &str, file: &str) -> String {
+    let place = if file.is_empty() { "the main file" } else { file };
+    match of(file) {
+        _ if can_use(from, file) => format!("{name} is private in {place}, so only that file can use it"),
+        Some(library) => format!("{name} is inside of the library {library}, so only that library can use it"),
+        None => format!("{name} is in {place}, and a library cannot use files of the game"),
+    }
 }
-/// Finds out what the host calls everybody, and gives back where the game says so. The host has to tell objects apart, so nobody
-/// can have the name of another one. It never hears of parts. But the number of the program has to say which of them is meant,
-/// so one whose name is taken gets a number behind it.
-fn name_for_the_host(read: &[Read], home: &[usize], tree: &mut [Thing], scopes: &Scopes) -> Res<Vec<At>> {
-    let main = scopes.aliases.first();
-    let mut taken: BTreeMap<Name, usize> = BTreeMap::new();
-    for i in (0..tree.len()).filter(|i| !tree[*i].is_part).collect::<Vec<_>>() {
-        let name = main.and_then(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
-        if let Some(other) = taken.insert(name.clone(), i).filter(|o| scopes.ids[*o] != scopes.ids[i]) {
-            let (why, at) = advice::Game { read, home, tree, scopes }.both_would_be(&name, [other, i]);
+/// A host hears of every object in a library, also of those that are inside, and it has to tell them apart. So each of them has a
+/// name of its own, next to what others can use in `main.jk`. Then the main file of a game can name each of them. If a library
+/// does not do that, it is wrong in every game.
+fn nobody_shares_a_name_outside(game: &Game) -> Res<()> {
+    let Game { read, home, tree, scopes } = *game;
+    let mains: BTreeMap<&str, usize> = (0..read.len()).filter_map(|f| Some((opens(read[f].file)?, f))).collect();
+    let is_open = |i: &usize| tree[*i].is_part && !tree[*i].is_private && opens(read[home[*i]].file).is_some();
+    let name = |i: usize| (of(read[home[i]].file), &scopes.outside[i].0);
+    let mut taken: BTreeMap<(Option<&str>, &Name), usize> =
+        (0..tree.len()).filter(is_open).map(|i| (name(i), i)).collect();
+    for i in (0..tree.len()).filter(|i| !tree[*i].is_part) {
+        // whoever looks at another file of a library by itself can do so without its `main.jk`
+        let Some(main) = name(i).0.and_then(|library| mains.get(library)) else { continue };
+        let other = taken.insert(name(i), i);
+        if let Some(other) = other.filter(|o| scopes.ids[*o] != scopes.ids[i]) {
+            let (why, at) = game.both_would_be(*main, true, name(i).1, [other, i]);
             return fail(why, at);
         }
-        tree[i].called = name
     }
-    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
-        let mut n = 1;
-        while taken.contains_key(&t.called) {
-            n += 1;
-            t.called = format!("{} {n}", t.name).into()
+    Ok(())
+}
+/// Finds out what the host calls everybody, and where the game says so. The host has to tell objects apart, so nobody can have the
+/// name of another one. It never hears of parts. But the number of the program has to say which of them is meant, so one whose name
+/// is taken gets a number behind it.
+fn name_for_the_host(game: &Game, is_game: bool) -> Res<Vec<Called>> {
+    let Game { read, home, tree, scopes } = *game;
+    let (mut all, mut taken): (_, BTreeMap<Name, usize>) = (scopes.outside.clone(), BTreeMap::new());
+    let library = |i: usize| of(read[home[i]].file);
+    // Nobody but the main file of a game can tell apart what comes from different libraries. So that is no mistake of a library
+    let is_for_a_game = |i: usize, o: usize| !is_game && of(read[0].file).is_some() && library(i) != library(o);
+    for i in (0..tree.len()).filter(|i| !tree[*i].is_part) {
+        if let Some(called) = scopes.aliases.first().and_then(|main| main.get(&i)) {
+            all[i] = called.clone()
         }
-        taken.insert(t.called.clone(), i);
+        let other = taken.insert(all[i].0.clone(), i);
+        if let Some(other) = other.filter(|o| scopes.ids[*o] != scopes.ids[i] && !is_for_a_game(i, *o)) {
+            let (why, at) = game.both_would_be(0, false, &all[i].0, [other, i]);
+            return fail(why, at);
+        }
     }
-    let given = |t: &Thing| {
-        let alias = read[0].aliases.iter().find(|a| !t.is_part && a.to.0 == t.called);
-        alias.map_or(t.at, |a| a.to.1)
-    };
-    Ok(tree.iter().map(given).collect())
+    for (i, t) in tree.iter().enumerate().filter(|t| t.1.is_part) {
+        let (mut name, mut n) = (t.name.clone(), 1);
+        while taken.contains_key(&name) {
+            n += 1;
+            name = format!("{} {n}", t.name).into()
+        }
+        taken.insert(name.clone(), i);
+        all[i] = (name, t.at)
+    }
+    Ok(all)
 }
 /// Gives everybody a name that is there once, wherever they are named.
 fn rename(home: &[usize], tree: &mut [Thing], scopes: &Scopes) {
@@ -411,7 +483,7 @@ impl Scopes {
         let id = &self.ids[i];
         let has_it_alone = || self.ids.iter().filter(|o| o.name == id.name).count() == 1;
         match (self.aliases[file].get(&i), self.knows[file].get(&id.name)) {
-            (Some(name), _) => name.to_string(),
+            (Some((name, _)), _) => name.to_string(),
             (_, Some(Found::One(k))) if *k == i => id.name.to_string(),
             // this file does not know them, and nobody else could be meant
             (_, None) if has_it_alone() => id.name.to_string(),
@@ -458,8 +530,9 @@ impl Names {
     ///   nobody else may ever have had it. It does not help if everything is as it was: another one can look the same, and there
     ///   is no file to tell the two apart.
     ///
-    /// Gives back whoever has moved and is not the same any more.
-    fn who(&self, new: &Names, past: &Past) -> Result<Vec<usize>, (usize, usize)> {
+    /// Gives back whoever has moved and is not the same any more. If nobody can be certain of that, because of somebody whom that one
+    /// names, that is the last one.
+    fn who(&self, new: &Names, past: &Past) -> Result<Vec<usize>, (usize, usize, Option<usize>)> {
         let (before, now) = (by_name(self.all.iter().map(|s| &s.id)), by_name(new.all.iter().map(|s| &s.id)));
         let ever = by_name(past.last.iter());
         let (mut who, mut moved, mut back) = (vec![], vec![], vec![]);
@@ -488,7 +561,7 @@ impl Names {
             {
                 Some(*k)
             } else if let Some(i) = from {
-                return Err((i, j));
+                return Err((i, j, None));
             } else {
                 None
             })
@@ -498,15 +571,26 @@ impl Names {
         let names = |who: &[Option<usize>], j: usize, whom: &[usize]| {
             new.all[j].written.1.iter().map(|w| who[*w]).eq(whom.iter().map(|k| Some(*k)))
         };
+        // Somebody of the same name, and nobody knows who that is, because several had this name before already. Then it does not
+        // help to do one after the other
+        let unclear = |who: &[Option<usize>], j: usize, whom: &[usize]| {
+            let mut all = new.all[j].written.1.iter().zip(whom);
+            let is_unclear = |(w, k): &(&usize, &usize)| {
+                let name = &new.all[**w].id.name;
+                let had_it = before.get(name).is_some_and(|all| all.len() > 1) && past.last[**k].name == *name;
+                who[**w].is_none() && had_it && !who.contains(&Some(**k))
+            };
+            all.find(is_unclear).map(|(w, _)| *w)
+        };
         while let Some(n) = back.iter().position(|(_, j, whom)| !names(&who, *j, whom)) {
-            let (from, j, _) = back.remove(n);
+            let (from, j, whom) = back.remove(n);
             if let Some(i) = from {
-                return Err((i, j));
+                return Err((i, j, unclear(&who, j, whom)));
             }
             who[j] = None
         }
-        if let Some(changed) = moved.into_iter().find(|(i, j)| !names(&who, *j, &self.whom(*i))) {
-            return Err(changed);
+        if let Some((i, j)) = moved.into_iter().find(|(i, j)| !names(&who, *j, &self.whom(*i))) {
+            return Err((i, j, unclear(&who, j, &self.whom(i))));
         }
         let mut next = past.last.len()..;
         Ok(who.into_iter().map(|k| k.or_else(|| next.next()).expect("there is no last number")).collect())
@@ -529,11 +613,19 @@ impl Names {
         };
         let who = match self.who(new, past) {
             Ok(who) => who,
-            Err((i, j)) => {
+            Err((i, j, unclear)) => {
                 let (was, s) = (&past.last[self.who[i]], &new.all[j]);
-                let why = format!("{was} has become {}, and is not the same any more", s.id);
-                let how = "Save the move by itself first, and the change after that";
-                return refuse(&was.name, s.at, format!("{why}. {how}"));
+                let (why, how) = match unclear {
+                    Some(w) => {
+                        let how = "Several have had that name, so it is not certain that this is still the same one";
+                        (format!("names {}", new.all[w].id.name), how)
+                    }
+                    None => {
+                        let how = "Save the move by itself first, and the change after that";
+                        ("is not the same any more".into(), how)
+                    }
+                };
+                return refuse(&was.name, s.at, format!("{was} has become {}, and {why}. {how}", s.id));
             }
         };
         for (j, Somebody { id, called: (called, at), .. }) in new.objects() {

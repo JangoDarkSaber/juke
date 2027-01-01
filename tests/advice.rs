@@ -7,8 +7,10 @@ use std::collections::BTreeMap;
 
 mod divide;
 mod follow;
+mod rules;
 use divide::Rng;
 use follow::do_what_it_says;
+use rules::{Who, can_mean, in_order, library};
 
 fn files(all: &[(&str, &str)]) -> Files {
     Files(all.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect())
@@ -627,80 +629,12 @@ fn a_proposed_name_is_new() {
     program(&do_what_it_says(&f, false));
 }
 
-/// Everybody in a game in the order that the specification describes, read from the text and round by round: file, name, and whether
-/// it is an object. This is not how the compiler does it.
-fn in_order(f: &Files) -> Vec<(String, String, bool)> {
-    let text = |file: &str| f.0.iter().find(|t| t.0 == file).map(|t| t.1.lines().collect::<Vec<_>>()).unwrap();
-    let named = |line: &&str| line.strip_prefix("use ").map(|l| format!("{}.jk", l.split(' ').next().unwrap()));
-    let thing = |file: &str, line: &&str| {
-        let line = line.strip_prefix("private ").unwrap_or(line);
-        let name = |l: &str| l.split(' ').next().unwrap().to_string();
-        let object = line.strip_prefix("object ").map(|l| (file.to_string(), name(l), true));
-        object.or(line.strip_prefix("part ").map(|l| (file.to_string(), name(l), false)))
-    };
-    let all_in = |file: &String| text(file).iter().filter_map(|l| thing(file, l)).collect::<Vec<_>>();
-    let main = f.0[0].0.clone();
-    let (mut all, mut round, mut seen) = (vec![], vec![], vec![main.clone()]);
-    for line in text(&main) {
-        all.extend(thing(&main, &line));
-        if let Some(file) = named(&line) {
-            all.extend(all_in(&file));
-            seen.push(file.clone());
-            round.push(file)
-        }
-    }
-    while !round.is_empty() {
-        let next = std::mem::take(&mut round);
-        for file in next.iter().flat_map(|f| text(f).iter().filter_map(named).collect::<Vec<_>>()) {
-            if !seen.contains(&file) {
-                all.extend(all_in(&file));
-                seen.push(file.clone());
-                round.push(file)
-            }
-        }
-    }
-    all
-}
-
-/// Everything in a file, read from the text: the name, and whether it is private.
-fn things_in(f: &Files, file: &str) -> Vec<(String, bool)> {
-    let text = &f.0.iter().find(|t| t.0 == file).unwrap().1;
-    let thing = |line: &str| {
-        let open = line.strip_prefix("private ").unwrap_or(line);
-        let name = ["object ", "part "].iter().find_map(|word| open.strip_prefix(word))?;
-        Some((name.split(' ').next().unwrap().to_string(), open != line))
-    };
-    text.lines().filter_map(thing).collect()
-}
-/// Everybody whom a name can mean in the code of a file, as the specification says it, with file and own name. What the file says
-/// itself comes first: what is in there, and the names that it gives to others. After that comes what is public in the files that
-/// it uses. What the main file calls something private is only for the host, and in the way of everybody else.
-fn can_mean(f: &Files, file: &str, name: &str) -> Vec<(String, String)> {
-    let own = things_in(f, file).into_iter().filter(|t| t.0 == name);
-    let mut here: Vec<(String, String)> = own.map(|t| (file.to_string(), t.0)).collect();
-    let (mut used, mut is_for_the_host) = (vec![], false);
-    let text = &f.0.iter().find(|t| t.0 == file).unwrap().1;
-    for line in text.lines().filter_map(|l| l.strip_prefix("use ")) {
-        let (path, with) = line.split_once(" with ").unwrap_or((line, ""));
-        let given: Vec<(&str, &str)> = with.split(", ").filter_map(|w| w.split_once(" as ")).collect();
-        for (own, is_private) in things_in(f, &format!("{path}.jk")) {
-            let who = (format!("{path}.jk"), own.clone());
-            match given.iter().find(|g| g.0 == own) {
-                Some((_, to)) if *to == name && is_private => is_for_the_host = true,
-                Some((_, to)) if *to == name => here.push(who),
-                None if own == name && !is_private => used.push(who),
-                _ => {}
-            }
-        }
-    }
-    if here.is_empty() && !is_for_the_host { used } else { here }
-}
 /// The names that the code in a file says, in lines that are made for that.
 fn said_in(text: &str) -> Vec<&str> {
     text.lines().filter_map(|l| l.trim().strip_prefix("for each it in all(")?.split(')').next()).collect()
 }
 /// Whom names mean after somebody has done what a message says, as it says it. If that is several, it says that they could.
-fn says(message: &str, keep_the_order: bool) -> BTreeMap<String, Vec<(String, String)>> {
+fn says(message: &str, keep_the_order: bool) -> BTreeMap<String, Vec<Who>> {
     let mut all = BTreeMap::new();
     if let Some((first, _)) = message.split_once(". Write \"use ") {
         // the one that the message is about
@@ -721,7 +655,7 @@ fn says(message: &str, keep_the_order: bool) -> BTreeMap<String, Vec<(String, St
                     let (own, file) = one.split_once(" in ").unwrap();
                     (file.to_string(), if own.starts_with("the one") { name } else { own }.to_string())
                 };
-                let whom: Vec<(String, String)> = who.split(" or ").map(whom).collect();
+                let whom: Vec<Who> = who.split(" or ").map(whom).collect();
                 assert_eq!(could.is_some(), whom.len() > 1, "{message}");
                 all.insert(name.to_string(), whom);
             }
@@ -791,6 +725,127 @@ fn random(rng: &mut Rng) -> Files {
     Files((0..NAMES.len()).map(&mut text).collect())
 }
 
+/// Which files there are in `with_libraries`. Everybody can use what stands next to them, and the `main.jk` of a library that is further
+/// down. In the second one, most of the order is a matter of the library.
+const PLACES: [&[(&str, usize)]; 2] = [
+    &[
+        ("main", 0),
+        ("fire", 0),
+        ("hats", 0),
+        ("libraries/magic/main", 1),
+        ("libraries/magic/dust", 1),
+        ("libraries/magic/more/spell", 1),
+        ("libraries/town/main", 2),
+        ("libraries/town/gate", 2),
+        ("libraries/wind/main", 3),
+        ("libraries/wind/air", 3),
+    ],
+    &[
+        ("main", 0),
+        ("libraries/magic/main", 1),
+        ("libraries/magic/dust", 1),
+        ("libraries/magic/more/spell", 1),
+        ("libraries/magic/more/wand", 1),
+        ("libraries/magic/hats", 1),
+        ("libraries/magic/ring", 1),
+        ("libraries/magic/book", 1),
+        ("libraries/wind/main", 2),
+    ],
+];
+/// The same as `random` with libraries. They use each other, and some are only there because another one needs them.
+fn with_libraries(rng: &mut Rng) -> Files {
+    let places = PLACES[rng.below(2)];
+    let is_main = |f: usize| places[f].0.ends_with("main");
+    let can_name = |f: usize, to: usize| {
+        let (here, there) = (places[f].1, places[to].1);
+        f != to && (here == there || here < there && is_main(to))
+    };
+    let mut all: Vec<(usize, &str, bool, bool)> = vec![];
+    for file in 0..places.len() {
+        for name in ["Spark", "Flame", "Door"] {
+            if rng.below(if file == 0 { 6 } else { 4 }) == 0 {
+                all.push((file, name, rng.below(5) > 1, rng.below(5) == 0))
+            }
+        }
+    }
+    let mut uses: Vec<Vec<usize>> = vec![vec![]; places.len()];
+    for f in 1..places.len() {
+        let there: Vec<usize> = (0..f).filter(|x| can_name(*x, f)).collect();
+        uses[there[rng.below(there.len())]].push(f)
+    }
+    for f in 0..places.len() {
+        let mut more: Vec<usize> = (1..places.len()).filter(|to| can_name(f, *to) && !uses[f].contains(to)).collect();
+        for _ in 0..rng.below(if is_main(f) { 2 } else { 3 }).min(more.len()) {
+            uses[f].push(more.remove(rng.below(more.len())))
+        }
+    }
+    const SAID: [&str; 7] = ["Spark", "Flame", "Door", "Ember", "Gate", "DustSpark", "MagicDoor"];
+    // what the `main.jk` of a library calls the objects in there. The main file of the game goes by that
+    let mut outside: BTreeMap<usize, &str> = BTreeMap::new();
+    let mut texts = vec![String::new(); places.len()];
+    for f in (0..places.len()).rev() {
+        let mut lines = vec![];
+        for to in &uses[f] {
+            let mut with: Vec<(&str, &str)> = vec![];
+            for (i, (file, name, is_object, is_private)) in all.iter().enumerate() {
+                let is_next_door = places[f].1 == places[*to].1;
+                let name = if is_next_door || file == to { *name } else { outside.get(&i).copied().unwrap_or(name) };
+                // code can use it, or a main file says what others call it
+                let can_be = if file == to {
+                    !is_private || *is_object && (f == 0 || is_next_door && is_main(f))
+                } else {
+                    f == 0 && !is_next_door && places[*file].1 == places[*to].1 && *is_object
+                };
+                if can_be && with.iter().all(|w| w.0 != name) && rng.below(4) == 0 {
+                    let new = SAID[rng.below(SAID.len())];
+                    with.push((name, new));
+                    if f > 0 && is_next_door && is_main(f) {
+                        outside.insert(i, new);
+                    }
+                }
+            }
+            let with: Vec<String> = with.iter().map(|(from, to)| format!("{from} as {to}")).collect();
+            let with = if with.is_empty() { String::new() } else { format!(" with {}", with.join(", ")) };
+            let path = places[*to].0.trim_start_matches("libraries/");
+            lines.push(match path.split_once('/') {
+                Some((_, rest)) if places[f].1 == places[*to].1 => format!("use {rest}{with}\n"),
+                Some((library, _)) => format!("use library {library}{with}\n"),
+                None => format!("use {path}{with}\n"),
+            })
+        }
+        for (i, (_, name, is_object, is_private)) in all.iter().enumerate().filter(|t| t.1.0 == f) {
+            let word =
+                if *is_private { "private " } else { "" }.to_string() + if *is_object { "object" } else { "part" };
+            lines.push(format!("{word} {name} {{\n    left = 1\n    mark_{i} = 1\n}}\n"))
+        }
+        let code: Vec<&str> = SAID.into_iter().filter(|_| rng.below(4) == 0).collect();
+        let code: String =
+            code.iter().map(|n| format!("        for each it in all({n}) {{ n += it.left }}\n")).collect();
+        if f == 0 || !code.is_empty() || lines.is_empty() || rng.below(4) == 0 {
+            lines.push(format!("object Code{f} {{\n    n = 0\n    on update {{\n{code}    }}\n}}\n"))
+        }
+        // from top to bottom, a main file decides the order, and everybody stands somewhere in it
+        while !lines.is_empty() {
+            texts[f] += &lines.remove(rng.below(lines.len()))
+        }
+    }
+    Files(places.iter().zip(texts).map(|(p, text)| (format!("{}.jk", p.0), text)).collect())
+}
+
+#[test]
+fn nothing_else_changes_unless_the_message_says_so() {
+    let count = follow_everything(&random);
+    assert!(count.values().filter(|n| **n > 50).count() >= 11, "{count:?}")
+}
+/// A change in the order of a library is put right in its `main.jk`, and a change between libraries in the main file of the game.
+#[test]
+fn nothing_else_changes_with_libraries_either() {
+    let count = follow_everything(&with_libraries);
+    for what in ["inside of a library", "outside of a library", "a circle", "the order is kept by a library"] {
+        assert!(count[what] > 10, "{what}: {count:?}")
+    }
+    assert!(count.values().filter(|n| **n > 50).count() >= 11, "{count:?}")
+}
 /// Everything that the messages propose is done in random games, one after the other, until they compile. Each time, this looks at
 /// every name that the code of any file says, and at the order, before and after:
 ///
@@ -798,21 +853,21 @@ fn random(rng: &mut Rng) -> Files {
 ///   compile. But what the next messages propose leads back to the same one.
 /// - If nobody knew whom a name means, and now it can only mean one, the message has said whom.
 /// - Everything that the message says about names and about the order is true.
-#[test]
-fn nothing_else_changes_unless_the_message_says_so() {
+fn follow_everything(random: &dyn Fn(&mut Rng) -> Files) -> BTreeMap<&'static str, u32> {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15);
     let mut count: BTreeMap<&str, u32> = BTreeMap::new();
     for _ in 0..std::env::var("GAMES").map_or(2000, |n| n.parse().unwrap()) {
         let first = random(&mut rng);
         let mut game = first.clone();
         // whom a name in a file could only mean at some time
-        let mut meant: BTreeMap<(String, String), (String, String)> = BTreeMap::new();
+        let mut meant: BTreeMap<(String, String), Who> = BTreeMap::new();
         for step in 0.. {
             assert!(step < 200, "this never ends: {first:?}");
             let Err(e) = check(&game) else { break };
             let tell = || format!("step {step}: {e:?}\n{game:?}\n---- at first\n{first:?}");
             let kinds = [
                 ("for the host, ", "for the host"),
+                ("outside of this library, ", "outside of a library"),
                 (" needs another name here, such as ", "one name for two in a file"),
                 (". Give one of them another name, as in ", "two files have it"),
                 (". Give all but one of them another name, as in ", "more files have it"),
@@ -822,8 +877,23 @@ fn nothing_else_changes_unless_the_message_says_so() {
                 // Nothing is proposed, because nobody can have this name here. So the code does not say it any more
                 let text = &mut game.0.iter_mut().find(|t| t.0 == e.file).unwrap().1;
                 let line = text.lines().nth(e.at.line as usize - 1).unwrap().to_string();
-                assert!(line.contains(" in all("), "{e:?}\n{first:?}");
-                *text = text.replacen(&(line + "\n"), "", 1);
+                let new = match line.split_once(" with ") {
+                    None if line.contains(" in all(") => String::new(),
+                    // the library calls somebody something else since then, or there was never anybody of this name for others
+                    Some((path, with)) => {
+                        let at = e.at.col as usize - 1 - path.len() - " with ".len();
+                        let gone = with[at..].split(',').next().unwrap();
+                        let rest: Vec<&str> = with.split(", ").filter(|w| *w != gone).collect();
+                        *count.entry("nobody has that name outside").or_default() += 1;
+                        if rest.is_empty() { format!("{path}\n") } else { format!("{path} with {}\n", rest.join(", ")) }
+                    }
+                    _ => panic!("{e:?}\n{first:?}"),
+                };
+                let border = [(" is inside of the library ", "inside of a library"), (" in a circle", "a circle")];
+                for (_, what) in border.into_iter().filter(|b| e.message.contains(b.0)) {
+                    *count.entry(what).or_default() += 1
+                }
+                *text = text.replacen(&(line + "\n"), &new, 1);
                 continue;
             };
             *count.entry(kind).or_default() += 1;
@@ -872,16 +942,24 @@ fn nothing_else_changes_unless_the_message_says_so() {
             if change.is_none() || keep {
                 assert_eq!(before, after, "{}", tell())
             } else {
+                // from outside, a library is one file
+                let show = |file: &str, other: &str| match library(file) {
+                    Some(l) if library(other) != Some(l) => format!("the library {l}"),
+                    _ => file.to_string(),
+                };
                 let two = |objects: bool| {
                     let [a, b] = [&before, &after].map(|all| all.iter().filter(|t| t.2 || !objects).map(|t| &t.0));
-                    a.zip(b).find(|(a, b)| a != b).map(|(a, b)| (b.clone(), a.clone(), objects))
+                    a.zip(b).find(|(a, b)| a != b).map(|(a, b)| (show(b, a), show(a, b), objects))
                 };
                 assert_eq!(change, two(true).or(two(false)), "{}", tell())
             }
             if let Some((_, _, acts)) = change {
                 let order =
                     [["only another program", "other objects act first"][usize::from(acts)], "the order is kept"];
-                *count.entry(order[usize::from(keep)]).or_default() += 1
+                *count.entry(order[usize::from(keep)]).or_default() += 1;
+                if keep && e.message.contains(" at the end of libraries/") {
+                    *count.entry("the order is kept by a library").or_default() += 1
+                }
             }
             game = next
         }
@@ -916,5 +994,5 @@ fn nothing_else_changes_unless_the_message_says_so() {
         *count.entry("games").or_default() += 1
     }
     println!("{count:#?}");
-    assert!(count.values().filter(|n| **n > 50).count() >= 11, "{count:?}")
+    count
 }

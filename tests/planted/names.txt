@@ -3,49 +3,49 @@
 
 What is in another file comes before what this file says itself
 compiler/names.rs, names::every_file_has_its_own_names
--            knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
-+            knows.entry(name).or_insert(if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
+-        knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
++        knows.entry(name).or_insert(if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
 
 If two files have a name, the first one is taken
 compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
--        let found = |all: Vec<usize>| if let [i] = all[..] { Found::One(i) } else { Found::Several(all) };
-+        let found = |all: Vec<usize>| if all.len() < 99 { Found::One(all[0]) } else { Found::Several(all) };
+-    let found = |all: Vec<usize>| if let [i] = all[..] { Found::One(i) } else { Found::Several(all) };
++    let found = |all: Vec<usize>| if all.len() < 99 { Found::One(all[0]) } else { Found::Several(all) };
 
 Whoever has another name in this file has the old one as well
 compiler/names.rs, names::every_file_has_its_own_names
--        let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
-+        let is_open = |i: &usize| !tree[*i].is_private;
+-    let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
++    let is_open = |i: &usize| !tree[*i].is_private;
 
 The last of two aliases with the same name is taken
 compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
--                Some(o) => format!("{to} is {} in this file", all.ids[o]),
-+                Some(_) => continue,
+-            Some(o) => format!("{to} is {} in this file", ids[o]),
++            Some(_) => continue,
 
 An alias can have the name of a type that Juke brings with it
 compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
--                None if is_taken(to) => format!("{to} is something that Juke brings with it"),
-+                None if is_taken(to) && false => format!("{to} is something that Juke brings with it"),
+-            None if is_taken(to) => format!("{to} is something that Juke brings with it"),
++            None if is_taken(to) && false => format!("{to} is something that Juke brings with it"),
 
 Any file can say what the host calls somebody
 compiler/names.rs, names::every_file_has_its_own_names
--        let name = main.and_then(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
-+        let name = scopes.aliases.iter().find_map(|m| m.get(&i)).unwrap_or(&tree[i].name).clone();
+-        if let Some(called) = scopes.aliases.first().and_then(|main| main.get(&i)) {
++        if let Some(called) = scopes.aliases.iter().find_map(|main| main.get(&i)) {
 
 The host gets two objects with one name
 compiler/names.rs, files::mistakes_say_which_file_they_are_in
--        if let Some(other) = taken.insert(name.clone(), i).filter(|o| scopes.ids[*o] != scopes.ids[i]) {
-+        if let Some(other) = taken.insert(name.clone(), i).filter(|_| false) {
+-        if let Some(other) = other.filter(|o| scopes.ids[*o] != scopes.ids[i] && !is_for_a_game(i, *o)) {
++        if let Some(other) = other.filter(|o| false && !is_for_a_game(i, *o)) {
 
 The number of a program does not say which of two parts is meant
 compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
--            t.called = format!("{} {n}", t.name).into()
+-            name = format!("{} {n}", t.name).into()
 +            break;
 
 A part can have the name of an object in the number of a program
 compiler/names.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
--    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
+-    for (i, t) in tree.iter().enumerate().filter(|t| t.1.is_part) {
 +    taken.clear();
-+    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
++    for (i, t) in tree.iter().enumerate().filter(|t| t.1.is_part) {
 
 The number of a program goes by the own names, so it does not tell two parts apart
 compiler/identity.rs, names::two_of_a_name_make_another_number_and_other_names_do_not
@@ -75,7 +75,7 @@ compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
 
 A message does not say what this file calls somebody
 compiler/names.rs, names::every_collision_says_who_it_is_and_what_to_write
--            (Some(name), _) => name.to_string(),
+-            (Some((name, _)), _) => name.to_string(),
 +            (Some(_), _) => id.name.to_string(),
 
 A message says "a Energy"
@@ -110,8 +110,8 @@ compiler/names.rs, names::whoever_has_a_name_alone_can_move
 
 Whoever moves can name somebody else than before
 compiler/names.rs, names::whoever_has_a_name_alone_can_move
--        if let Some(changed) = moved.into_iter().find(|(i, j)| !names(&who, *j, &self.whom(*i))) {
-+        if let Some(changed) = moved.into_iter().find(|(i, j)| *i == usize::MAX && !names(&who, *j, &self.whom(*i))) {
+-        if let Some((i, j)) = moved.into_iter().find(|(i, j)| !names(&who, *j, &self.whom(*i))) {
++        if let Some((i, j)) = moved.into_iter().find(|(i, j)| *i == usize::MAX && !names(&who, *j, &self.whom(*i))) {
 
 Nobody can move while the game runs
 compiler/names.rs, names::whoever_has_a_name_alone_can_move

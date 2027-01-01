@@ -2,28 +2,28 @@
 
 Whoever a name means is told to give it up
 compiler/names/advice.rs, advice::whoever_a_name_means_keeps_it
--            (means(k), !self.tree[k].is_private, others)
-+            (!means(k), !self.tree[k].is_private, others)
+-            (is_out_of_reach(k), means(k), is_open(k), others)
++            (is_out_of_reach(k), !means(k), is_open(k), others)
 
 It makes no difference who would need more files
 compiler/names/advice.rs, names::every_collision_says_who_it_is_and_what_to_write
--            (means(k), !self.tree[k].is_private, others)
-+            (means(k), !self.tree[k].is_private, others * 0)
+-            (is_out_of_reach(k), means(k), is_open(k), others)
++            (is_out_of_reach(k), means(k), is_open(k), others * 0)
 
 Nobody hears whom a name in the main file means
 compiler/names/advice.rs, advice::whoever_a_name_means_keeps_it
--        if means(stays) && code_says(&self.read[0], name) && !self.tree[who].is_private {
-+        if false && means(stays) && code_says(&self.read[0], name) && !self.tree[who].is_private {
+-        if means(stays) && code_says(r, name) && is_open(who) {
++        if false && means(stays) && code_says(r, name) && is_open(who) {
 
 It is explained although no code says that name
 compiler/names/advice.rs, advice::whoever_a_name_means_keeps_it
--        if means(stays) && code_says(&self.read[0], name) && !self.tree[who].is_private {
-+        if means(stays) && !self.tree[who].is_private {
+-        if means(stays) && code_says(r, name) && is_open(who) {
++        if means(stays) && is_open(who) {
 
 It is explained although the other one is private, so nobody could have meant it
 compiler/names/advice.rs, advice::another_name_can_change_who_acts_first
--        if means(stays) && code_says(&self.read[0], name) && !self.tree[who].is_private {
-+        if means(stays) && code_says(&self.read[0], name) {
+-        if means(stays) && code_says(r, name) && is_open(who) {
++        if means(stays) && code_says(r, name) {
 
 A name is in two files, and nobody hears whom it means after that
 compiler/names.rs, advice::if_nobody_can_know_whom_a_name_means_the_message_says_it
@@ -37,9 +37,9 @@ compiler/names.rs, advice::nothing_else_changes_unless_the_message_says_so
 
 Whoever the name has meant so far gets another one
 compiler/names.rs, advice::nothing_else_changes_unless_the_message_says_so
--                    let last = here.last().expect("there are several");
+-                    let how = game.with_another(f, *here.last().expect("there are several"));
 +                    let here: Vec<usize> = here.iter().rev().copied().collect();
-+                    let last = here.last().expect("there are several");
++                    let how = game.with_another(f, *here.last().expect("there are several"));
 
 A name is in three files, and the message says that it will mean one of them
 compiler/names.rs, advice::as_long_as_several_are_left_a_name_means_nobody
@@ -48,38 +48,38 @@ compiler/names.rs, advice::as_long_as_several_are_left_a_name_means_nobody
 
 A name is in three files, and nobody hears of the third one
 compiler/names.rs, advice::as_long_as_several_are_left_a_name_means_nobody
--                    let files: Vec<&str> = here.iter().map(|i| read[home[*i]].file).collect();
-+                    let files: Vec<&str> = here.iter().take(2).map(|i| read[home[*i]].file).collect();
+-                    let files: Vec<&str> = here.iter().map(|i| file(*i)).collect();
++                    let files: Vec<&str> = here.iter().take(2).map(|i| file(*i)).collect();
 
 A file gives two the same name, and nobody hears whom it means after that
 compiler/names.rs, advice::if_nobody_can_know_whom_a_name_means_the_message_says_it
--                Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &all.ids[o]),
-+                Some(o) if code_says(r, to) && left > 99 => then_it_means(to, &all.ids[o]),
+-            Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &ids[o]),
++            Some(o) if code_says(r, to) && left > 99 => then_it_means(to, &ids[o]),
 
 It is explained there although no code says that name
 compiler/names.rs, advice::if_nobody_can_know_whom_a_name_means_the_message_says_it
--                Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &all.ids[o]),
-+                Some(o) if is_for_code(who) && left == 1 => then_it_means(to, &all.ids[o]),
+-            Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &ids[o]),
++            Some(o) if is_for_code(who) && left == 1 => then_it_means(to, &ids[o]),
 
 It is explained there although the one that gets another name is private
 compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
--                Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &all.ids[o]),
-+                Some(o) if code_says(r, to) && left == 1 => then_it_means(to, &all.ids[o]),
+-            Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &ids[o]),
++            Some(o) if code_says(r, to) && left == 1 => then_it_means(to, &ids[o]),
 
 A file gives three the same name, and the message says that it will mean one of them
 compiler/names.rs, advice::as_long_as_several_are_left_a_name_means_nobody
--                Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &all.ids[o]),
-+                Some(o) if code_says(r, to) && is_for_code(who) && left > 0 => then_it_means(to, &all.ids[o]),
+-            Some(o) if code_says(r, to) && is_for_code(who) && left == 1 => then_it_means(to, &ids[o]),
++            Some(o) if code_says(r, to) && is_for_code(who) && left > 0 => then_it_means(to, &ids[o]),
 
 Something private is taken for one more that the name could mean
 compiler/names.rs, advice::as_long_as_several_are_left_a_name_means_nobody
--            let left = given.chain(own[f].get(to)).filter(|i| **i != who && is_for_code(**i)).count();
-+            let left = given.chain(own[f].get(to)).filter(|i| **i != who).count();
+-        let left = given.chain(own[f].get(to)).filter(|i| **i != who && is_for_code(**i)).count();
++        let left = given.chain(own[f].get(to)).filter(|i| **i != who).count();
 
 What the file has itself is forgotten there
 compiler/names.rs, advice::as_long_as_several_are_left_a_name_means_nobody
--            let left = given.chain(own[f].get(to)).filter(|i| **i != who && is_for_code(**i)).count();
-+            let left = given.filter(|i| **i != who && is_for_code(**i)).count();
+-        let left = given.chain(own[f].get(to)).filter(|i| **i != who && is_for_code(**i)).count();
++        let left = given.filter(|i| **i != who && is_for_code(**i)).count();
 
 If two files have a name, nobody hears which of them is proposed
 compiler/names.rs, advice::one_more_file_can_change_who_acts_first
@@ -87,14 +87,14 @@ compiler/names.rs, advice::one_more_file_can_change_who_acts_first
 +                    let it = if there.is_empty() { "the first one" } else { "it" };
 
 One more file is thought to come before those that are there already
-compiler/names/advice.rs, advice::nothing_else_changes_unless_the_message_says_so
--            for to in self.read[f].uses.iter().map(|u| u.0).chain(more) {
-+            for to in more.into_iter().chain(self.read[f].uses.iter().map(|u| u.0)) {
+compiler/libraries.rs, advice::nothing_else_changes_unless_the_message_says_so
+-        self.read[f].steps.iter().copied().chain(more).map(one).collect()
++        more.into_iter().chain(self.read[f].steps.iter().copied()).map(one).collect()
 
 Nobody hears that the order changes
 compiler/names/advice.rs, advice::another_name_can_change_who_acts_first
--        let Some((before, after, acts)) = self.moves(at, to) else {
-+        let Some((before, after, acts)) = self.moves(at, to).filter(|_| false) else {
+-        let Some((before, after, acts)) = self.moves(f, to) else {
++        let Some((before, after, acts)) = self.moves(f, to).filter(|_| false) else {
 
 It only counts if objects change places
 compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
@@ -108,40 +108,38 @@ compiler/names/advice.rs, advice::another_name_can_change_who_acts_first
 
 A file with nothing in it can move somebody
 compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
--            let now = (0..self.read.len()).filter(has_some);
--            let (a, b) = now.zip(then.iter().copied().filter(has_some)).find(|(a, b)| a != b)?;
-+            let (a, b) = (0..self.read.len()).zip(then.iter().copied()).find(|(a, b)| a != b)?;
-+            _ = has_some;
+-            let counts = |i: &usize| !(objects && self.tree[*i].is_part);
++            let counts = |_: &usize| true;
 
 Only one of the files that have to be named first is said
 compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
--        (1 + self.read[0].uses.len()..to).collect()
-+        (to - 1..to).collect()
+-        rest.take_while(|f| *f != to).collect()
++        rest.take_while(|f| *f != to).take(1).collect()
 
 What the main file has to name for another file is not enough
 compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
--            return format!(". {what}. To keep the order, also write {} at the end of the main file", lines(&all));
-+            return format!(". {what}. To keep the order, also write {} at the end of the main file", lines(&first));
+-            return format!(". {what}. To keep the order, also write {} at the end of {main}", lines(&all));
++            return format!(". {what}. To keep the order, also write {} at the end of {main}", lines(&first));
 
 The main file is told to name one more file at its top
 compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
--            _ if at == 0 => "at the end of this file".into(),
-+            _ if at == 0 => "at the top of this file".into(),
+-            _ if f == self.decides(f, f) => "at the end of this file".into(),
++            _ if f == self.decides(f, f) => "at the top of this file".into(),
 
 Another file is told to name one more before those that it has
 compiler/names/advice.rs, advice::nothing_else_changes_unless_the_message_says_so
--        let place = match self.read[at].uses.last() {
-+        let place = match self.read[at].uses.first() {
+-        let place = match self.read[f].uses.last() {
++        let place = match self.read[f].uses.first() {
 
 Nobody hears what one more `use` in another file changes
 compiler/names/advice.rs, advice::one_more_file_can_change_who_acts_first
--        let Some((before, after, acts)) = self.moves(at, to) else {
-+        let Some((before, after, acts)) = self.moves(at, to).filter(|_| at == 0) else {
+-        let Some((before, after, acts)) = self.moves(f, to) else {
++        let Some((before, after, acts)) = self.moves(f, to).filter(|_| f == 0) else {
 
 A name is proposed that somebody in the game has
 compiler/names/advice.rs, advice::a_proposed_name_is_new
--    let is_free = |n: &String| !is_taken(n) && ids.iter().all(|id| *id.name != **n) && !is_said(n);
-+    let is_free = |n: &String| !is_taken(n) && ids.len() > 0 && !is_said(n);
+-        let is_free = |n: &String| !is_taken(n) && all().all(|name| **name != **n) && !is_said(n);
++        let is_free = |n: &String| !is_taken(n) && all().count() > 0 && !is_said(n);
 
 A name is proposed that this file has given to somebody
 compiler/names/advice.rs, advice::a_proposed_name_is_new
@@ -160,8 +158,8 @@ compiler/names/advice.rs, advice::a_proposed_name_is_new
 
 One more file settles another name as well, and nobody hears it
 compiler/names/advice.rs, advice::code_that_moves_can_have_meant_somebody_else
--        let then = self.then_they_mean(self.settles(at, &[to], name));
-+        let then = String::new();
+-        let (main, then) = (self.decides(f, to), self.then_they_mean(self.settles(f, &[to], name)));
++        let (main, then) = (self.decides(f, to), String::new());
 
 It is only said if somebody else in the game has that name as well
 compiler/names/advice.rs, advice::code_that_moves_can_have_meant_somebody_else
@@ -171,13 +169,13 @@ compiler/names/advice.rs, advice::code_that_moves_can_have_meant_somebody_else
 
 It is said although the file knows that name already
 compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
--        for (n, _) in self.read[at].named.iter().filter(|n| n.0 != *name && !self.scopes.knows[at].contains_key(&n.0)) {
-+        for (n, _) in self.read[at].named.iter().filter(|n| n.0 != *name && !self.scopes.knows[at].is_empty()) {
+-        for (n, _) in self.read[f].named.iter().filter(|n| n.0 != *name && !self.scopes.knows[f].contains_key(&n.0)) {
++        for (n, _) in self.read[f].named.iter().filter(|n| n.0 != *name && !self.scopes.knows[f].is_empty()) {
 
 It is said again for the name that the message is about
 compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
--        for (n, _) in self.read[at].named.iter().filter(|n| n.0 != *name && !self.scopes.knows[at].contains_key(&n.0)) {
-+        for (n, _) in self.read[at].named.iter().filter(|n| !name.is_empty() && !self.scopes.knows[at].contains_key(&n.0)) {
+-        for (n, _) in self.read[f].named.iter().filter(|n| n.0 != *name && !self.scopes.knows[f].contains_key(&n.0)) {
++        for (n, _) in self.read[f].named.iter().filter(|n| !name.is_empty() && !self.scopes.knows[f].contains_key(&n.0)) {
 
 It is said although the one in the new file is private
 compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
@@ -186,13 +184,13 @@ compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
 
 Nobody hears about the names that the files before it bring
 compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
--        let mut then = self.settles(at, &all, name);
-+        let mut then = self.settles(at, &[to], name);
+-        let mut then = self.settles(f, &all, name);
++        let mut then = self.settles(f, &[to], name);
 
 What has been said before is said again there
 compiler/names/advice.rs, advice::one_more_file_can_settle_other_names
 -        then.remove(&vec![to]);
-+        then.remove(&vec![at]);
++        then.remove(&vec![f]);
 
 Nobody hears what else the main file settles if that needs another name first
 compiler/names/advice.rs, advice::one_more_file_can_settle_other_names

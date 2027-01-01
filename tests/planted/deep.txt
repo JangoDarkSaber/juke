@@ -56,8 +56,8 @@ compiler/c.rs, deep::every_part_of_the_compiler_brings_its_own_room
 
 The text is read with what the host has left
 compiler/files.rs, deep::every_part_of_the_compiler_brings_its_own_room
--    with_room(|| in_order(files))
-+    in_order(files)
+-    with_room(|| in_order(files, true)).map(|g| (g.tree, g.lines))
++    in_order(files, true).map(|g| (g.tree, g.lines))
 
 The own stack is as small as any other
 compiler/room.rs, deep::functions_in_a_row_have_a_limit

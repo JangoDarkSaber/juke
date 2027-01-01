@@ -1,9 +1,12 @@
 //! The command `juke`, as somebody types it.
+use std::path::Path;
 use std::process::Command;
 
 fn juke(args: &[&str]) -> (i32, String, String) {
-    let root = env!("CARGO_MANIFEST_DIR");
-    let out = Command::new(env!("CARGO_BIN_EXE_juke")).args(args).current_dir(root).output().unwrap();
+    juke_in(Path::new(env!("CARGO_MANIFEST_DIR")), args)
+}
+fn juke_in(folder: &Path, args: &[&str]) -> (i32, String, String) {
+    let out = Command::new(env!("CARGO_BIN_EXE_juke")).args(args).current_dir(folder).output().unwrap();
     let text = |b| String::from_utf8(b).unwrap().replace("\r\n", "\n");
     (out.status.code().unwrap(), text(out.stdout), text(out.stderr))
 }
@@ -165,4 +168,85 @@ fn a_game_in_several_files_is_found_from_its_main_file() {
     std::fs::rename(folder.join("hero.tmp"), folder.join("Hero.jk")).unwrap();
     assert_eq!(juke(&["check", main]), why(&format!("{main}:1:1"), "there is no file called hero.jk"));
     std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A library can be looked at by itself, and it finds the same others as in a game. It does not matter from where somebody does that.
+#[test]
+fn a_library_can_be_checked_by_itself() {
+    let root = std::env::temp_dir().join(format!("juke-library-{}", std::process::id()));
+    let put = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap()
+    };
+    put("farm.jk", "use library weather\nobject Farm { wet: Wet }\n");
+    put("libraries/weather/main.jk", "use clouds\nuse library wind\npart Wet {\n    sky: Sky\n    wind: Wind\n}\n");
+    put("libraries/weather/clouds.jk", "part Sky { n = 1 }\n");
+    put("libraries/wind/main.jk", "use more/gusts\npart Wind { n = 1 }\n");
+    put("libraries/wind/more/gusts.jk", "object Gust { n = 1 }\n");
+    let library = root.join("libraries/weather");
+    let ways = [
+        (root.clone(), "libraries/weather/main.jk", "libraries"),
+        (library.clone(), "main.jk", "../../libraries"),
+        (root.join("libraries"), "weather/main.jk", "weather/../../libraries"),
+        (root.join("libraries/wind"), "../weather/main.jk", "../weather/../../libraries"),
+    ];
+    for (folder, main, _) in &ways {
+        assert_eq!(juke_in(folder, &["check", main]), (0, format!("{main} is fine, with 3 more files\n"), "".into()))
+    }
+    // the whole path, and the game
+    let whole = library.join("main.jk").display().to_string();
+    assert_eq!(juke(&["check", &whole]).0, 0);
+    assert_eq!(juke_in(&root, &["check", "farm.jk"]).1, "farm.jk is fine, with 4 more files\n");
+    // a mistake in another file, and in another library. Somebody can open what the message names
+    for (file, text) in
+        [("weather/clouds.jk", "part Sky { n = m }\n"), ("wind/more/gusts.jk", "object Gust { n = m }\n")]
+    {
+        let why = format!(":1:{}: m is not known here. A first value can only use tuning from above\n", text.len() - 3);
+        let old = std::fs::read_to_string(root.join("libraries").join(file)).unwrap();
+        put(&format!("libraries/{file}"), text);
+        for (folder, main, libraries) in &ways {
+            let (code, out, said) = juke_in(folder, &["check", main]);
+            let place = Path::new(said.strip_suffix(&why).unwrap_or_else(|| panic!("{said}")));
+            assert!(code == 1 && out.is_empty() && place == Path::new(libraries).join(file), "{said}");
+            assert_eq!(std::fs::read_to_string(folder.join(place)).unwrap(), text)
+        }
+        assert_eq!(juke_in(&root, &["check", "farm.jk"]), (1, String::new(), format!("libraries/{file}{why}")));
+        put(&format!("libraries/{file}"), &old)
+    }
+    // what is not there, seen from the library and from the game
+    std::fs::remove_dir_all(root.join("libraries/wind")).unwrap();
+    let why = "2:1: there is no library called wind. Its main file would be libraries/wind/main.jk\n";
+    assert_eq!(juke_in(&library, &["check", "main.jk"]), (1, String::new(), format!("main.jk:{why}")));
+    let why = format!("libraries/weather/main.jk:{why}");
+    assert_eq!(juke_in(&root, &["check", "farm.jk"]), (1, String::new(), why));
+    std::fs::remove_dir_all(&root).unwrap()
+}
+
+/// Several games can share a library that is somewhere else. In the folder `libraries` of each, there is only a link to it.
+#[cfg(unix)]
+#[test]
+fn a_library_can_be_a_link() {
+    let root = std::env::temp_dir().join(format!("juke-link-{}", std::process::id()));
+    let put = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap()
+    };
+    put("shared/weather/main.jk", "use clouds\nuse library wind\npart Wet { wind: Wind }\n");
+    put("shared/weather/clouds.jk", "part Sky { n = 1 }\n");
+    put("shared/wind/main.jk", "part Wind { n = 1 }\n");
+    for game in ["farm", "town"] {
+        put(&format!("{game}/game.jk"), "use library weather\nobject Game { wet: Wet }\n");
+        std::fs::create_dir(root.join(game).join("libraries")).unwrap();
+        for library in ["weather", "wind"] {
+            let link = root.join(game).join("libraries").join(library);
+            std::os::unix::fs::symlink(Path::new("../../shared").join(library), link).unwrap()
+        }
+        let fine = |main: &str, n: u32| (0, format!("{main} is fine, with {n} more files\n"), String::new());
+        assert_eq!(juke_in(&root.join(game), &["check", "game.jk"]), fine("game.jk", 3));
+        let (code, out, _) = juke_in(&root.join(game), &["check", "libraries/weather/main.jk"]);
+        assert!(code == 0 && out.starts_with("libraries/weather/main.jk is fine, with 2 more files"), "{out}")
+    }
+    std::fs::remove_dir_all(&root).unwrap()
 }

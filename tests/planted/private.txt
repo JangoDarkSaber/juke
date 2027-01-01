@@ -45,88 +45,88 @@ compiler/syntax.rs, private::it_stands_in_front_of_a_name
 
 Other files know private parts and objects
 compiler/names.rs, private::only_its_own_file_can_use_what_is_private
--        let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
-+        let is_open = |i: &usize| !aliases.contains_key(i);
+-    let is_open = |i: &usize| !tree[*i].is_private && !aliases.contains_key(i);
++    let is_open = |i: &usize| !aliases.contains_key(i);
 
 Any file can give a private object another name, and use it under that
-compiler/names.rs, private::a_private_name_is_never_in_the_way
--            if tree[i].is_private && (f > 0 || tree[i].is_part) {
-+            if tree[i].is_private && tree[i].is_part {
+compiler/names/advice.rs, private::a_private_name_is_never_in_the_way
+-            if is_from_outside { f == 0 && of(file).is_none() } else { f == 0 || opens(file).is_some() };
++            if is_from_outside { f == 0 && of(file).is_none() } else { f == 0 || !opens(file).is_some() };
 
 The main file can give a private part another name
-compiler/names.rs, private::a_private_name_is_never_in_the_way
--            if tree[i].is_private && (f > 0 || tree[i].is_part) {
-+            if tree[i].is_private && f > 0 {
+compiler/names/advice.rs, private::a_private_name_is_never_in_the_way
+-            in_file.filter(|i| !tree[*i].is_part)
++            in_file
 
 The main file cannot say what the host calls a private object
-compiler/names.rs, private::a_name_for_the_host_opens_nothing
--            if tree[i].is_private && (f > 0 || tree[i].is_part) {
-+            if tree[i].is_private {
+compiler/names/advice.rs, private::a_name_for_the_host_opens_nothing
+-            if is_from_outside { f == 0 && of(file).is_none() } else { f == 0 || opens(file).is_some() };
++            if is_from_outside { f == 0 && of(file).is_none() } else { f != 0 && opens(file).is_some() };
 
 Code of the main file can use a name that is for the host
 compiler/names.rs, private::a_name_for_the_host_opens_nothing
--        let is_for_code = |i: usize| home[i] == f || !tree[i].is_private;
-+        let is_for_code = |i: usize| home[i] == f || !tree[i].is_private || f == 0;
+-    let is_for_code = |i: usize| home[i] == f || !tree[i].is_private && can_use(r.file, read[home[i]].file);
++    let is_for_code = |i: usize| home[i] == f || f == 0 || !tree[i].is_private && can_use(r.file, read[home[i]].file);
 
 A name for the host can mean somebody else in code
 compiler/names.rs, private::a_name_for_the_host_opens_nothing
--            knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
-+            is_for_code(i).then(|| knows.insert(name, Found::One(i)));
+-        knows.insert(name, if is_for_code(i) { Found::One(i) } else { Found::Host(i) });
++        is_for_code(i).then(|| knows.insert(name, Found::One(i)));
 
 Advice names a file that keeps it to itself
 compiler/names.rs, private::a_private_name_is_never_in_the_way
--            let there: Vec<usize> = all.iter().copied().filter(|i| !tree[*i].is_private).collect();
-+            let there: Vec<usize> = all.to_vec();
+-            let is_open = |i: &usize| !tree[*i].is_private && can_use(r.file, file(*i));
++            let is_open = |i: &usize| can_use(r.file, file(*i));
 
 Whoever writes a private name only hears that there is no such type
 compiler/names.rs, private::only_its_own_file_can_use_what_is_private
--                    Some(i) => hidden(*i),
-+                    Some(_) => continue,
+-                    (_, Some(i)) => hidden(*i),
++                    (_, Some(_)) => continue,
 
 Advice changes a name that code needs, instead of one that only the host does
 compiler/names/advice.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
--            (means(k), !self.tree[k].is_private, others)
-+            (means(k), false, others)
+-            (is_out_of_reach(k), means(k), is_open(k), others)
++            (is_out_of_reach(k), means(k), false, others)
 
 It does so if the main file has given that name, and that file comes first. It was like that once
 compiler/names/advice.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
--            (means(k), !self.tree[k].is_private, others)
-+            (false, false, others)
+-            (is_out_of_reach(k), means(k), is_open(k), others)
++            (is_out_of_reach(k), false, false, others)
 
 It does so if the main file has given both the same name, and the private one comes first
 compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
--            if let Some(o) = other.filter(|o| home[*o] != f && tree[*o].is_private && !tree[i].is_private) {
-+            if let Some(o) = other.filter(|_| false) {
+-        if let Some(o) = other.filter(|o| !is_for_code(*o) && is_for_code(i)) {
++        if let Some(o) = other.filter(|_| false) {
 
 Something private in the main file is to get another name, although only the main file can give one
 compiler/names/advice.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
--            (means(k), !self.tree[k].is_private, others)
-+            (!self.tree[k].is_private, means(k), others)
+-            (is_out_of_reach(k), means(k), is_open(k), others)
++            (is_out_of_reach(k), is_open(k), means(k), others)
 
 It is to make way for a name that the main file gives
 compiler/names.rs, private::what_is_private_makes_way_for_a_name_that_code_uses
--            if let Some(o) = other.filter(|o| home[*o] != f && tree[*o].is_private && !tree[i].is_private) {
-+            if let Some(o) = other.filter(|o| tree[*o].is_private && !tree[i].is_private) {
+-        if let Some(o) = other.filter(|o| !is_for_code(*o) && is_for_code(i)) {
++        if let Some(o) = other.filter(|o| tree[*o].is_private && is_for_code(i)) {
 
 Everything in something private is public
 compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
--            if home != here && (t.is_private || hides) {
-+            if home != here && hides {
+-                let is_hidden = t.is_private || !can_use(here, home);
++                let is_hidden = !can_use(here, home);
 
 Nothing in something public is private
 compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
--            if home != here && (t.is_private || hides) {
-+            if home != here && t.is_private {
+-                if is_hidden || hides {
++                if is_hidden {
 
 The main file can use everything
 compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
--            if home != here && (t.is_private || hides) {
-+            if home != here && here > 0 && (t.is_private || hides) {
+-                if is_hidden || hides {
++                if at.line > self.lines.0.get(1).map_or(0, |f| f.1) && (is_hidden || hides) {
 
 What is private in the main file can be used everywhere
 compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
--            if home != here && (t.is_private || hides) {
-+            if home != here && home > 0 && (t.is_private || hides) {
+-                if is_hidden || hides {
++                if t.at.line > self.lines.0.get(1).map_or(0, |f| f.1) && (is_hidden || hides) {
 
 Functions and tasks are always public
 compiler/check/types.rs, private::only_its_own_file_can_use_what_is_private
@@ -227,9 +227,5 @@ compiler/identity.rs, private::a_game_is_the_same_whatever_it_hides
 
 The number of a program does not say whom a name means if the other one is private
 compiler/names.rs, private::if_two_files_change_places_in_hiding_a_name_means_the_other_one
--    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
--        let mut n = 1;
--        while taken.contains_key(&t.called) {
-+    for (i, t) in tree.iter_mut().enumerate().filter(|t| t.1.is_part) {
-+        let mut n = 1;
-+        while taken.contains_key(&t.called) && !scopes.knows.iter().any(|k| matches!(k.get(&t.name), Some(Found::One(_)))) {
+-        while taken.contains_key(&name) {
++        while taken.contains_key(&name) && !scopes.knows.iter().any(|k| matches!(k.get(&tree[i].name), Some(Found::One(_)))) {

@@ -1,4 +1,5 @@
 //! Text to a syntax tree. Nothing here knows about types, and nothing about C.
+use crate::libraries::FOLDER;
 use std::sync::Arc;
 
 pub type Name = Arc<str>;
@@ -219,7 +220,7 @@ pub struct Alias {
     pub to: (Name, At),
 }
 pub enum Top {
-    /// `use enemies`, or `use enemies/wolf`.
+    /// `use enemies`, or `use enemies/wolf`. For `use library weather`, this is `libraries/weather/main`.
     Use(Name, At),
     Thing(Thing),
 }
@@ -253,8 +254,8 @@ pub fn file(src: &str, before: u32) -> Res<Text> {
             return Ok(Text { all, named: p.named, aliases: p.aliases });
         }
         let at = p.at();
-        // it only means something here, so everywhere else it is a name like any other. The same goes for `with`, `as` and
-        // `private`
+        // it only means something here, so everywhere else it is a name like any other. The same goes for `library`, `with`,
+        // `as` and `private`
         all.push(if p.take("use") { Top::Use(p.uses()?, at) } else { Top::Thing(p.thing()?) })
     }
 }
@@ -326,8 +327,24 @@ impl Parser {
         }
         self.name()
     }
+    /// The file that somebody names behind `use`.
     fn path(&mut self) -> Res<Name> {
         let at = self.at();
+        // `library` is a name like any other, so a file or a folder can be called that. It only means one with a name behind it
+        if self.is("library") {
+            let one_word = "a library is named with one word, as in use library weather";
+            match self.toks[self.i + 1].0.clone() {
+                Tok::Name(name) if &*name != "with" => {
+                    (self.next(), self.next());
+                    if self.is("/") || self.is(".") {
+                        return fail(one_word, at);
+                    }
+                    return Ok(format!("{FOLDER}{name}/main").into());
+                }
+                Tok::Text(_) => return fail(one_word, at),
+                _ => {}
+            }
+        }
         let how = "a file is named without quotes and without .jk, as in use enemies";
         if let Tok::Text(_) = self.tok() {
             return fail(how, at);
@@ -339,9 +356,14 @@ impl Parser {
         if self.is(".") {
             return fail(how, at);
         }
+        if let Some(rest) = path.strip_prefix(FOLDER) {
+            let name = rest.split('/').next().unwrap_or_default();
+            let why = "what is in the folder libraries can only be used as a library";
+            return fail(format!("{why}, as in use library {name}"), at);
+        }
         Ok(path.into())
     }
-    /// `enemies/wolf with Fur as Coat, Bite as Sting`: what follows `use`.
+    /// `enemies/wolf with Fur as Coat, Bite as Sting`, or the same with `library weather` in front: what follows `use`.
     fn uses(&mut self) -> Res<Name> {
         let of = self.path()?;
         let mut more = self.take("with");

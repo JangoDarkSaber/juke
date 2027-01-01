@@ -102,7 +102,25 @@ Half of what a step does must not stay behind: a gem that has left one bag has t
 
 **Cost:** whoever forgets the word has promised something without knowing it, and nobody says so. Within a file, nothing is protected. Somebody who divides a file can find that the two halves need something of each other that is private. And everything or nothing is a coarse choice: others can read and change a field, or neither.
 
-**Left out:** a word for what is public, which is the better way for libraries alone, and would break every game that has several files. An underscore in front of a name, because hiding something would then change its name, and with it the program and what the host calls it. A list of names at the top of a file, because everything would be written down twice. And fields that others can read and not change: that may come one day, and [roadmap.md](roadmap.md#the-language-itself) has it.
+**Left out:** a word for what is public. It would break every game that has several files, and [a library](#why-only-one-file-of-a-library-is-open) does without one. An underscore in front of a name, because hiding something would then change its name, and with it the program and what the host calls it. A list of names at the top of a file, because everything would be written down twice. And fields that others can read and not change: that may come one day, and [roadmap.md](roadmap.md#the-language-itself) has it.
+
+## Why only one file of a library is open
+
+`use library weather`, and a game can use what is public in its `main.jk`. That is all there is to learn.
+
+- **A promise has to be in one place.** In a game, every file is open, because whoever changes one can look through the others. Whoever changes a library cannot look into all games that use it. With one open file, they see what they have promised. Everything else can be divided, renamed and thrown away.
+- **It needs no third word.** `private` is about a file, and `main.jk` is about a library. A word between the two would stand in front of most things in a library, and forgetting it would be a promise by accident, in any of its files.
+- **A library is built like a game.** Its files name each other in the same way, and its `main.jk` decides the order in there as a main file does. So a file can go from a game into a library as it is.
+- **The border goes by what something is,** as the one around a file does, and the same place in the compiler asks for both. What is inside can still come into the hands of a game, and be kept and handed back.
+- **A library never names the game.** If it could, a new file in a game might change what the library means, and it would not work in any other game. A cloud still finds the pumpkins, because they have a `Wet`, and that is a part of the library.
+- **Files can need each other, and libraries cannot.** Two that need each other can only be used, changed and understood together. So they are one library in two folders.
+- **`use library weather` says where something comes from.** If `use weather` were enough, a new file `weather.jk` in a game would take the place of the library without a word.
+- **For the order, a library is one file.** Otherwise, dividing it would change who acts first in every game that uses it. And no game could do anything about that, because it cannot name the files inside.
+- **The host hears the own name of an object.** With the library in front, as in `weather/Cloud`, no two could ever be in the way of each other. But then a file that becomes a library would be another program, and a host would have two kinds of names. So names can clash, and whoever knows both of them settles it. In a library, that is its `main.jk`, because nobody else should know what is inside. Between libraries, it is the main file of the game.
+
+**Cost:** everything that a library shows is in one file, and in a large library that file is long. A field that only the library should use needs a part of its own. Every object of a library is in the game, also if nobody ever makes one. And a new version of a library can have an object whose name is taken, so that a game needs one more line. The compiler says which one.
+
+**Left out:** versions, downloading, libraries inside of libraries, libraries without their source, and a line that hands on what is in another file. All of these can come later without changing what is there. The other direction is the hard one: whatever is open gets used, and closing it breaks games.
 
 ## Why through C
 
