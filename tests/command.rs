@@ -222,7 +222,10 @@ fn a_library_can_be_checked_by_itself() {
             let is = root.join("libraries").join(file);
             assert_eq!(place.canonicalize().unwrap(), is.canonicalize().unwrap(), "{said}")
         }
-        assert_eq!(juke_in(&root, &["check", "farm.jk"]), (1, String::new(), format!("libraries/{file}{why}")));
+        // with a short name, if it can have one
+        for main in ["farm.jk", "libraries/weather/main.jk"] {
+            assert_eq!(juke_in(&root, &["check", main]), (1, String::new(), format!("libraries/{file}{why}")))
+        }
         put(&format!("libraries/{file}"), &old)
     }
     // what is not there, seen from the library and from the game
@@ -260,7 +263,7 @@ fn a_library_can_be_a_link() {
         // the shell can speak of another folder, if somebody else has started this
         let other = linked::Way { here: g.folder.clone(), shell: Some(g.inside()), path: String::new() };
         assert_eq!(juke_by(&other, &["check", "game.jk"]), game);
-        for way in g.ways() {
+        for (way, g) in g.ways() {
             let at = |file: &str| way.path.clone() + file;
             let mut is = |what: &str, is: bool| {
                 if !is {

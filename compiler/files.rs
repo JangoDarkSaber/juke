@@ -7,7 +7,7 @@ use crate::room::with_room;
 use crate::syntax::{At, Error, Res, Text, Thing, Top, fail, file, used};
 use std::collections::BTreeMap;
 use std::env::{current_dir, var_os};
-use std::path::{Component, Path, PathBuf, absolute};
+use std::path::{Path, PathBuf, absolute};
 
 /// The files of a game, each with its name and its text: `enemies.jk`, `enemies/wolf.jk` if it is in a folder, or
 /// `libraries/weather/main.jk` if it is in a library. The first one is the main file. The order of the others means nothing. Files
@@ -58,24 +58,40 @@ impl Files {
 pub fn place(main: &Path) -> (PathBuf, String) {
     let folder = main.parent().unwrap_or(Path::new(""));
     let name = main.file_name().unwrap_or_default().to_string_lossy();
-    let in_library = way_to(folder).and_then(|way| {
-        let library = way.file_name()?.to_str()?;
-        // two names go away. If `..` stood behind them instead, it would go by where a link leads to
-        let is_written = folder.ends_with(Path::new("libraries").join(library));
-        let root = if is_written { folder } else { &way }.parent()?.parent()?;
-        way.parent()?.ends_with("libraries").then(|| (root.into(), format!("{FOLDER}{library}/{name}")))
-    });
-    in_library.unwrap_or_else(|| (folder.into(), name.into()))
+    let way = absolute(here().join(folder)).unwrap_or_default();
+    match named(folder).or_else(|| named(&way)).or_else(|| named(&last_named(&way)?)) {
+        Some((root, library)) => (root, format!("{FOLDER}{library}/{name}")),
+        None => (folder.into(), name.into()),
+    }
 }
-/// The whole way to a folder, as somebody has written it. A library can be a link to a folder somewhere else, and then it counts
-/// where the link is. Around the other folder, there can be other libraries. Only `..` goes by where a link leads to, so what stands
-/// before one has to be looked up.
-fn way_to(folder: &Path) -> Option<PathBuf> {
-    let way = absolute(here().join(folder)).ok()?;
-    let all: Vec<Component> = way.components().collect();
-    let Some(up) = all.iter().rposition(|c| *c == Component::ParentDir) else { return Some(way) };
-    let (before, after) = all.split_at(up + 1);
-    Some(before.iter().collect::<PathBuf>().canonicalize().ok()?.join(after.iter().collect::<PathBuf>()))
+/// If this is the name of a library: the folder around `libraries`, and what the library is called in there.
+fn named(folder: &Path) -> Option<(PathBuf, String)> {
+    let (libraries, name) = (folder.parent()?, folder.file_name()?.to_str()?);
+    libraries.ends_with("libraries").then_some((libraries.parent()?.into(), name.into()))
+}
+/// What the library is called that this way ends in. It can be a link to a folder somewhere else, and then it counts where the link
+/// is. Around the other folder, there can be other libraries. So it is the last one that somebody has named on the way, if it ends
+/// there. In between, it can go somewhere else and come back, as in `libraries/weather/clouds/../main.jk`. If nobody has named it,
+/// it counts where it is.
+fn last_named(way: &Path) -> Option<PathBuf> {
+    // every folder on the way: what it is called, where it is, and how many of the last names in there somebody has written
+    let mut been: Vec<(PathBuf, PathBuf, usize)> = vec![];
+    for at in way.ancestors().collect::<Vec<_>>().into_iter().rev() {
+        let is = at.canonicalize().ok()?;
+        let (name, written) = match (been.last(), at.file_name()) {
+            (None, _) => (at.into(), 0),
+            (Some((name, _, written)), Some(next)) => (name.join(next), written + 1),
+            // `..` leads back to one of them. But behind a link, it leads to a folder that only the system has a name for
+            _ => match been.iter().rfind(|b| b.1 == is) {
+                Some((name, _, written)) => (name.clone(), *written),
+                None => (is.clone(), 0),
+            },
+        };
+        been.push((name, is, written))
+    }
+    let end = been.last()?.1.clone();
+    let ends = been.into_iter().filter(|(name, is, _)| *is == end && named(name).is_some());
+    ends.max_by_key(|(_, _, written)| *written > 1).map(|(name, ..)| name)
 }
 /// The folder that we are in, by the way that somebody has taken there. If that goes through a link, the system only says where it
 /// leads to, but the shell still knows the way. It can also speak of another folder, if somebody else has started us.

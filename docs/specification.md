@@ -318,6 +318,8 @@ The main file of a game can name every object of a library like that. If code ca
 
 **If the folder is a link, it counts where the link is,** and not where it leads to. The library is called what the link is called, and the others that it uses are next to the link. So games that share `weather` can each have a `wind` of their own. Nothing that lies around the shared folder gets into a game. This is so for everybody who looks for files, also if somebody only looks at the library by itself.
 
+What counts then is the last library that the path names, if the path ends there. So `libraries/weather/clouds/../main.jk` is the same file of the same `weather`. Behind a link, `..` goes where the system goes. If that is out of the library, the file counts where it is.
+
 What Juke brings with it, such as `Body` and `Countdown`, is [known everywhere](#14-the-library), without `use`.
 
 ## 3. Types and units
@@ -896,7 +898,7 @@ The host hears of a step only when it is over. Juke never calls the host.
 
 A message names the line, and the file if the game has several: `Wolf.update stopped at line 9 of enemies/wolf.jk`.
 
-The files of a [library](#libraries) are handed over like all others, as `libraries/weather/main.jk` and `libraries/weather/clouds.jk`. Where a host keeps them is its own business, so several games can share them. Besides the main file, which comes first, it does not matter in which order the files are handed over. If the main file is itself in a library, it is called `libraries/weather/main.jk` as well, and the host looks for the others from the folder around `libraries`. It gets there by taking two names off the path. With `..` behind them, it would get to somewhere else if the library is a link.
+The files of a [library](#libraries) are handed over like all others, as `libraries/weather/main.jk` and `libraries/weather/clouds.jk`. Where a host keeps them is its own business, so several games can share them. Besides the main file, which comes first, it does not matter in which order the files are handed over. If the main file is itself in a library, it is called `libraries/weather/main.jk` as well, and the host looks for the others from the folder around `libraries`. It gets there by taking two names off the path. With `..` behind them, it would get to somewhere else if the library is a link. If there is a `..` in the path already, [the last library that it names](#libraries) is the one.
 
 From outside, an object has the name that [the main file](#two-files-one-name) has for it, and a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`. It does not matter whether something is [private](#public-and-private). That is between files, and from outside, everything can be read, changed, tuned and made as if the word were not there.
 

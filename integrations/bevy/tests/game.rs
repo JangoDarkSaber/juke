@@ -2,7 +2,10 @@
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
 use juke_bevy::{Controls, Cue, First, GameFile, GamePlugin, HostPlugin, Juke, Note, Object, Place, Saved};
-use std::path::{Path, PathBuf};
+use std::{
+    collections::BTreeMap,
+    path::{Path, PathBuf},
+};
 
 #[path = "../../../tests/divide/mod.rs"]
 mod divide;
@@ -535,44 +538,52 @@ fn the_plugin_finds_the_same_files_as_the_command() {
 /// A way begins in the folder that a process is in, so this test starts itself again in each of them.
 #[test]
 fn a_link_to_a_library_is_like_its_folder() {
-    const NAMES: [&str; 4] = ["JUKE_TEST_PATH", "JUKE_TEST_GAME", "JUKE_TEST_LIBRARY", "JUKE_TEST_REAL"];
-    if let [Ok(path), Ok(folder), Ok(library), Ok(real)] = NAMES.map(std::env::var) {
-        return look(&path, &linked::Shared { folder: folder.into(), library, real: real.into() });
+    const WAYS: &str = "JUKE_TEST_WAYS";
+    if let Ok(ways) = std::env::var(WAYS) {
+        let wrong = ways.lines().filter(|way| std::panic::catch_unwind(|| look(way)).is_err());
+        return assert_eq!(wrong.collect::<Vec<_>>(), Vec::<&str>::new());
     }
     let root = std::env::temp_dir().join(format!("juke-game-{}-links", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
+    let mut from: BTreeMap<_, String> = BTreeMap::new();
+    for (way, g) in linked::games(&root).iter().flat_map(linked::Shared::ways) {
+        let line = format!("{}\t{}\t{}\t{}\n", way.path, g.folder.display(), g.library, g.real.display());
+        *from.entry((way.here, way.shell)).or_default() += &line
+    }
     let mut wrong = vec![];
-    for g in &linked::games(&root) {
-        for way in g.ways() {
-            let texts = [&way.path, g.folder.to_str().unwrap(), &g.library, g.real.to_str().unwrap()];
-            let out = std::process::Command::new(std::env::current_exe().unwrap())
-                .args(["--exact", "a_link_to_a_library_is_like_its_folder", "--nocapture"])
-                .envs(NAMES.into_iter().zip(texts))
-                .envs(way.shell.as_ref().map(|s| ("PWD", s)))
-                .current_dir(&way.here)
-                .output()
-                .unwrap();
-            if !out.status.success() {
-                let said = String::from_utf8_lossy(&out.stderr);
-                wrong.push(format!("{} {}, in {}: {said}", g.library, way.path, way.here.display()))
-            }
+    for ((here, shell), ways) in &from {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "a_link_to_a_library_is_like_its_folder", "--nocapture"])
+            .env(WAYS, ways)
+            .envs(shell.as_ref().map(|s| ("PWD", s)))
+            .current_dir(here)
+            .output()
+            .unwrap();
+        if !out.status.success() {
+            wrong.push(format!("in {}: {}", here.display(), String::from_utf8_lossy(&out.stderr)))
         }
     }
-    assert!(wrong.is_empty(), "{} are wrong:\n{}", wrong.len(), wrong.join("\n"));
+    assert!(wrong.is_empty(), "{} folders are wrong:\n{}", wrong.len(), wrong.join("\n"));
     std::fs::remove_dir_all(&root).unwrap()
 }
 /// Both look at a library that is there, and then somebody edits it. That is what the test above starts.
-fn look(path: &str, g: &linked::Shared) {
+fn look(way: &str) {
+    let [path, folder, library, real] = way.split('\t').collect::<Vec<_>>()[..] else { panic!("{way}") };
+    let g = linked::Shared { folder: folder.into(), library: library.into(), real: real.into() };
     for file in ["main.jk", "demo.jk"] {
         let (main, all) = (PathBuf::from(format!("{path}{file}")), g.found(file));
         assert_eq!(juke::Files::read(&main).unwrap().0, all, "the command");
         let (mut files, found) = GameFile::open(&main);
         assert_eq!(found, Some(all), "the plugin");
         assert!(files.new_files().is_none(), "nobody has done anything");
-        let root = g.folder.parent().unwrap();
+        // the folder of everything is where the one that is called `shared` is
+        let root = g.folder.ancestors().find(|f| f.join("shared").is_dir()).unwrap();
         for place in ["", "shared", "shared/weather"] {
-            let other = root.join(place).join("libraries/weather/clouds.jk");
-            let text = std::fs::read_to_string(&other).unwrap();
+            let other = root.join(place).join("libraries/weather");
+            if other == g.real {
+                continue;
+            }
+            let (other, text) = (other.join("clouds.jk"), std::fs::read_to_string(other.join("clouds.jk")).unwrap());
             std::fs::write(&other, format!("{text}// another one\n")).unwrap();
             assert!((0..3).all(|_| files.new_files().is_none()), "{} is not in the game", other.display())
         }
@@ -586,7 +597,7 @@ fn look(path: &str, g: &linked::Shared) {
     }
 }
 
-/// Two games share libraries that are only linked into their folders, and a third one is a demo in such a library. One edit reaches
+/// Two games share libraries that are only linked into their folders, and two more are demos in such a library. One edit reaches
 /// all of them while they run. If nobody can take it, all go on as they were. Later, a link can lead to another folder.
 #[test]
 fn games_that_share_a_library_all_hear_of_an_edit() {
@@ -612,6 +623,7 @@ fn games_that_share_a_library_all_hear_of_an_edit() {
         put(&format!("{place}/air/main.jk"), wind);
         put(&format!("{place}/air/strong.jk"), &strong(times))
     }
+    put("shared/birds/eggs/blue.jk", "part Blue { n = 1 }\n");
     let up = Path::new("..").join("..");
     for (game, library) in [("farm", "birds"), ("farm", "air"), ("town", "birds"), ("town", "air")] {
         let libraries = root.join(game).join("libraries");
@@ -631,6 +643,8 @@ fn games_that_share_a_library_all_hear_of_an_edit() {
         Game::at(root.join("town/nest.jk"), &format!("use library birds\n{nest}")),
         // this one is a file of the library, and looks at it through the link
         Game::at(root.join("town/libraries/birds/demo.jk"), &format!("use main\n{nest}")),
+        // and so is this one. Its way goes further in and comes back
+        Game::at(root.join("farm/libraries/birds/eggs/../show.jk"), &format!("use main\n{nest}")),
     ];
     games.iter_mut().for_each(|g| _ = g.tick(0.0, true));
     /// How fast the only bird goes up in each of them.
@@ -642,7 +656,7 @@ fn games_that_share_a_library_all_hear_of_an_edit() {
         };
         games.iter_mut().map(one).collect()
     }
-    assert_eq!(lifts(&mut games), [3.0, 3.0, 3.0]);
+    assert_eq!(lifts(&mut games), [3.0; 4]);
     let save = |games: &mut [Game], name: &str, text: &str| -> Vec<Vec<Saved>> {
         std::thread::sleep(std::time::Duration::from_millis(15));
         put(name, text);
@@ -651,27 +665,27 @@ fn games_that_share_a_library_all_hear_of_an_edit() {
     let live = |s: &Vec<Saved>| matches!(s[..], [Saved::Live { .. }]);
 
     assert!(save(&mut games, "shared/air/strong.jk", &strong("5")).iter().all(live));
-    assert_eq!(lifts(&mut games), [5.0, 5.0, 5.0]);
+    assert_eq!(lifts(&mut games), [5.0; 4]);
     for answers in save(&mut games, "shared/air/strong.jk", &strong("5m + 1")) {
         let [Saved::Refused { file, line, .. }] = &answers[..] else { panic!("{} answers", answers.len()) };
         assert_eq!((&file[..], *line), ("libraries/air/strong.jk", 2))
     }
-    assert_eq!(lifts(&mut games), [5.0, 5.0, 5.0]);
+    assert_eq!(lifts(&mut games), [5.0; 4]);
     for near in ["libraries/air/strong.jk", "shared/libraries/air/strong.jk"] {
         assert!(save(&mut games, near, &strong("8")).iter().all(Vec::is_empty), "{near} is in none of them")
     }
     assert!(save(&mut games, "shared/air/strong.jk", &strong("2")).iter().all(live));
-    assert_eq!(lifts(&mut games), [2.0, 2.0, 2.0]);
+    assert_eq!(lifts(&mut games), [2.0; 4]);
     // in one of the games, the link leads to another folder now
     let air = root.join("farm/libraries/air");
     linked::unlink(&air);
     assert!(linked::link(&up.join("other").join("air"), &air));
     let answers: Vec<_> = games.iter_mut().map(Game::answers).collect();
-    assert!(live(&answers[0]) && answers[1..].iter().all(Vec::is_empty));
-    assert_eq!(lifts(&mut games), [4.0, 2.0, 2.0]);
+    assert!([0, 3].iter().all(|i| live(&answers[*i])) && answers[1..3].iter().all(Vec::is_empty));
+    assert_eq!(lifts(&mut games), [4.0, 2.0, 2.0, 4.0]);
     let answers = save(&mut games, "shared/air/strong.jk", &strong("6"));
-    assert!(answers[0].is_empty() && answers[1..].iter().all(live));
-    assert_eq!(lifts(&mut games), [4.0, 6.0, 6.0]);
+    assert!([0, 3].iter().all(|i| answers[*i].is_empty()) && answers[1..3].iter().all(live));
+    assert_eq!(lifts(&mut games), [4.0, 6.0, 6.0, 4.0]);
     drop(games);
     std::fs::remove_dir_all(&root).unwrap()
 }

@@ -155,18 +155,53 @@ compiler/names.rs, names::a_second_one_of_the_same_name_can_come_in
 
 Somebody looks at a library by itself, and it only finds what is next to it
 compiler/files.rs, command::a_library_can_be_checked_by_itself
--        way.parent()?.ends_with("libraries").then(|| (root.into(), format!("{FOLDER}{library}/{name}")))
-+        way.parent()?.ends_with("nowhere").then(|| (root.into(), format!("{FOLDER}{library}/{name}")))
+-    libraries.ends_with("libraries").then_some((libraries.parent()?.into(), name.into()))
++    libraries.ends_with("nowhere").then_some((libraries.parent()?.into(), name.into()))
 
 `..` stands behind a library, also if that is a link to somewhere else
 compiler/files.rs, command::a_library_can_be_a_link
--        let root = if is_written { folder } else { &way }.parent()?.parent()?;
-+        let root = &folder.join("../..");
+-        Some((root, library)) => (root, format!("{FOLDER}{library}/{name}")),
++        Some((_, library)) => (folder.join("../.."), format!("{FOLDER}{library}/{name}")),
 
 A link is taken for the folder that it leads to
 compiler/files.rs, command::a_library_can_be_a_link
--    let way = absolute(here().join(folder)).ok()?;
-+    let way = here().join(folder).canonicalize().ok()?;
+-    let way = absolute(here().join(folder)).unwrap_or_default();
++    let way = here().join(folder).canonicalize().unwrap_or_default();
+
+A message names the whole way to a file, and not the short one that somebody has written
+compiler/files.rs, command::a_library_can_be_checked_by_itself
+-    match named(folder).or_else(|| named(&way)).or_else(|| named(&last_named(&way)?)) {
++    match named(&way).or_else(|| named(&last_named(&way)?)) {
+
+Only what is written last can be a library, so nobody finds back to one
+compiler/files.rs, command::a_library_can_be_a_link
+-    match named(folder).or_else(|| named(&way)).or_else(|| named(&last_named(&way)?)) {
++    match named(folder).or_else(|| named(&way)) {
+
+`..` leads back to a folder that the way has been in, and it is called what the system calls it
+compiler/files.rs, command::a_library_can_be_a_link
+-            _ => match been.iter().rfind(|b| b.1 == is) {
++            _ => match been.iter().rfind(|_| false) {
+
+`..` takes away the name in front of it, also behind a link
+compiler/files.rs, command::a_library_can_be_a_link
+-            _ => match been.iter().rfind(|b| b.1 == is) {
++            _ => match been.iter().nth_back(1) {
+
+A library counts that is named on the way, wherever it ends
+compiler/files.rs, command::a_library_can_be_a_link
+-    let ends = been.into_iter().filter(|(name, is, _)| *is == end && named(name).is_some());
++    let ends = been.into_iter().filter(|(name, is, _)| (*is == end || true) && named(name).is_some());
+
+Where the system is counts more than what somebody has named
+compiler/files.rs, command::a_library_can_be_a_link
+-    ends.max_by_key(|(_, _, written)| *written > 1).map(|(name, ..)| name)
++    ends.last().map(|(name, ..)| name)
+
+The first library that is named on the way counts, and not the last
+compiler/files.rs, command::a_library_can_be_a_link
+-    ends.max_by_key(|(_, _, written)| *written > 1).map(|(name, ..)| name)
++    ends.min_by_key(|(_, _, written)| *written <= 1).map(|(name, ..)| name)
 
 Nobody asks the shell for the way, if somebody has gone through a link
 compiler/files.rs, command::a_library_can_be_a_link
@@ -177,11 +212,6 @@ The shell is believed, whatever folder it speaks of
 compiler/files.rs, command::a_library_can_be_a_link
 -    if is_here { shell } else { here }
 +    if is_here || shell.is_absolute() { shell } else { here }
-
-Two names go away that nobody has written
-compiler/files.rs, command::a_library_can_be_checked_by_itself
--        let is_written = folder.ends_with(Path::new("libraries").join(library));
-+        let is_written = !library.is_empty();
 
 A debugger looks for all files of a library next to its main file
 compiler/c.rs, command::a_library_can_be_a_link
