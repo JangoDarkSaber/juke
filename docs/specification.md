@@ -97,7 +97,7 @@ object Wolf {
 - **The main file decides the order.** Whatever goes [by the order of the files](#10-time-and-order) goes through the main file from top to bottom, and through each file that it names at the place where it names it. What other files name changes nothing about that. Files that only others name come [after everything in the main file](#files-that-only-others-name).
 - **Two files can have the same name for something.** Whoever needs both [gives one of them another name](#two-files-one-name).
 
-A game can be divided without changing it: if the order stays the same, it is the same program, with the same [number](#17-the-same-on-every-machine). A recorded game goes the same way. The order stays the same if the things that go into a file have been next to each other, and its `use` stands where they were. What is in one file stays together, so a file with things from different places changes the order.
+A game can be divided without changing it: if every name still means who it did and the order stays the same, it is the same program, with the same [number](#17-the-same-on-every-machine). A recorded game goes the same way. What a file calls others is only known in there, so a new file repeats the `use` lines that its things need, with [the same names](#two-files-one-name) behind `with`. For what has stayed in the old file, it uses that one as well. The order stays the same if the things that go into a file have been next to each other, and its `use` stands where they were. What is in one file stays together, so a file with things from different places changes the order.
 
 `use` stands between objects and parts, in a line of its own. Everywhere else it is a name like any other, so a door can have a `function use()`.
 
@@ -118,7 +118,7 @@ The main file does not have to name every file. Those that it leaves out come af
 
 Here `level` and `hero` have their places in the main file. After everything in there come `wolf`, `gem` and `sword`, and then `pack`. The gem is before the sword, because `level.jk` names it first. The pack is last, although `wolf.jk` names it, because all others are nearer to the main file.
 
-**If the main file names every file, it says the whole order by itself.** If it leaves some out, a `use` in another file can decide about these. Somebody who adds, moves or takes out such a line can change who acts first among them. Then it is [another program](#17-the-same-on-every-machine), and old recordings do not fit it.
+**If the main file names every file, it says the whole order by itself.** If it leaves some out, a `use` in another file can decide about these. Somebody who adds, moves or takes out such a line can change who acts first among them. Then it is [another program](#17-the-same-on-every-machine), and old recordings do not fit it. The same can happen if the main file names one of them after all. Even at the end of the main file, that one comes before the others that it leaves out. The order stays the same if the main file first names those that have come before it, in the same order.
 
 #### Two files, one name
 
@@ -158,7 +158,7 @@ part Health {
 ```
 
 - **What the file says itself comes first:** its own objects and parts, and the names that it gives. After that comes what is public in the files that it uses.
-- **Juke does not choose.** If two of those files have the name, it is an error to write it, and only then: `Health is in combat.jk and in crops.jk. Give one of them another name, as in "use crops with Health as CropsHealth"`.
+- **Juke does not choose.** If two of those files have the name, it is an error to write it, and only then: `Health is in combat.jk and in crops.jk. Give one of them another name, as in "use crops with Health as CropsHealth". Then Health in this file means the one in combat.jk`.
 - **The new name takes the place of the old one, in this file and in no other.** It is still the same part or object, so whoever calls it something else can be handed a link to it. The order stays as it was, too.
 - **Several names** follow each other: `use crops with Health as PlantHealth, Seed as Corn`.
 - **A new name has to be free:** it cannot be the name of something in this file, of something else that this file gives a name, or of a type that Juke brings with it.

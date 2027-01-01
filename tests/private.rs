@@ -5,8 +5,10 @@ use juke::syntax::Error;
 use juke::{Files, Input, Link, Options, Refusal, Value, World, c, check::check, ir};
 
 mod divide;
+mod follow;
 mod hidden;
 use divide::*;
+use follow::do_what_it_says;
 use hidden::*;
 
 fn files(all: &[(&str, &str)]) -> Files {
@@ -654,8 +656,7 @@ fn a_private_name_is_never_in_the_way() {
     }
     let uses = "use a\nuse b\nuse c\n";
     let three = |a, b, c| game(&[("main.jk", lamp(uses)), ("a.jk", a), ("b.jk", b), ("c.jk", c)]);
-    let why =
-        "main.jk:4:21: Glow is in b.jk and in c.jk. Give one of them another name, as in \"use c with Glow as CGlow\"";
+    let why = "main.jk:4:21: Glow is in b.jk and in c.jk. Give one of them another name, as in \"use c with Glow as CGlow\". Then Glow in this file means the one in b.jk";
     assert_eq!(wrong(&three(hidden(1), part(2), part(3))), why);
     // what the file says itself comes first, as always
     assert_eq!(left(&game(&[("main.jk", lamp("use a\n") + &part(5)), ("a.jk", hidden(1))])), 5.0);
@@ -669,9 +670,12 @@ fn a_private_name_is_never_in_the_way() {
     let private = |file: &str, line: u32| {
         format!("main.jk:{line}:21: Glow is private in {file}.jk, so only that file can use it")
     };
-    let how = "main.jk:2:21: Glow is in b.jk. Write \"use b\" at the top of this file to use it here";
-    assert_eq!(far("use c\n", hidden(1), part(2)), how);
-    assert_eq!(far("use c\nuse a\n", hidden(1), part(2)), how.replace(":2:", ":3:"));
+    let how = "main.jk:2:21: Glow is in b.jk. Write \"use b\" at the end of this file to use it here";
+    let moves =
+        "That puts b.jk before a.jk, and old recordings do not fit. To keep the order, write \"use a\" before it";
+    assert_eq!(far("use c\n", hidden(1), part(2)), format!("{how}. {moves}"));
+    let how = how.replace(":2:", ":3:");
+    assert_eq!(far("use c\nuse a\n", hidden(1), part(2)), format!("{how}, so that the order stays as it is"));
     assert_eq!(far("use c\n", hidden(1), hidden(2)), private("a", 2));
     assert_eq!(far("use c\nuse b\n", hidden(1), hidden(2)), private("b", 3));
     // the main file can have private things too, also if it has no name
@@ -807,7 +811,8 @@ part Wand {
     assert_eq!(taken("Lamp", "object Lamp { }\n"), why("there is an object Lamp in this file"));
     assert_eq!(taken("Place", ""), why("Place is something that Juke brings with it"));
     let twice = with(&f, "main.jk", "use fires\n", "use fires with Spark as MagicSpark\n");
-    assert_eq!(wrong(&twice), why("MagicSpark is Spark in fires.jk in this file"));
+    // nobody has the name that is proposed
+    assert_eq!(wrong(&twice), why("MagicSpark is Spark in fires.jk in this file") + "2");
     let lamps = |code: &str| {
         let f = with(&game(code, "", magic), "main.jk", "MagicSpark\n", "Lamp\nuse lamps\n");
         Files(f.0.into_iter().chain([("lamps.jk".to_string(), "part Lamp { n = 1 }\n".to_string())]).collect())
@@ -816,29 +821,6 @@ part Wand {
     let why =
         "main.jk:14:22: Lamp is only a name for the host. Spark is private in magic.jk, so only that file can use it";
     assert_eq!(wrong(&lamps("for each l in all(Lamp) { }").clone()), why.replace("14:22", "14:27"))
-}
-
-/// Does what the message proposes. That is a whole line of the main file in quotes, or another name at the place that it is about.
-fn do_what_it_says(f: &Files) -> Files {
-    let Err(Error { at, message, .. }) = check(f) else { panic!("this should not compile: {f:?}") };
-    let mut lines: Vec<String> = f.0[0].1.lines().map(Into::into).collect();
-    if let Some((_, line)) = message.split_once("as in \"") {
-        let line = line.trim_end_matches('"');
-        let file = |l: &str| l.split(" with ").next().unwrap().to_string();
-        match lines.iter_mut().find(|l| file(l) == file(line)) {
-            Some(l) => *l = line.to_string(),
-            // at the end, because the files that only others name come after everything in the main file
-            None => lines.push(line.to_string()),
-        }
-    } else {
-        let (_, name) = message.rsplit_once("such as ").unwrap_or_else(|| panic!("{message}"));
-        let (line, col) = (&mut lines[at.line as usize - 1], at.col as usize - 1);
-        let end = line[col..].find([' ', ',']).map_or(line.len(), |n| col + n);
-        line.replace_range(col..end, name)
-    }
-    let mut f = f.clone();
-    f.0[0].1 = lines.join("\n") + "\n";
-    f
 }
 
 /// If a private object and a public one would have the same name for the host, the message proposes another name for the private
@@ -892,7 +874,11 @@ object Wand {
         (["use fire with Flame as Spark", "use magic"], "Spark", of_two),
         (["use sparks", "use magic"], "Spark", of_two),
         // only another file uses magic.jk
-        (["use fire with Flame as Spark", "use wands"], "Spark", of_two),
+        (
+            ["use fire with Flame as Spark", "use wands"],
+            "Spark",
+            "as in \"use magic with Spark as MagicSpark\" at the end, so that the order stays as it is",
+        ),
         // something else in there has another name already
         (
             ["use fire with Flame as Spark", "use magic with Wand as Staff"],
@@ -920,7 +906,7 @@ object Wand {
             let clash = game(uses, magic);
             let why = wrong(&clash);
             assert!(why.ends_with(how), "{uses:?}, {order:?}: {why}");
-            let fixed = do_what_it_says(&clash);
+            let fixed = do_what_it_says(&clash, false);
 
             // The same game, if that object had had this name from the beginning and never been in the way. Nobody can doubt whom
             // a name means in there
@@ -961,6 +947,8 @@ object Wand {
     let glow =
         "Glow is Flame in fire.jk in this file, so Spark in magic.jk needs another name here, such as MagicSpark";
     let own = "there is an object Spark in this file, so Flame in fire.jk needs another name here, such as FireFlame";
+    let moves = "That puts magic.jk before fire.jk, so its objects act first, and old recordings do not fit";
+    let moves = format!("{of_two} at the end. {moves}. To keep the order, write \"use fire\" before it");
     for (main, fire, magic, how) in [
         ("use fire with Flame as Spark\nuse magic", "private object Flame { }", "private object Spark { }", flame),
         ("use magic\nuse fire with Flame as Spark", "private object Flame { }", "private object Spark { }", flame),
@@ -974,11 +962,18 @@ object Wand {
         ("private object Spark { }\nuse magic", "", "object Spark { }", of_two),
         ("private object Spark { }\nuse magic", "", "private object Spark { }", of_two),
         ("use fire with Flame as Spark\nprivate object Spark { }", "object Flame { }", "", own),
+        // only another file uses the two, so no name in the main file means one of them
+        ("use wands", "object Spark { }", "private object Spark { }", &moves),
     ] {
-        let f = files(&[("main.jk", &format!("{main}\nobject Main {{ }}\n")), ("fire.jk", fire), ("magic.jk", magic)]);
+        let f = files(&[
+            ("main.jk", &format!("{main}\nobject Main {{ }}\n")),
+            ("fire.jk", fire),
+            ("magic.jk", magic),
+            ("wands.jk", "use fire\nuse magic\n"),
+        ]);
         let why = wrong(&f);
         assert!(why.ends_with(how), "{main}: {why}");
-        program(&do_what_it_says(&f));
+        program(&do_what_it_says(&f, false));
     }
 }
 

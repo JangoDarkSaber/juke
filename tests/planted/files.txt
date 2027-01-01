@@ -102,9 +102,9 @@ compiler/world.rs, files::moving_something_to_another_file_changes_nothing
 +        self.files == other.files || self.lines == other.lines && self.id == other.id && self.names.is_same(&other.names)
 
 Somebody is told to write `use jump-lab`, and that is not possible
-compiler/names.rs, files::a_file_only_knows_what_it_names
--    if !is_main || fine == path {
-+    if !is_main || !fine.is_empty() {
+compiler/names/advice.rs, files::a_file_only_knows_what_it_names
+-        if to == 0 && fine != path {
++        if to == 0 && fine.is_empty() {
 
 A file cannot be called like a word of the language
 compiler/syntax.rs, files::mistakes_say_which_file_they_are_in
