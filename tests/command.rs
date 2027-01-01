@@ -234,12 +234,22 @@ fn a_library_can_be_checked_by_itself() {
     std::fs::remove_dir_all(&root).unwrap()
 }
 
+/// A text that stands in C, as it is meant. Every unusual character is written as `\` and three digits there.
+fn out_of_c(text: &str) -> String {
+    let mut parts = text.split('\\');
+    let mut all = parts.next().unwrap().as_bytes().to_vec();
+    for part in parts {
+        all.push(u8::from_str_radix(&part[..3], 8).unwrap());
+        all.extend(&part.as_bytes()[3..])
+    }
+    String::from_utf8(all).unwrap()
+}
 /// Several games can share a library that is somewhere else. In the folder `libraries` of each, there is only a link to it. It is
 /// like a folder, whatever way somebody writes to it: it is called what the link is called, and finds the libraries that are next to
 /// the link. What is around the place where the link leads to has nothing to do with the game.
 #[test]
 fn a_library_can_be_a_link() {
-    let root = std::env::temp_dir().join(format!("juke-link-{}", std::process::id()));
+    let root = std::env::temp_dir().join(format!("juke+link-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&root);
     let (games, mut wrong) = (linked::games(&root), vec![]);
     for g in &games {
@@ -265,7 +275,7 @@ fn a_library_can_be_a_link() {
             let lines = c
                 .lines()
                 .filter_map(|l| l.strip_prefix("#line ")?.split_once(' ')?.1.strip_prefix('"')?.strip_suffix('"'));
-            let files: BTreeSet<String> = lines.filter(|f| *f != "juke").map(|f| f.replace("\\\\", "\\")).collect();
+            let files: BTreeSet<String> = lines.filter(|f| *f != "juke").map(out_of_c).collect();
             let texts: BTreeSet<_> = files.iter().map(|f| std::fs::read_to_string(way.here.join(f)).ok()).collect();
             let all: BTreeSet<_> = g.found("demo.jk").into_iter().map(|f| Some(f.1)).collect();
             is("c", texts.len() > 1 && texts.is_subset(&all));
