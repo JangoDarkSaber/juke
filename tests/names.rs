@@ -1,8 +1,11 @@
 //! Whom a name means in a game with several files: two of the same name, other names for them, what the host calls an object,
 //! and what a running game does if any of that is edited.
 use juke::syntax::Error;
-use juke::{Files, Link, Options, Value, World, c, check::check, files::together, files::uses, identity, ir};
+use juke::{Files, Link, Value, World, c, check::check, files::together, files::uses, identity, ir};
 use std::collections::BTreeMap;
+
+mod twins;
+use twins::{Both, world};
 
 fn files(all: &[(&str, &str)]) -> Files {
     Files(all.iter().map(|(n, t)| (n.to_string(), t.to_string())).collect())
@@ -29,9 +32,6 @@ fn moved(f: &Files, from: &str, to: &str) -> Files {
     let [from, to] = [from, to].map(|n| format!("use {}", n.strip_suffix(".jk").unwrap()));
     f.0.iter_mut().for_each(|t| t.1 = t.1.replace(&from, &to));
     f
-}
-fn world(f: &Files) -> World {
-    World::new(f, Options::default()).unwrap_or_else(|e| panic!("{e:?}\n{f:?}"))
 }
 fn num(w: &World, who: Link, field: &str) -> f32 {
     let Some(Value::Num(v)) = w.get(who, field) else { panic!("{field}") };
@@ -493,62 +493,7 @@ fn two_of_a_name_make_another_number_and_other_names_do_not() {
     }
 }
 
-fn told(w: &mut World) -> Vec<String> {
-    std::iter::from_fn(|| w.next_message()).map(|m| m.text).collect()
-}
-/// A game that runs, and the same once more, which nobody edits.
-struct Both {
-    w: World,
-    twin: World,
-}
 impl Both {
-    /// With one of each kind, all of them busy already.
-    fn new(f: &Files, kinds: &[&str]) -> Both {
-        let [w, twin] = [(); 2].map(|_| {
-            let mut w = world(f);
-            kinds.iter().for_each(|k| _ = w.spawn(k, k, 0).unwrap());
-            w
-        });
-        let mut both = Both { w, twin };
-        both.go_on(5);
-        both
-    }
-    /// Nobody can tell which of the two has been edited.
-    fn go_on(&mut self, ticks: u32) {
-        for _ in 0..ticks {
-            let [a, b] = [&mut self.w, &mut self.twin].map(|w| {
-                assert!(w.tick(&[]));
-                (w.hash(), w.events(), told(w))
-            });
-            assert_eq!(a, b)
-        }
-    }
-    /// This edit is turned down, and the game goes on as if there had been none.
-    fn refuses(&mut self, f: &Files, field: &str, message: &str) {
-        let kept = |w: &World| (w.kept().versions, w.kept().kinds, w.kept().texts);
-        let before = kept(&self.w);
-        // the second time, it does not have to be compiled any more
-        for _ in 0..2 {
-            let why = self.w.reload(f).expect_err(message);
-            assert!(!why.code, "{why:?}");
-            assert_eq!((&format!("{}:{}: {}", why.file, why.line, why.message)[..], &why.field[..]), (message, field));
-            assert_eq!(kept(&self.w), before, "{message}")
-        }
-        self.go_on(12)
-    }
-    /// Both get this edit, so there is still nothing to tell them apart.
-    fn both_take(&mut self, f: &Files) {
-        for w in [&mut self.w, &mut self.twin] {
-            w.reload(f).unwrap_or_else(|e| panic!("{e:?}\n{f:?}"))
-        }
-        self.go_on(5)
-    }
-    /// This is the same program, so what runs goes on in the new code.
-    fn goes_on_in(&mut self, f: &Files) {
-        self.w.reload(f).unwrap_or_else(|e| panic!("{e:?}\n{f:?}"));
-        assert_eq!(self.w.kept().versions, 1, "something still runs in the old code: {f:?}");
-        self.go_on(12)
-    }
     /// This is another program. Everybody keeps what they have, and what runs comes to its end in the old code.
     fn takes(&mut self, f: &Files) {
         self.w.reload(f).unwrap_or_else(|e| panic!("{e:?}\n{f:?}"));
