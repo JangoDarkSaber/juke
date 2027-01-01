@@ -7,6 +7,7 @@ mod files;
 mod game;
 mod host;
 pub mod objects;
+mod stamp;
 pub use ffi::Juke;
 pub use files::*;
 pub use game::*;

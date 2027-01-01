@@ -4,9 +4,10 @@ use bevy::time::TimeUpdateStrategy;
 use juke_bevy::{Controls, Cue, First, GameFile, GamePlugin, HostPlugin, Juke, Note, Object, Place, Saved};
 use std::{
     collections::BTreeMap,
+    io::Write,
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 #[path = "../../../tests/divide/mod.rs"]
@@ -1075,5 +1076,46 @@ fn whatever_happens_the_files_are_from_one_moment() {
     }
     let some = wrong.iter().take(5).fold(String::new(), |all, w| all + w + "\n");
     assert!(wrong.is_empty(), "{} of {} went wrong:\n{some}", wrong.len(), all.len());
+    std::fs::remove_dir_all(&root).unwrap()
+}
+
+/// In a frame in which nothing has changed, the plugin only asks what the system knows about the files. It reads none, so it does
+/// not matter how long they are.
+#[test]
+fn a_frame_without_changes_reads_nothing() {
+    let root = std::env::temp_dir().join(format!("juke-game-{}-quiet", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    /// How long this takes if nobody is in the way, in millionths of a second.
+    fn time(mut does: impl FnMut()) -> f64 {
+        let once = (0..100).map(|_| {
+            let begin = Instant::now();
+            does();
+            begin.elapsed().as_secs_f64() * 1e6
+        });
+        once.fold(f64::MAX, f64::min)
+    }
+    let game = |name: &str, letters: usize| -> Vec<PathBuf> {
+        let folder = root.join(name);
+        std::fs::create_dir_all(&folder).unwrap();
+        let all: Vec<_> = (0..40).map(|n| folder.join(format!("f{n}.jk"))).collect();
+        let uses = (1..40).map(|n| format!("use f{n}\n")).collect::<String>();
+        all[1..].iter().for_each(|f| std::fs::write(f, format!("// {}\n", "a".repeat(letters))).unwrap());
+        std::fs::write(&all[0], uses).unwrap();
+        all
+    };
+    let look = |all: &[PathBuf]| {
+        let (mut files, found) = GameFile::open(&all[0]);
+        assert_eq!(found.unwrap().len(), 40);
+        time(|| assert!(files.new_files().is_none()))
+    };
+    let (short, long) = (game("short", 10), game("long", 1_000_000));
+    let (few, many) = (look(&short), look(&long));
+    // how it would be to ask the path, and then once more where it ends
+    let twice = time(|| short.iter().for_each(|f| _ = std::hint::black_box((f.metadata(), f.canonicalize()))));
+    // this shows in the log of every system, also if all is well
+    let said =
+        format!("40 files: {few:.0} us for a look, {many:.0} if they are long, {twice:.0} to ask each path twice");
+    writeln!(std::io::stderr(), "{said}").unwrap();
+    assert!(many < few * 3.0, "{said}");
     std::fs::remove_dir_all(&root).unwrap()
 }

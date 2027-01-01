@@ -1,8 +1,7 @@
 //! The files of a game on the disk: the main file, and those that it and the others name with `use`.
 use crate::ffi::{File, uses_in};
+use crate::stamp::{self, Stamp};
 use bevy::prelude::*;
-#[cfg(unix)]
-use std::os::unix::fs::MetadataExt;
 use std::{
     env::{current_dir, var_os},
     fs,
@@ -36,18 +35,6 @@ struct Look {
     names: Vec<String>,
     stamps: Vec<Stamp>,
 }
-/// When a file was written, how long it is, and which one it is. Nothing if it is not there.
-type Stamp = Option<(SystemTime, u64, Which)>;
-/// Copies often keep their date. So a link can come to lead to another version whose files are exactly as old and as long. Nobody
-/// has to read them to know that they are others: the system has a number for every file, and knows when it was made. That matters
-/// as well, because the number of a file that is gone can go to the next one.
-///
-/// It does not show if somebody writes over a file and gives it its old date again. Only reading all of them every time would tell.
-#[cfg(unix)]
-type Which = (Option<SystemTime>, u64, u64);
-/// The number is not to be had here. Where the path ends, with every link followed, says the same.
-#[cfg(not(unix))]
-type Which = (Option<SystemTime>, Option<PathBuf>);
 impl GameFile {
     /// Opens the files and returns what is in them, if the main file can be read.
     pub fn open(path: &Path) -> (Self, Option<Vec<File>>) {
@@ -97,9 +84,13 @@ impl GameFile {
     }
     /// Looks at all of them, and says whether they are as they were the last time.
     fn look(&mut self) -> bool {
-        let at = self.seen.names.iter().map(|n| self.folder.join(n));
-        let now: Vec<Stamp> = at.map(|at| stamp(&at, fs::metadata(&at))).collect();
-        let before = std::mem::replace(&mut self.seen.stamps, now);
+        let before = std::mem::take(&mut self.seen.stamps);
+        for (i, name) in self.seen.names.iter().enumerate() {
+            // some disks do not care about capital letters. So if it was not there before, its name has to be right as well
+            let was_there = i == 0 || before.get(i).is_some_and(Option::is_some);
+            let now = stamp::at(&self.folder.join(name));
+            self.seen.stamps.push(now.filter(|_| was_there || is_there(&self.folder, name)))
+        }
         before == self.seen.stamps
     }
     /// Reads all files. It gives them back if every one of them is still the same after the last has been read. Otherwise, one can be
@@ -112,16 +103,15 @@ impl GameFile {
             let at = self.folder.join(&name);
             let open = fs::File::open(&at);
             self.tell(&name);
-            // this is about the file that has been opened, wherever its path leads to by now. And if there was none, that stays so,
-            // also if it comes back before the last look
+            let is_there = self.seen.stamps.is_empty() || is_there(&self.folder, &name);
             self.seen.stamps.push(match &open {
-                Ok(f) => stamp(&at, f.metadata()),
+                Ok(file) if is_there => stamp::of(file),
+                // if it was not there, that stays so, also if it comes back before the last look
+                Ok(_) => None,
                 Err(e) if e.kind() == ErrorKind::NotFound => None,
-                Err(_) => stamp(&at, fs::metadata(&at)),
+                Err(_) => stamp::at(&at),
             });
-            let text = open.and_then(io::read_to_string).ok();
-            if let Some(text) = text.filter(|_| name == self.seen.names[0] || !is_called_otherwise(&self.folder, &name))
-            {
+            if let Some(text) = open.and_then(io::read_to_string).ok().filter(|_| is_there) {
                 let file = (name, text);
                 let names = &mut self.seen.names;
                 names.extend(uses_in(&file).into_iter().filter(|n| !names.contains(n)).collect::<Vec<_>>());
@@ -186,27 +176,15 @@ fn here() -> PathBuf {
     let is_here = shell.is_absolute() && shell.canonicalize().is_ok_and(|s| here.canonicalize().is_ok_and(|h| s == h));
     if is_here { shell } else { here }
 }
-/// Whether a file is only found because the disk does not care about small and capital letters. The game would only work there. If
-/// there is none of this name at all, it has gone away just now, and then the last look notices that.
-fn is_called_otherwise(folder: &Path, name: &str) -> bool {
+/// Whether there is a file that is called exactly like this. Some disks do not care about small and capital letters, and the game
+/// would only work there.
+fn is_there(folder: &Path, name: &str) -> bool {
     let mut at = Path::new(".").join(folder);
-    name.split('/').any(|n| {
-        let all: Vec<_> = fs::read_dir(&at).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
+    name.split('/').all(|n| {
+        let found = fs::read_dir(&at).is_ok_and(|all| all.flatten().any(|e| e.file_name() == *n));
         at.push(n);
-        all.iter().all(|e| e != n) && all.iter().any(|e| e.eq_ignore_ascii_case(n))
+        found
     })
-}
-fn stamp(at: &Path, known: io::Result<fs::Metadata>) -> Stamp {
-    let m = known.ok()?;
-    Some((m.modified().ok()?, m.len(), which(at, &m)))
-}
-#[cfg(unix)]
-fn which(_: &Path, m: &fs::Metadata) -> Which {
-    (m.created().ok(), m.dev(), m.ino())
-}
-#[cfg(not(unix))]
-fn which(at: &Path, m: &fs::Metadata) -> Which {
-    (m.created().ok(), at.canonicalize().ok())
 }
 pub(crate) fn ms_since(t: SystemTime) -> f64 {
     t.elapsed().map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)

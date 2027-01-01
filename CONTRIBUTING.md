@@ -25,6 +25,12 @@ cargo test --workspace
 
 GitHub runs the first two on Linux, macOS and Windows, and the scripts on Linux.
 
+## When a result is wrong
+
+**Every wrong result that somebody sees is reported,** whether it comes from a test, a long run with random games, or a trial on the side. It does not matter if it was there before, if it is rare, or if it has nothing to do with the change. It goes into the pull request that is open, with what was done, what came out and how often. Whether it gets repaired, and when, is decided together with the owner. If it stays, that is written down there as well.
+
+Juke promises the same game on every machine, so one wrong result can be the only sign that this is not true. In one stress test, about one in fifty readings gave files from two versions of a library. That was taken for something old and rare, and nobody was told. It could stay in a running game for good.
+
 ## What a change has to keep
 
 - **The specification is what counts.** A change to the language changes [docs/specification.md](docs/specification.md) in the same pull request. `tests/documents.rs` compiles every example in the documents and follows every link.
