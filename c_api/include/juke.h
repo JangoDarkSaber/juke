@@ -36,7 +36,8 @@ typedef enum juke_status {
 typedef struct juke_handle { uint32_t slot, generation; } juke_handle;
 
 /* Why source text was turned down. Line and column start at 1, and 0 means that there is none. field, task and owner are
- * filled in when a running task still needs a field that the new code does not have. */
+ * filled in when a running task still needs a field that the new code does not have. A message that has no room ends in time.
+ * The command `juke check` says all of it. */
 typedef struct juke_diagnostic {
     uint32_t line, column;
     char message[256], field[64], task[64], owner[64];
@@ -64,11 +65,14 @@ juke_status juke_reload(juke_world *world, const char *source, size_t length, ju
 
 /* A game in several files. The first one is the main file, and it names the others with `use`. A file is called as it is
  * found from the main file's folder: enemies.jk for `use enemies`, and enemies/wolf.jk for `use enemies/wolf`. Files that
- * nobody names are left out, so a host can hand over everything that it has. The main file should have a name as well: after
- * an edit, the files say who is who, and a game that was one text without a name could be from any of them.
+ * nobody names are left out, so a host can hand over everything that it has, in any order behind the main file. The main
+ * file should have a name as well: after an edit, the files say who is who, and a game that was one text without a name could
+ * be from any of them.
+ * The files of a library are called libraries/weather/main.jk, libraries/weather/clouds.jk and so on, whoever uses it. Where
+ * they are kept is up to the host, so several games can share them.
  * If two files have an object of the same name, the main file gives one of them another name, and that is its kind here:
- * "DungeonDoor" after `use dungeon with Door as DungeonDoor`. While a world is open, such a name never comes to mean another
- * object. An edit that would do that is refused.
+ * "DungeonDoor" after `use dungeon with Door as DungeonDoor`. That is so for what is inside of a library as well. While a world
+ * is open, such a name never comes to mean another object. An edit that would do that is refused.
  * `private` in a file is about the code of other files, and never about the host: it finds private objects, fields, lists and
  * tuning like all others, by the same names, and can make, read, change and tune them. */
 typedef struct juke_file {
@@ -84,8 +88,12 @@ juke_status juke_open_files(const juke_file *files, size_t count, const juke_opt
 juke_status juke_reload_files(juke_world *world, const juke_file *files, size_t count, size_t *which,
                               juke_diagnostic *why);
 /* The files that this one names, one by one, as text that ends in a zero byte. For a host that wants to know which files it
- * has to look for. JUKE_BAD_ARGUMENT: there is no such number, or the name has no room. */
+ * has to look for. JUKE_BAD_ARGUMENT: there is no such number, or the name has no room. This is for the files of a game. In a
+ * library, `use clouds` means a file next to it, so the one below also has to know what the file is called. */
 juke_status juke_use_at(const char *source, size_t length, size_t i, char *name, size_t room);
+/* The same for every file, also for one in a library: for `use clouds` in libraries/weather/main.jk, this is
+ * libraries/weather/clouds.jk, and for `use library wind` it is libraries/wind/main.jk. */
+juke_status juke_file_use_at(const juke_file *file, size_t i, char *name, size_t room);
 
 /* --- Objects ------------------------------------------------------------------------------------------------------- */
 

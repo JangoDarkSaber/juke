@@ -124,6 +124,7 @@ unsafe extern "C" {
         why: *mut RawDiagnostic,
     ) -> Status;
     fn juke_use_at(source: *const c_char, length: usize, index: usize, name: *mut c_char, room: usize) -> Status;
+    fn juke_file_use_at(file: *const RawFile, index: usize, name: *mut c_char, room: usize) -> Status;
     fn juke_tuning_count(world: *const RawWorld) -> usize;
     fn juke_tuning_at(world: *const RawWorld, index: usize, out: *mut RawTuning) -> Status;
     fn juke_get_tuning(
@@ -165,7 +166,12 @@ pub struct Refusal {
 }
 impl From<RawDiagnostic> for Refusal {
     fn from(d: RawDiagnostic) -> Self {
-        Refusal { file: String::new(), line: d.line, message: text(&d.message), task: text(&d.task) }
+        let mut message = text(&d.message);
+        // There was no more room. What is missing can be how to keep the order of the game, so nobody should take this for all of it
+        if message.len() + 4 >= d.message.len() {
+            message += " ... (juke check says all of it)"
+        }
+        Refusal { file: String::new(), line: d.line, message, task: text(&d.task) }
     }
 }
 impl Refusal {
@@ -182,13 +188,19 @@ impl Refusal {
         Refusal { file, ..why.into() }
     }
 }
-/// The files that this one names with `use`, such as `enemies.jk`.
+/// The files that this one names with `use`, such as `enemies.jk`. This is for the files of a game.
 pub fn uses(source: &str) -> Vec<String> {
+    named(|i, name, room| unsafe { juke_use_at(source.as_ptr().cast(), source.len(), i, name, room) })
+}
+/// The same for every file, also for one in a library, where a path begins in another folder.
+pub fn uses_in(file: &File) -> Vec<String> {
+    let file = raw(std::slice::from_ref(file));
+    named(|i, name, room| unsafe { juke_file_use_at(file.as_ptr(), i, name, room) })
+}
+fn named(at: impl Fn(usize, *mut c_char, usize) -> Status) -> Vec<String> {
     let one = |i| {
         let mut name = [0u8; 1024];
-        let status =
-            unsafe { juke_use_at(source.as_ptr().cast(), source.len(), i, name.as_mut_ptr().cast(), name.len()) };
-        (status == OK).then(|| text(&name))
+        (at(i, name.as_mut_ptr().cast(), name.len()) == OK).then(|| text(&name))
     };
     (0..).map_while(one).collect()
 }

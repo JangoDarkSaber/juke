@@ -7,3 +7,7 @@ description = "Juke games in Bevy, compiled to native code, and reached only thr
 [dependencies]
 juke_c = { path = "../../c_api" }
 bevy.workspace = true
+
+[dev-dependencies]
+# only to compare which files it finds with those that `juke check` finds
+juke = { path = "../.." }

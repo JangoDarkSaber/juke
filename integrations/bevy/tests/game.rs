@@ -1,8 +1,13 @@
 //! A game that makes and destroys its own objects, inside Bevy and without a window.
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use juke_bevy::{Controls, Cue, First, GamePlugin, HostPlugin, Juke, Note, Object, Place, Saved};
-use std::path::PathBuf;
+use juke_bevy::{Controls, Cue, First, GameFile, GamePlugin, HostPlugin, Juke, Note, Object, Place, Saved};
+use std::path::{Path, PathBuf};
+
+#[path = "../../../tests/divide/mod.rs"]
+mod divide;
+#[path = "../../../tests/shelf/mod.rs"]
+mod shelf;
 
 const SRC: &str = "
 object Nest {
@@ -372,5 +377,148 @@ fn a_game_in_several_files_is_watched_as_a_whole() {
         cues.extend(g.tick(0.0, false).into_iter().map(|c| c.name))
     }
     assert_eq!(cues, ["bye"]);
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// A library that only another library uses is watched as well. An edit that does not go in leaves the whole game as it is, and the
+/// message says which file it is about.
+#[test]
+fn libraries_are_watched_like_everything_else() {
+    let folder = std::env::temp_dir().join(format!("juke-game-{}-libraries", std::process::id()));
+    let put = |name: &str, text: &str| {
+        let path = folder.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap()
+    };
+    let nest = "use library birds
+object Nest {
+    body: Body(radius: 1m)
+    input: Input
+    seen = 0
+    on update {
+        seen = all(Bird).count
+        if input.jump.pressed { make Bird at body.place + vec(0m, 2m, 0m) }
+    }
+}
+";
+    let wind = "part Wind {\n    lift = 3m/s\n    strong: Strong\n}\n";
+    let strong = "part Strong { times = 1 }\n";
+    put(
+        "libraries/birds/main.jk",
+        "use library air
+object Bird {
+    body: Body(radius: 0.2m)
+    wind: Wind
+    on update {
+        wind.blow(self)
+        if body.place.y > 5m {
+            cue(\"gone\")
+            destroy self
+        }
+    }
+}
+"
+        .replace("wind.blow(self)", "body.velocity.y = wind.lift")
+        .as_str(),
+    );
+    put("libraries/air/main.jk", &format!("use strong\n{wind}"));
+    put("libraries/air/strong.jk", strong);
+    let mut g = Game::at(folder.join("nest.jk"), nest);
+    g.tick(0.0, true);
+    assert_eq!(g.birds().len(), 1);
+    let height = |g: &mut Game| g.birds()[0].1.now.y;
+
+    // a file that only a library knows that only another library uses
+    let at = |name: &str| folder.join("libraries").join(name);
+    let before = height(&mut g);
+    assert!(matches!(&g.save_to(&at("air/strong.jk"), "part Strong { times = 2 }\n")[..], [Saved::Live { .. }]));
+    assert!(height(&mut g) > before);
+    let refused = |s: Vec<Saved>| match &s[..] {
+        [Saved::Refused { file, line, message, .. }] => (file.clone(), *line, message.clone()),
+        _ => panic!("{} answers", s.len()),
+    };
+    let wrong = |file: &str, line: u32, message: &str| (file.to_string(), line, message.to_string());
+    assert_eq!(
+        refused(g.save_to(&at("air/strong.jk"), "part Strong { times = 2m + 1 }\n")),
+        wrong("libraries/air/strong.jk", 1, "cannot add a distance and a plain number")
+    );
+    // the game goes on, and the same file can be right again
+    let before = height(&mut g);
+    assert!((0..5).all(|_| g.tick(0.0, false).is_empty()));
+    assert!(height(&mut g) > before);
+    assert!(matches!(&g.save_to(&at("air/strong.jk"), strong)[..], [Saved::Live { .. }]));
+    // what is inside of a library is for that one alone, also in an edit
+    let inside = "Strong is inside of the library air, so only that library can use it";
+    assert_eq!(
+        refused(g.save(&nest.replace("    seen = 0\n", "    seen = 0\n    strong: Strong?\n"))),
+        wrong("nest.jk", 6, inside)
+    );
+    assert!(matches!(&g.save(nest)[..], [Saved::Live { .. }]));
+
+    // a library that is not there yet, and then it is, with a file that is not there yet
+    let more = nest.replacen("use library birds\n", "use library birds\nuse library eggs\n", 1);
+    let missing = "there is no library called eggs. Its main file would be libraries/eggs/main.jk";
+    assert_eq!(refused(g.save(&more)), wrong("nest.jk", 2, missing));
+    std::fs::create_dir_all(at("eggs")).unwrap();
+    let missing =
+        "there is no file called libraries/eggs/shell.jk. A library only finds its own files and other libraries";
+    assert_eq!(
+        refused(g.save_to(&at("eggs/main.jk"), "use shell\nobject Egg { warm = 1 }\n")),
+        wrong("libraries/eggs/main.jk", 1, missing)
+    );
+    assert!(matches!(&g.save_to(&at("eggs/shell.jk"), "part Shell { thick = 1 }\n")[..], [Saved::Live { .. }]));
+    let mut cues = vec![];
+    while !g.birds().is_empty() {
+        cues.extend(g.tick(0.0, false).into_iter().map(|c| c.name))
+    }
+    assert_eq!(cues, ["gone"]);
+
+    // A message that has no room for how to keep the order says that there is more
+    put(
+        "libraries/birds/main.jk",
+        "use library air\nuse library eggs\nobject Bird { n = 1 }\nobject Feather { n = 1 }\n",
+    );
+    put("libraries/eggs/main.jk", "object Nest { n = 1 }\n");
+    put("libraries/air/main.jk", "object Gust { n = 1 }\n");
+    let (file, line, message) = refused(g.save(nest));
+    assert!(
+        (&*file, line) == ("nest.jk", 1)
+            && message.contains(" at the end. That puts ")
+            && message.ends_with(" ... (juke check says all of it)"),
+        "{file}:{line}: {message}"
+    );
+    std::fs::remove_dir_all(&folder).unwrap();
+}
+
+/// The plugin and `juke check` find the same files, whatever the game looks like: in the same order, and with the same names. That is
+/// so for a library by itself as well.
+#[test]
+fn the_plugin_finds_the_same_files_as_the_command() {
+    let folder = std::env::temp_dir().join(format!("juke-game-{}-find", std::process::id()));
+    let mut rng = divide::Rng(0x510e_527f_ade6_82d1);
+    for n in 0..30 {
+        let (root, game) = (folder.join(n.to_string()), shelf::Shelf::new(&mut rng).files());
+        for (name, text) in &game.0 {
+            let path = root.join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap()
+        }
+        let same = |main: &Path| {
+            let all = juke::Files::read(main).unwrap().0;
+            assert_eq!(GameFile::open(main).1.as_ref(), Some(&all), "{}", main.display());
+            all
+        };
+        let mut found = same(&root.join("main.jk"));
+        // everybody in the game is found, and nothing else is there
+        found.sort();
+        let mut all = game.0.clone();
+        all.sort();
+        assert_eq!(found, all);
+        for (library, _) in game.0.iter().filter(|f| f.0.starts_with("libraries/") && f.0.matches('/').count() == 2) {
+            let found = same(&root.join(library));
+            assert_eq!(found[0].0, *library);
+            assert!(juke::check::library(&juke::Files(found.clone())).is_ok(), "{library}: {found:?}")
+        }
+    }
     std::fs::remove_dir_all(&folder).unwrap();
 }

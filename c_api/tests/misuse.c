@@ -310,6 +310,102 @@ static int several_files(void) {
     EXPECT(juke_use_at(NULL, 4, 0, name, 8), JUKE_BAD_ARGUMENT);
     return bad;
 }
+/* A game with a library that needs another one. A host can hand over every file that it has, in any order behind the main file, or
+ * ask from there on which ones it needs. Both are the same game. */
+static size_t place_of(const juke_file *files, size_t count, const char *name) {
+    size_t i = 0;
+    while (i < count && strcmp(files[i].name, name)) i++;
+    return i;
+}
+static int libraries(void) {
+    int bad = 0;
+    juke_world *w = NULL, *other = NULL;
+    juke_diagnostic why;
+    juke_handle farm, cloud;
+    size_t which = 99;
+    char name[64];
+    static const char farm_jk[] = "use library weather with Cloud as RainCloud\nobject Farm {\n  wet: Wet\n  on update { wet.dry() }\n}\nobject Cloud { n = 7 }\n";
+    static const char weather[] = "use clouds\nuse library wind\npart Wet {\n  water = 3\n  wind: Wind\n  function dry() { water -= wind.force }\n}\n";
+    static const char clouds[] = "use main\nobject Cloud {\n  on update {\n    for each wet in all(Wet) { wet.water += 10 }\n  }\n}\n";
+    static const char wind[] = "use more/gusts\npart Wind { force = 1 }\n", gusts[] = "part Gust { n = 1 }\n";
+    juke_file files[] = {
+        FILE_OF("farm.jk", farm_jk), FILE_OF("libraries/wind/more/gusts.jk", gusts), FILE_OF("notes.jk", "nobody names this"),
+        FILE_OF("libraries/weather/clouds.jk", clouds), FILE_OF("libraries/wind/main.jk", wind), FILE_OF("clouds.jk", "nor this"),
+        FILE_OF("libraries/weather/main.jk", weather)
+    };
+    enum { N = sizeof files / sizeof *files };
+    /* looking for them one after the other: 5 of the 7 are needed */
+    juke_file found[N] = { files[0] };
+    size_t n = 1;
+    for (size_t at = 0; at < n; at++) {
+        for (size_t i = 0; juke_file_use_at(&found[at], i, name, sizeof name) == JUKE_OK; i++) {
+            size_t k = place_of(files, N, name);
+            EXPECT(k < N, 1);
+            if (place_of(found, n, name) == n && k < N) found[n++] = files[k];
+        }
+    }
+    EXPECT(n, 5);
+    static const char *const order[] = { "farm.jk", "libraries/weather/main.jk", "libraries/weather/clouds.jk", "libraries/wind/main.jk", "libraries/wind/more/gusts.jk" };
+    for (size_t i = 0; i < n && i < 5; i++) EXPECT(strcmp(found[i].name, order[i]), 0);
+    EXPECT(juke_open_files(files, N, NULL, &w, &which, &why), JUKE_OK);
+    EXPECT(juke_open_files(found, n, NULL, &other, &which, &why), JUKE_OK);
+    for (int i = 0; i < 2; i++) {
+        juke_world *one = i ? other : w;
+        /* an object that the library keeps to itself has a name for the host all the same, and here it is the one from the main file */
+        EXPECT(juke_spawn(one, TEXT("Farm"), TEXT("Farm"), 1, &farm), JUKE_OK);
+        EXPECT(juke_spawn(one, TEXT("RainCloud"), TEXT("cloud"), 2, &cloud), JUKE_OK);
+        for (int t = 0; t < 4; t++) EXPECT(juke_tick(one, NULL, 0), JUKE_OK);
+        EXPECT(number(one, farm, "wet.water"), 39);
+    }
+    EXPECT(juke_state_hash(w) == juke_state_hash(other), 1);
+    juke_world_destroy(other);
+    /* without one of them, the message is about the file that names it */
+    found[3] = (juke_file)FILE_OF("libraries/winds/main.jk", wind);
+    EXPECT(juke_check_files(found, n, &which, &why), JUKE_BAD_CODE);
+    EXPECT(which == 1 && why.line == 2 && !strcmp(why.message, "there is no library called wind. Its main file would be libraries/wind/main.jk"), 1);
+    /* a mistake deep in a library is refused, and everything goes on. `which` is its place among all files that were handed over */
+    uint64_t before = juke_state_hash(w);
+    files[1] = (juke_file)FILE_OF("libraries/wind/more/gusts.jk", "\npart Gust { n = 1m + 1 }\n");
+    which = 99;
+    EXPECT(juke_reload_files(w, files, N, &which, &why), JUKE_BAD_CODE);
+    EXPECT(which == 1 && why.line == 2 && !strcmp(why.message, "cannot add a distance and a plain number"), 1);
+    files[1] = (juke_file)FILE_OF("libraries/wind/more/gusts.jk", gusts);
+    /* the host knows that cloud by this name, and somebody else cannot get it */
+    files[0] = (juke_file)FILE_OF("farm.jk", "use library weather with Cloud as WetCloud\nobject Farm { wet: Wet }\nobject Cloud { n = 7 }\nobject RainCloud { n = 7 }\n");
+    EXPECT(juke_reload_files(w, files, N, &which, &why), JUKE_REFUSED);
+    EXPECT(which == 0 && why.line == 4 && strstr(why.message, "RainCloud is Cloud in libraries/weather/clouds.jk, and it would be RainCloud in farm.jk now") != NULL, 1);
+    EXPECT(juke_state_hash(w) == before, 1);
+    files[0] = (juke_file)FILE_OF("farm.jk", farm_jk);
+    EXPECT(juke_reload_files(w, files, N, &which, &why), JUKE_OK);
+    EXPECT(juke_tick(w, NULL, 0), JUKE_OK);
+    EXPECT(number(w, farm, "wet.water"), 48);
+    juke_world_destroy(w);
+    /* the function that has no name to go by is for the files of a game */
+    EXPECT(juke_use_at(TEXT(farm_jk), 0, name, sizeof name), JUKE_OK);
+    EXPECT(strcmp(name, "libraries/weather/main.jk"), 0);
+    EXPECT(juke_use_at(TEXT(weather), 0, name, sizeof name), JUKE_OK);
+    EXPECT(strcmp(name, "clouds.jk"), 0);
+    juke_file one = FILE_OF("libraries/weather/main.jk", weather);
+    EXPECT(juke_file_use_at(&one, 0, name, 28), JUKE_OK);
+    EXPECT(strcmp(name, "libraries/weather/clouds.jk"), 0);
+    EXPECT(juke_file_use_at(&one, 0, name, 27), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_file_use_at(&one, 1, name, sizeof name), JUKE_OK);
+    EXPECT(strcmp(name, "libraries/wind/main.jk"), 0);
+    EXPECT(juke_file_use_at(&one, 2, name, sizeof name), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_file_use_at(&one, 0, NULL, sizeof name), JUKE_BAD_ARGUMENT);
+    EXPECT(juke_file_use_at(NULL, 0, name, sizeof name), JUKE_BAD_ARGUMENT);
+    one.source = NULL;
+    EXPECT(juke_file_use_at(&one, 0, name, sizeof name), JUKE_BAD_ARGUMENT);
+    one = (juke_file){ NULL, 3, weather, 3 };
+    EXPECT(juke_file_use_at(&one, 0, name, sizeof name), JUKE_BAD_ARGUMENT);
+    one = (juke_file){ "\xff.jk", 4, weather, sizeof weather - 1 };
+    EXPECT(juke_file_use_at(&one, 0, name, sizeof name), JUKE_BAD_ARGUMENT);
+    /* and a file without a name is one of the game */
+    one = (juke_file){ "", 0, farm_jk, sizeof farm_jk - 1 };
+    EXPECT(juke_file_use_at(&one, 0, name, sizeof name), JUKE_OK);
+    EXPECT(strcmp(name, "libraries/weather/main.jk"), 0);
+    return bad;
+}
 /* What a file keeps to itself is a matter for code. A host finds all of it, as if that word were not there: objects, fields,
  * lists and tuning. */
 #define WAND(hide) "use game\npart Wand {\n  tuning { " hide "most = 2 }\n  " hide "made = 0\n  " hide "lit: bool\n  " hide "bits: list of Bit\n" \
@@ -398,7 +494,7 @@ int main(int argc, char **argv) {
     static char player[1 << 16], game[1 << 16];
     const size_t n = file(argc > 2 ? argv[1] : NULL, player, sizeof player), m = file(argc > 2 ? argv[2] : NULL, game, sizeof game);
     if (!n || !m) return fprintf(stderr, "misuse examples/player.jk examples/gems/gems.jk\n"), 2;
-    const int bad = one_player(player, n) + whole_game(game, m) + lists() + several_files() + private_things();
+    const int bad = one_player(player, n) + whole_game(game, m) + lists() + several_files() + libraries() + private_things();
     puts(bad ? "FAILED" : "Every wrong call through juke.h was refused.");
     return bad != 0;
 }

@@ -892,6 +892,8 @@ The host hears of a step only when it is over. Juke never calls the host.
 
 A message names the line, and the file if the game has several: `Wolf.update stopped at line 9 of enemies/wolf.jk`.
 
+The files of a [library](#libraries) are handed over like all others, as `libraries/weather/main.jk` and `libraries/weather/clouds.jk`. Where a host keeps them is its own business, so several games can share them. Besides the main file, which comes first, it does not matter in which order the files are handed over.
+
 From outside, an object has the name that [the main file](#two-files-one-name) has for it, and a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`. It does not matter whether something is [private](#public-and-private). That is between files, and from outside, everything can be read, changed, tuned and made as if the word were not there.
 
 ## 19. Grammar
