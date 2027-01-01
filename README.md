@@ -142,7 +142,7 @@ An engine opens a game from its text, makes the first object, and lets the game 
 | | Works today | Planned |
 | --- | --- | --- |
 | **Language** | Objects, parts, links, functions, loops, lists, units, tasks that wait, making and destroying objects, touching, games in several files, each with its own names, public and private | Handing lists to functions, text that is put together, a type for larger numbers |
-| **Libraries** | `Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag` are built in | Libraries for several games, a standard library in Juke, packages |
+| **Libraries** | `Body`, `Input`, `Stopwatch`, `Countdown`, `Boost` and `Flag` are built in. [Libraries of your own](docs/specification.md#libraries), for several games | C libraries, a standard library in Juke, packages |
 | **C** | A C program can run Juke, through [juke.h](c_api/include/juke.h) | Juke calls C |
 | **Live edits** | New code, fields, objects and tuning go into the running game | Compiling in the background, renaming a field |
 | **Errors** | A step that fails has changed nothing, and the message names the file and the line | |
@@ -193,7 +193,7 @@ game.jk ─▶ compiler ─▶ C ─┐
 
 ## Roadmap
 
-1. **Modules and libraries**: libraries for several games, C libraries, a standard library in Juke, packages
+1. **Libraries**: C libraries, a standard library in Juke, packages
 2. **More compiler optimization**, beginning with the layout of data
 3. **Finer control over memory and hardware**, step by step
 

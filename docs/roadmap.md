@@ -6,7 +6,7 @@
 
 ## Next
 
-1. **Modules and libraries,** in the steps below.
+1. **What is left of modules and libraries,** see below.
 2. **More compiler optimization.** The steps that were decided on 26 December 2026 are done: reading objects by row, asking many at once, comparing distances without the root, several objects at once with GCC, keeping the compiled runtime, and quicker migration. [shortcuts.md](../compiler/shortcuts.md) and [compiler/README.md](../compiler/README.md) say what they brought. A crowd now takes 1.0 to 1.2 times as long as the fastest native version. Everyday gameplay takes 2.4 to 2.9 times as long as the same in C or Rust with the same guarantees. The first threshold is 1.5 times, and the longer aim is to be as fast. What is left is the layout of data, less copying, using memory again, leaving out checks that cannot fail, cheaper undoing, and compiling only what has changed, in the background. Also several objects at once with clang wherever GCC does that now: the loop for GCC was tried with clang, and [shortcuts.md](../compiler/shortcuts.md) says why it is not that easy. `juke_list` promises an array of its own for every field, so it has to be settled first how the two go together.
 3. **Finer control over memory and hardware**, step by step, where measurements show the need.
 
@@ -14,22 +14,16 @@
 
 **Decided:** a module is one `.jk` file. There are no header files, and nothing is written down twice to declare it. What a file keeps to itself, it says in the file itself.
 
-**The first six steps are done.** A program that goes too deep has a message, and the compiler and the runtime are compared. A game can be written in several files, and the main file decides who acts first: see [the specification](specification.md#several-files). The checker is in several files as well, so that the next steps have room. A part is checked even if no object has it, so a library can have more than a game uses. Two files can have [the same name](specification.md#two-files-one-name) for something, so a library does not have to know what else is in a game. And a file can keep something [to itself](specification.md#public-and-private), so it can change without breaking the code of others.
+**The seven steps that were planned are done.** A program that goes too deep has a message, and the compiler and the runtime are compared. A game can be written in several files, and the main file decides who acts first: see [the specification](specification.md#several-files). The checker is in several files as well, so that the next steps have room. A part is checked even if no object has it, so a library can have more than a game uses. Two files can have [the same name](specification.md#two-files-one-name) for something, so a library does not have to know what else is in a game. A file can keep something [to itself](specification.md#public-and-private), so it can change without breaking the code of others. And several games can use the same [libraries](specification.md#libraries). Only one file of a library is open, so everything else in it can change. A library can get new parts, and the recordings of its games still fit. An edit in one goes into a running game like every other edit, as a whole or not at all. [The architecture review](architecture-review.md) has the reasons for these steps.
 
-This one is left. It is at least one change of its own, and [the architecture review](architecture-review.md) has the reasons.
-
-| Step | What it brings | What has to be settled first |
-| --- | --- | --- |
-| **7. Reusable local libraries** | Several games can use the same files | Where they are, and how a game names them. Whether a recorded game still fits if a library gets something new that the game does not use: today it [does not](../compiler/identity.md#what-makes-another-program-of-it). And how a library in several files keeps something to itself: what its files show each other, a game can use as well |
-
-After these, and without an order yet:
+What comes after them has no order yet:
 
 | Planned | What has to be settled first |
 | --- | --- |
-| Hot reloading across libraries that depend on each other | An edit in a library reaches everyone who uses it. It has to go in as a whole or not at all, as now |
 | Calling external C libraries from Juke | What a failing step can put back, and whether the game stays the same on every machine, if foreign code takes part |
 | A standard library, more and more of it written in Juke | Which parts of today's library need C at all. It is in the compiler and the runtime now: see [compiler/README.md](../compiler/README.md) |
-| Package management and dependency resolution | Everything above |
+| Large libraries | Whether one open file is enough. A line that hands on what is in another file, or a word for single names, could come later without changing what is there |
+| Package management and dependency resolution | Versions of a library, other places to look for one, and libraries that bring others along. Everything above |
 
 ## The language itself
 
