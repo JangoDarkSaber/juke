@@ -1,6 +1,8 @@
 //! The files of a game on the disk: the main file, and those that it and the others name with `use`.
 use crate::ffi::{File, uses_in};
 use bevy::prelude::*;
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
 use std::{
     env::{current_dir, var_os},
     fs,
@@ -19,14 +21,26 @@ pub struct GameFile {
     names: Vec<String>,
     seen: Vec<Stamp>,
     taken: Vec<Stamp>,
+    /// When everything was last as it was taken.
+    same: SystemTime,
 }
-/// When it was written, and how long it is. Nothing if it is not there.
-type Stamp = Option<(SystemTime, u64)>;
+/// When a file was written, how long it is, and which one it is. Nothing if it is not there.
+type Stamp = Option<(SystemTime, u64, Which)>;
+/// Copies often keep their date. So a link can come to lead to another version whose files are exactly as old and as long. Nobody
+/// has to read them to know that they are others: the system has a number for every file, and knows when it was made. That matters
+/// as well, because the number of a file that is gone can go to the next one.
+///
+/// It does not show if somebody writes over a file and gives it its old date again. Only reading all of them every time would tell.
+#[cfg(unix)]
+type Which = (Option<SystemTime>, u64, u64);
+/// The number is not to be had here. Where the path ends, with every link followed, says the same.
+#[cfg(not(unix))]
+type Which = (Option<SystemTime>, Option<PathBuf>);
 impl GameFile {
     /// Opens the files and returns what is in them, if the main file can be read.
     pub fn open(path: &Path) -> (Self, Option<Vec<File>>) {
-        let (folder, main) = place(path);
-        let mut file = GameFile { path: path.into(), folder, names: vec![main], seen: vec![], taken: vec![] };
+        let ((folder, main), same) = (place(path), SystemTime::now());
+        let mut file = GameFile { path: path.into(), folder, names: vec![main], seen: vec![], taken: vec![], same };
         let all = file.read();
         (file, all)
     }
@@ -35,11 +49,14 @@ impl GameFile {
         self.taken.clear();
         self
     }
-    /// All files, and when the last of them was written, once per save. Editors often write in two steps, so everything must
-    /// look the same twice running.
+    /// All files, and since when they are new, once per save. Editors often write in two steps, so everything must look the same
+    /// twice running.
     pub fn new_files(&mut self) -> Option<(Vec<File>, SystemTime)> {
         let now: Vec<Stamp> = self.names.iter().map(|n| stamp(&self.folder.join(n))).collect();
         let settled = now.first()?.is_some() && now == self.seen && now != self.taken;
+        if now == self.taken {
+            self.same = SystemTime::now()
+        }
         self.seen = now;
         if !settled {
             return None;
@@ -49,7 +66,8 @@ impl GameFile {
             self.taken.clear();
             return None;
         }
-        Some((all, self.taken.iter().flatten().map(|s| s.0).max()?))
+        // if it is only a link that leads somewhere else now, all of them can be old
+        Some((all, self.taken.iter().flatten().map(|s| s.0).max()?.max(self.same)))
     }
     fn read(&mut self) -> Option<Vec<File>> {
         self.names.truncate(1);
@@ -131,7 +149,11 @@ fn is_there(folder: &Path, name: &str) -> bool {
 }
 fn stamp(p: &Path) -> Stamp {
     let m = fs::metadata(p).ok()?;
-    Some((m.modified().ok()?, m.len()))
+    #[cfg(unix)]
+    let which = (m.created().ok(), m.dev(), m.ino());
+    #[cfg(not(unix))]
+    let which = (m.created().ok(), p.canonicalize().ok());
+    Some((m.modified().ok()?, m.len(), which))
 }
 pub(crate) fn ms_since(t: SystemTime) -> f64 {
     t.elapsed().map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)

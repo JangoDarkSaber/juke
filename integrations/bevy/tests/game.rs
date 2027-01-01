@@ -5,6 +5,7 @@ use juke_bevy::{Controls, Cue, First, GameFile, GamePlugin, HostPlugin, Juke, No
 use std::{
     collections::BTreeMap,
     path::{Path, PathBuf},
+    time::{Duration, SystemTime},
 };
 
 #[path = "../../../tests/divide/mod.rs"]
@@ -687,5 +688,149 @@ fn games_that_share_a_library_all_hear_of_an_edit() {
     assert!([0, 3].iter().all(|i| answers[*i].is_empty()) && answers[1..3].iter().all(live));
     assert_eq!(lifts(&mut games), [4.0, 6.0, 6.0, 4.0]);
     drop(games);
+    std::fs::remove_dir_all(&root).unwrap()
+}
+
+/// A link can come to lead to another version of a library whose files are exactly as old and as long, as after copying them with
+/// their dates. Nobody has saved anything, and the game takes the new version in all the same: as a whole, or not at all.
+#[test]
+fn another_version_can_look_the_same() {
+    let root = std::env::temp_dir().join(format!("juke-game-{}-same", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let date = SystemTime::now() - Duration::from_secs(86_400);
+    let age = |path: &Path| std::fs::File::options().write(true).open(path).unwrap().set_modified(date).unwrap();
+    let put = |name: &str, text: &str| {
+        let path = root.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(&path, text).unwrap();
+        age(&path)
+    };
+    // how fast something grows comes from both files, so it would show if a game had one of each version
+    let version = |place: &str, lift: &str, times: &str| {
+        let wind = "use strong\npart Wind {\n    strong: Strong\n    function lift()";
+        put(&format!("{place}/air/main.jk"), &format!("{wind} {{ return strong.lift() * {times} }}\n}}\n"));
+        put(
+            &format!("{place}/air/strong.jk"),
+            &format!("part Strong {{\n    function lift() {{ return {lift} }}\n}}\n"),
+        )
+    };
+    for (place, lift, times) in [("one", "3", "1"), ("two", "4", "2"), ("new", "5", "3"), ("bad", "m", "2")] {
+        version(place, lift, times);
+        for file in ["main.jk", "strong.jk"] {
+            let look = |place: &str| std::fs::metadata(root.join(place).join("air").join(file)).unwrap();
+            let (this, one) = (look(place), look("one"));
+            assert_eq!((this.modified().unwrap(), this.len()), (one.modified().unwrap(), one.len()))
+        }
+    }
+    let near = ["libraries", "one/libraries", "one/air/libraries", "two/air/libraries"];
+    near.iter().for_each(|place| version(place, "9", "9"));
+    let air = root.join("farm/libraries/air");
+    std::fs::create_dir_all(air.parent().unwrap()).unwrap();
+    let to = |place: &str| Path::new("..").join("..").join(place).join("air");
+    if !linked::link(&to("one"), &air) {
+        return;
+    }
+    let nest = "use library air
+object Nest {
+    body: Body(radius: 1m)
+    input: Input
+    wind: Wind
+    left = 0
+    on update { left += wind.lift() }
+}
+";
+    let mut g = Game::at(root.join("farm/nest.jk"), nest);
+    /// How fast it grows in the next ticks, and what it says about its files.
+    fn next(g: &mut Game) -> (Vec<f32>, Vec<Saved>) {
+        let (mut by, mut said) = (vec![], vec![]);
+        for _ in 0..6 {
+            let before = g.left();
+            g.tick(0.0, false);
+            by.push(g.left() - before);
+            said.extend(g.app.world_mut().resource_mut::<Messages<Saved>>().drain())
+        }
+        by.dedup();
+        (by, said)
+    }
+    // whoever hears of it is not told that it took a whole day
+    let is_live = |said: &[Saved]| matches!(said, [Saved::Live { ms, .. }] if *ms < 3_600_000.0);
+    let is_refused =
+        |said: &[Saved]| matches!(said, [Saved::Refused { file, line: 2, .. }] if file == "libraries/air/strong.jk");
+    let switch = |place: &str| {
+        linked::unlink(&air);
+        assert!(linked::link(&to(place), &air))
+    };
+    let edit = |name: &str, text: &str| std::fs::write(root.join(name), text).unwrap();
+    let strong = |lift: &str| format!("part Strong {{\n    function lift() {{ return {lift} }}\n}}\n");
+
+    age(&g.path);
+    next(&mut g);
+    let (by, said) = next(&mut g);
+    assert!(by == [3.0] && said.is_empty(), "nobody has done anything");
+    for (place, before, after) in [("two", 3.0, 8.0), ("one", 8.0, 3.0), ("new", 3.0, 15.0), ("two", 15.0, 8.0)] {
+        switch(place);
+        let (by, said) = next(&mut g);
+        assert_eq!(by, [before, after], "{place}");
+        assert!(is_live(&said), "{place}")
+    }
+    // one that does not work changes nothing
+    switch("bad");
+    let (by, said) = next(&mut g);
+    assert!(by == [8.0] && is_refused(&said));
+    switch("two");
+    let (by, said) = next(&mut g);
+    assert!(by == [8.0] && is_live(&said));
+    // the version from before has nothing to do with the game any more, and neither has what is around both
+    for name in ["one/air/strong.jk"].into_iter().map(String::from).chain(near.map(|n| format!("{n}/air/strong.jk"))) {
+        edit(&name, &strong("7 + 7"));
+        let (by, said) = next(&mut g);
+        assert!(by == [8.0] && said.is_empty(), "{name}")
+    }
+    edit("two/air/strong.jk", &strong("7 + 7"));
+    let (by, said) = next(&mut g);
+    assert!(by == [8.0, 28.0] && is_live(&said));
+    // the link stays as it is, and another folder comes to the place where it leads to
+    version("two", "4", "2");
+    assert_eq!(next(&mut g).0, [28.0, 8.0]);
+    std::fs::rename(root.join("two/air"), root.join("two/old")).unwrap();
+    std::fs::rename(root.join("new/air"), root.join("two/air")).unwrap();
+    let (by, said) = next(&mut g);
+    assert!(by == [8.0, 15.0] && is_live(&said));
+    // everything there is thrown away and made anew
+    std::fs::remove_dir_all(root.join("two/air")).unwrap();
+    version("two", "4", "2");
+    let (by, said) = next(&mut g);
+    assert!(by == [15.0, 8.0] && is_live(&said));
+    // while somebody changes the link, it can be away for a moment
+    linked::unlink(&air);
+    g.tick(0.0, false);
+    assert!(linked::link(&to("two"), &air));
+    let (by, said) = next(&mut g);
+    assert!(by == [8.0] && said.is_empty(), "it is the same as before");
+
+    // a single file can be a link as well
+    let pool = |place: &str, n: u32| put(&format!("{place}/pool.jk"), &format!("part Pool {{ n = {n} }}\n"));
+    (pool("one", 1), pool("two", 2));
+    put("farm/swim.jk", "use pool\nobject Duck { pool: Pool }\n");
+    let (at, to) = (root.join("farm/pool.jk"), |place: &str| Path::new("..").join(place).join("pool.jk"));
+    assert!(linked::link(&to("one"), &at));
+    let (mut files, all) = GameFile::open(&root.join("farm/swim.jk"));
+    assert!(all.unwrap()[1].1.contains("n = 1") && files.new_files().is_none());
+    linked::unlink(&at);
+    assert!(linked::link(&to("two"), &at));
+    let mut is_taken = |n: u32| {
+        assert!(files.new_files().is_none(), "it has to look the same twice");
+        assert!(files.new_files().unwrap().0[1].1.contains(&format!("n = {n}")));
+        assert!(files.new_files().is_none(), "once is enough")
+    };
+    is_taken(2);
+    // many disks give the number of a file that is gone to the next one. Windows even gives it the time at which the other was made
+    for n in if cfg!(windows) { 0..0 } else { 3..8 } {
+        std::thread::sleep(Duration::from_millis(15));
+        std::fs::remove_file(root.join("two/pool.jk")).unwrap();
+        pool("two", n);
+        is_taken(n)
+    }
+    drop(g);
     std::fs::remove_dir_all(&root).unwrap()
 }
