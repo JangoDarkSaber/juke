@@ -1074,6 +1074,9 @@ fn whatever_happens_the_files_are_from_one_moment() {
         let tell = next.clone();
         let (mut files, mut has) = GameFile::open_while(&main, Some(Box::new(move |_| tell())));
         let mut is_right = has == (last < 100).then(is);
+        // in two, there is a file that only more has in the game, and somebody never stops writing that one
+        let comes = |version: &str| plan.iter().any(|p| matches!(p.1, To(v) if v == version));
+        let is_busy = comes("two") && comes("more");
         // when it was, and what there was: at every look, and after everything that the plugin does then
         let (mut now, mut left_alone) = (Duration::ZERO, Duration::ZERO);
         let mut there = vec![(now, is())];
@@ -1081,6 +1084,9 @@ fn whatever_happens_the_files_are_from_one_moment() {
             let frame = if *is_uneven { Duration::from_millis(1 + rng.below(70) as u64) } else { QUIET };
             now += frame;
             next();
+            if is_busy {
+                std::fs::write(root.join("two/air/gusts.jk"), "a".repeat(1 + there.len() % 7)).unwrap()
+            }
             there.push((now, is()));
             let new = later(&mut files, frame).new_files().map(|f| f.0);
             there.push((now, is()));

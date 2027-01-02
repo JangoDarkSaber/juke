@@ -7,7 +7,8 @@
 //!
 //! What somebody saves gets into the running game, all files together, once nothing has changed in any of them for 50 milliseconds
 //! ([`QUIET`]). Until then, the game goes on with what it has. Every change begins the wait anew. So saves that follow each other faster
-//! are one change, and a program that writes all the time is only heard when it stops. A game that is only starting does not wait.
+//! are one change. And as long as a program writes one of the files all the time, nothing gets in, whatever else somebody edits. Only
+//! those files count that the game still has after an edit. A game that is only starting does not wait.
 //!
 //! The wait is for programs that write a file in several steps. What is there in between can be a game as well, only without a field or
 //! with other rules. What a running game loses to that does not come back with the rest.

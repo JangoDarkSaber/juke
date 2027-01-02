@@ -370,6 +370,20 @@ fn what_waits_for_a_task_gives_way_to_something_newer() {
     std::fs::rename(&away, &main).unwrap();
     g.tick(0.0, false);
     assert!(words(&said(&mut g)) == ["live"] && used(&g).is_none());
+    // it does not use this file any more. So it is not out of date because of what happens in there
+    let busy = |n: usize| format!("part Busy {{ n = 1 }}\n// {}\n", "a".repeat(1 + n % 7));
+    let write = |n: usize| std::fs::write(folder.join("busy.jk"), busy(n)).unwrap();
+    let uses = || {
+        write(0);
+        put(&format!("use busy\n{old}"))
+    };
+    g.play(&[(Duration::ZERO, &uses), (g.frame * 20, &|| ())]);
+    begin(&mut g, &|| ());
+    let writes: Vec<_> = (0..30).map(|n| move || write(n)).collect();
+    let writes = writes.iter().enumerate().map(|(n, f)| (g.frame * 2 * n as u32, f as &dyn Fn()));
+    let steps: Vec<Step> = [(Duration::ZERO, &waits as &dyn Fn())].into_iter().chain(writes).collect();
+    let (grown, told) = g.play(&steps);
+    assert!(grown == [1.0, 10.0] && words(&told) == ["waiting", "live"] && used(&g).is_none(), "{grown:?}");
     drop(g);
     std::fs::remove_dir_all(&folder).unwrap()
 }
@@ -405,6 +419,16 @@ fn nothing_is_read_while_it_waits() {
     put(more);
     assert!((0..50).all(|_| look(ms(1)) == (0, false)));
     assert_eq!(look(ms(1)), (3, true));
+    // One of them is written every 40 ms. So the two others are read once, to see whether the game still has that one, and it stays closed
+    put(text);
+    for n in 0..400 {
+        if n % 40 == 0 {
+            std::fs::write(folder.join("near.jk"), format!("// {}\n", "a".repeat(1 + n / 40 % 7))).unwrap()
+        }
+        assert_eq!(look(ms(1)), (if n == 50 { 2 } else { 0 }, false), "{n}")
+    }
+    assert!((400..410).all(|_| look(ms(1)) == (0, false)));
+    assert_eq!(look(ms(1)), (3, true));
     std::fs::remove_dir_all(&folder).unwrap()
 }
 
@@ -427,6 +451,241 @@ fn a_start_does_not_wait() {
     let all = taken(&mut files.retry(), &looks, &[]);
     assert!(all.len() == 1 && all[0].0 <= QUIET, "{all:?}");
     drop(g);
+    std::fs::remove_dir_all(&folder).unwrap()
+}
+
+/// Somebody writes a file all the time, and then the game no longer uses it. That does not keep the edit out, wherever the game had it
+/// from. And the plugin never opens a file that it sees changing.
+///
+/// If the game still has the file from somewhere else, nothing gets in before it is left alone.
+#[test]
+fn nobody_waits_for_a_file_that_the_game_no_longer_uses() {
+    /// The files of a game, the one that somebody writes every 40 ms, what another one becomes, and how long that takes to get in.
+    type Case<'a> = (&'a [(&'a str, &'a str)], &'a str, (&'a str, &'a str), Option<u64>);
+    let (weather, climate) = (("nest.jk", "use weather\n"), ("climate.jk", "use weather\n"));
+    let cases: [Case; 9] = [
+        (&[weather], "weather.jk", ("nest.jk", "// new\n"), Some(50)),
+        // through another file that the game goes on using, and through one that it does not use any more either
+        (&[("nest.jk", "use climate\n"), climate], "weather.jk", ("climate.jk", "// new\n"), Some(50)),
+        (&[("nest.jk", "use climate\n"), climate], "weather.jk", ("nest.jk", "// new\n"), Some(50)),
+        // a library, a file inside of one, and a library that only another one uses
+        (&[("nest.jk", "use library weather\n")], "libraries/weather/main.jk", ("nest.jk", "// new\n"), Some(50)),
+        (
+            &[("nest.jk", "use library weather\n"), ("libraries/weather/main.jk", "use wind\n")],
+            "libraries/weather/wind.jk",
+            ("libraries/weather/main.jk", "// new\n"),
+            Some(50),
+        ),
+        (
+            &[("nest.jk", "use library birds\n"), ("libraries/birds/main.jk", "use library weather\n")],
+            "libraries/weather/main.jk",
+            ("libraries/birds/main.jk", "// new\n"),
+            Some(50),
+        ),
+        // another one comes instead, and nobody has watched that one yet
+        (&[weather, ("sun.jk", "")], "weather.jk", ("nest.jk", "use sun\n"), Some(100)),
+        // the game still has it, from another file or under another name
+        (&[("nest.jk", "use weather\nuse climate\n"), climate], "weather.jk", ("nest.jk", "use climate\n"), None),
+        (&[weather], "weather.jk", ("nest.jk", "use weather with Rain as Drops\n"), None),
+    ];
+    let folder = folder("busy");
+    for (n, (files, busy, edit, after)) in cases.iter().enumerate() {
+        for part in 0..4 {
+            let root = folder.join(format!("{n}-{part}"));
+            let put = |name: &str, text: &str| {
+                let path = root.join(name);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap()
+            };
+            files.iter().chain([&(*busy, "")]).for_each(|(name, text)| put(name, text));
+            let opened = Arc::new(Mutex::new(vec![]));
+            let tell = {
+                let opened = opened.clone();
+                move |name: &str| opened.lock().unwrap().push(name.to_string())
+            };
+            let (mut files, _) = GameFile::open_while(&root.join("nest.jk"), Some(Box::new(tell)));
+            opened.lock().unwrap().clear();
+            // the edit comes at 100, and the last one of the others at 1,000 and something
+            let (mut got, mut last) = (vec![], 0);
+            for now in (0..1200).step_by(10) {
+                if now % 40 == part * 10 && now <= 1000 {
+                    // two that follow each other never have the same length
+                    put(busy, &format!("// {}\n", "a".repeat(1 + now as usize / 40 % 7)));
+                    last = now
+                }
+                if now == 100 {
+                    put(edit.0, edit.1)
+                }
+                got.extend(later(&mut files, ms(10)).new_files().map(|f| (now, f.0)));
+                assert!(now > 1000 || !opened.lock().unwrap().iter().any(|f| f == busy), "{n}: {busy} at {now}")
+            }
+            let right = (after.map_or(last + 50, |a| 100 + a), juke::Files::read(&root.join("nest.jk")).unwrap().0);
+            assert_eq!(got, [right], "{n}, from {part} on")
+        }
+    }
+    std::fs::remove_dir_all(&folder).unwrap()
+}
+
+/// Two files of a game change, and one of them is still being written when the other one has been left alone. What it named before still
+/// counts then. So nobody has to get to know those files again, and wait for them once more.
+#[test]
+fn a_file_that_is_still_written_names_whom_it_named_before() {
+    let folder = folder("still");
+    let put = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+    [("nest.jk", "use climate\n"), ("climate.jk", "use weather\n"), ("weather.jk", "")]
+        .iter()
+        .for_each(|f| put(f.0, f.1));
+    let (mut files, _) = GameFile::open(&folder.join("nest.jk"));
+    let looks: Vec<_> = (1..=40).map(|n| ms(5) * n).collect();
+    let main = || put("nest.jk", "use climate\n// new\n");
+    let (half, whole) = (|| put("climate.jk", "// n"), || put("climate.jk", "// new\nuse weather\n"));
+    let got = taken(&mut files, &looks, &[(ms(5), &main), (ms(20), &half), (ms(65), &whole)]);
+    assert!(got.len() == 1 && got[0].0 == ms(115) && got[0].1.len() == 3, "{got:?}");
+    std::fs::remove_dir_all(&folder).unwrap()
+}
+
+/// A running game has a library that somebody writes all the time, and then its main file no longer uses it. That one is written in two
+/// steps, and what is there in between lacks a field. Every tick goes by the old rules or by the new ones, and nothing gets lost.
+#[test]
+fn a_running_game_can_drop_a_file_that_somebody_always_writes() {
+    let folder = folder("drops");
+    let (main, library) = (folder.join("nest.jk"), folder.join("libraries/strong/main.jk"));
+    std::fs::create_dir_all(library.parent().unwrap()).unwrap();
+    let old = NEST.replace("use strong", "use library strong");
+    let new =
+        NEST.replace("use strong\n", "").replace("    strong: Strong\n", "").replace("by * strong.times()", "by * 2");
+    let half = new.replace("    kept = 0\n", "");
+    for fps in [30, 60, 144] {
+        std::fs::write(&library, STRONG).unwrap();
+        let mut g = Game::slow(main.clone(), &old, Duration::from_secs(1) / fps);
+        g.keep(7.0);
+        let others: Vec<_> = (0..25)
+            .map(|n| {
+                let (library, text) = (&library, format!("{STRONG}// {}\n", "a".repeat(1 + n % 7)));
+                move || std::fs::write(library, &text).unwrap()
+            })
+            .collect();
+        let edits: [(Duration, &dyn Fn()); 2] =
+            [(ms(405), &|| std::fs::write(&main, &half).unwrap()), (ms(445), &|| std::fs::write(&main, &new).unwrap())];
+        let mut steps: Vec<Step> =
+            others.iter().enumerate().map(|(n, f)| (ms(40) * n as u32, f as &dyn Fn())).collect();
+        steps.extend(edits);
+        steps.sort_by_key(|s| s.0);
+        // it is in before the library is left alone. After that, it does not matter what happens there
+        let (by, said) = g.play(&steps[..steps.len() - 8]);
+        assert!(by == [1.0, 2.0] && matches!(said[..], [Saved::Live { .. }]) && g.kept() == 7.0, "{fps}: {by:?}");
+        let (by, said) = g.play(&[(ms(5), others.last().unwrap())]);
+        assert!(by == [2.0] && said.is_empty() && g.kept() == 7.0)
+    }
+    std::fs::remove_dir_all(&folder).unwrap()
+}
+
+/// A game and two libraries, of which every file can name others.
+struct Net {
+    folder: PathBuf,
+    /// For every file: whom it names, how often somebody has written it, and the first look that could see the last of that.
+    files: Vec<(Vec<usize>, usize, u64)>,
+}
+impl Net {
+    const FILES: [&str; 8] = [
+        "nest.jk",
+        "a.jk",
+        "b.jk",
+        "c.jk",
+        "libraries/x/main.jk",
+        "libraries/x/in.jk",
+        "libraries/y/main.jk",
+        "libraries/y/in.jk",
+    ];
+    /// What each of them can write after `use`, and which file that is.
+    const USES: [&[(&str, usize)]; 8] = [
+        &[("a", 1), ("b", 2), ("c", 3), ("library x", 4), ("library y", 6)],
+        &[("nest", 0), ("b", 2), ("c", 3), ("library x", 4)],
+        &[("a", 1), ("c", 3), ("library y", 6)],
+        &[("a", 1), ("b", 2), ("library x", 4)],
+        &[("in", 5), ("library y", 6)],
+        &[("main", 4), ("library y", 6)],
+        &[("in", 7)],
+        &[("main", 6)],
+    ];
+    fn text(&self, file: usize) -> String {
+        let uses = self.files[file].0.iter().map(|u| format!("use {}\n", Net::USES[file][*u].0));
+        // Those that follow each other never have the same length, whatever they name. On some systems, they can have the same date
+        uses.collect::<String>() + &format!("// {}\n", "a".repeat(1 + self.files[file].1 % 5 * 50))
+    }
+    fn write(&mut self, file: usize, now: u64) {
+        (self.files[file].1, self.files[file].2) = (self.files[file].1 + 1, now);
+        std::fs::write(self.folder.join(Net::FILES[file]), self.text(file)).unwrap()
+    }
+    /// The same, and it names others now.
+    fn edit(&mut self, file: usize, now: u64, rng: &mut divide::Rng) {
+        self.files[file].0 = (0..Net::USES[file].len()).filter(|_| rng.below(5) < 2).collect();
+        self.write(file, now)
+    }
+    /// The files that the game has now, in the order in which they are named.
+    fn has(&self) -> Vec<usize> {
+        let (mut all, mut i) = (vec![0], 0);
+        while let Some(&file) = all.get(i) {
+            let uses = self.files[file].0.iter().map(|u| Net::USES[file][*u].1);
+            all.extend(uses.filter(|u| !all.contains(u)).collect::<Vec<_>>());
+            i += 1
+        }
+        all
+    }
+    fn all(&self) -> Vec<(String, String)> {
+        self.has().into_iter().map(|f| (Net::FILES[f].to_string(), self.text(f))).collect()
+    }
+}
+/// Random games with libraries. Some files are written all the time, and others come to name other files than before. Whatever the
+/// plugin hands over is what is there, and each of its files has been left alone. And as soon as that is so for all files that the game
+/// has now, it gets in. `GAMES=100000` tries more.
+#[test]
+fn a_game_gets_in_once_its_own_files_are_left_alone() {
+    let folder = folder("random");
+    ["libraries/x", "libraries/y"].iter().for_each(|f| std::fs::create_dir_all(folder.join(f)).unwrap());
+    let mut rng = divide::Rng(0x5be0_cd19_137e_2179);
+    let (mut dropped, mut kept) = (0, 0);
+    for game in 0..std::env::var("GAMES").map_or(150, |n| n.parse().unwrap()) {
+        let mut net = Net { folder: folder.clone(), files: vec![(vec![], 0, 0); 8] };
+        (0..8).for_each(|f| net.edit(f, 0, &mut rng));
+        let (mut files, found) = GameFile::open(&folder.join("nest.jk"));
+        let mut got = net.all();
+        assert_eq!(found.as_ref(), Some(&got));
+        // Some files are written every few milliseconds, with less than the wait in between, until everybody stops at 1,000. Of the
+        // others, some are edited before 300
+        let (busy, free): (Vec<_>, Vec<_>) = (0..8).partition(|f| *f > 0 && rng.below(4) == 0);
+        let busy: Vec<(usize, u64)> = busy.into_iter().map(|f| (f, 5 + rng.below(40) as u64)).collect();
+        let edits = 1 + rng.below(4);
+        let edits: Vec<_> = (0..edits).map(|_| (1 + rng.below(300) as u64, free[rng.below(free.len())])).collect();
+        let is_busy = |net: &Net| net.has().iter().any(|f| busy.iter().any(|b| b.0 == *f));
+        let had_busy = is_busy(&net);
+        let (mut now, mut alone) = (0, None);
+        while now < 1200 {
+            let before = now;
+            now += 1 + rng.below(30) as u64;
+            for (_, f) in edits.iter().filter(|e| before < e.0 && e.0 <= now) {
+                net.edit(*f, now, &mut rng)
+            }
+            for (f, _) in busy.iter().filter(|b| now <= 1000 && now / b.1 > before / b.1) {
+                net.write(*f, now)
+            }
+            let what =
+                || format!("game {game} at {now}, {busy:?} are busy, edits {edits:?}, left alone since {alone:?}");
+            let is_alone = net.has().iter().all(|f| net.files[*f].2 + 50 <= now);
+            if let Some((new, _)) = later(&mut files, ms(now - before)).new_files() {
+                assert!(is_alone && new == net.all(), "{}: this is not it, or only just now: {new:?}", what());
+                got = new
+            }
+            // Files that are new to the game are known from then on at the latest, and have to be left alone as well
+            let since = alone.filter(|_| is_alone).unwrap_or(now);
+            assert!(!is_alone || now < since + 50 || got == net.all(), "{}: it is not in: {:?}", what(), net.all());
+            alone = is_alone.then_some(since);
+            if before <= 1000 && now > 1000 {
+                (dropped, kept) = (dropped + (had_busy && !is_busy(&net)) as u32, kept + is_busy(&net) as u32)
+            }
+        }
+    }
+    assert!(dropped > 5 && kept > 5, "{dropped} games dropped such a file, and {kept} still had one");
     std::fs::remove_dir_all(&folder).unwrap()
 }
 

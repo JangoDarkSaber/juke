@@ -19,11 +19,9 @@ pub struct GameFile {
     /// The main file. The others are found from its folder.
     pub path: PathBuf,
     folder: PathBuf,
-    /// The last look at them, and what the game has.
-    seen: Look,
-    taken: Look,
-    /// When a look last found something else than the one before.
-    changed: Instant,
+    /// The files as they were at the last look, and when they were handed over. The main file is the first one.
+    seen: Vec<Watched>,
+    taken: Vec<Watched>,
     /// When everything was last as it was taken.
     same: SystemTime,
     #[doc(hidden)]
@@ -36,12 +34,16 @@ pub struct GameFile {
 /// nothing when all have been read.
 #[doc(hidden)]
 pub type WhileReading = Box<dyn FnMut(&str) + Send + Sync>;
-/// The files of the game, and how each of them looked. Among them are those that were named and not there, and those of libraries,
-/// also if only another library uses them.
-#[derive(Clone, PartialEq, Default)]
-struct Look {
-    names: Vec<String>,
-    stamps: Vec<Stamp>,
+/// A file of the game, or of a library, also if only another library uses it. It can also have been named and not be there.
+#[derive(Clone)]
+struct Watched {
+    name: String,
+    stamp: Stamp,
+    /// When a look last found something else here than the one before.
+    changed: Instant,
+    /// Whether it has been read since then, and which files it named when somebody last read it.
+    is_read: bool,
+    uses: Vec<String>,
 }
 impl GameFile {
     /// Opens the files and returns what is in them, if the main file can be read.
@@ -50,12 +52,12 @@ impl GameFile {
     }
     #[doc(hidden)]
     pub fn open_while(path: &Path, while_reading: Option<WhileReading>) -> (Self, Option<Vec<File>>) {
-        let ((folder, main), same) = (place(path), SystemTime::now());
-        let (path, seen) = (path.into(), Look { names: vec![main], stamps: vec![] });
-        let (taken, changed) = (Look::default(), Instant::now());
-        let mut file = GameFile { path, folder, seen, taken, changed, same, while_reading, clock: None };
-        // nothing runs yet. So if somebody is just changing something, all of it can be read again at once
-        let all = (0..100).find_map(|_| file.read());
+        let ((folder, name), same) = (place(path), SystemTime::now());
+        let main = Watched { name, stamp: None, changed: Instant::now(), is_read: false, uses: vec![] };
+        let (path, seen) = (path.into(), vec![main]);
+        let mut file = GameFile { path, folder, seen, taken: vec![], same, while_reading, clock: None };
+        // nothing runs yet. So it waits for nobody, and if somebody is just changing something, all of it can be read again at once
+        let all = (0..100).find_map(|_| file.read(Duration::ZERO));
         if all.is_some() {
             file.taken = file.seen.clone()
         }
@@ -63,79 +65,97 @@ impl GameFile {
     }
     /// Report the files again as if they were new, because what they held at the start could not be used.
     pub fn retry(mut self) -> Self {
-        self.taken = Look::default();
+        self.taken.clear();
         self
     }
-    /// All files, and since when they are new, once per save: when nothing has changed for [`QUIET`], and everything is still the same
-    /// after all of it has been read. If the main file is there and cannot be read, there are none.
+    /// All files, and since when they are new, once per save: when nothing has changed in any of them for [`QUIET`], and everything is
+    /// still the same after all of it has been read. If the main file is there and cannot be read, there are none.
     pub fn new_files(&mut self) -> Option<(Vec<File>, SystemTime)> {
         self.look();
         if self.is_taken() {
             self.same = SystemTime::now();
             return None;
         }
+        let now = self.now();
+        let waits = |f: &Watched| now - f.changed < QUIET;
         // an empty main file is one that somebody has only begun to write, however long that takes
-        let length = self.seen.stamps.first()?.as_ref()?.1;
-        if length == 0 || self.now() - self.changed < QUIET {
+        let main = &self.seen[0];
+        if main.stamp.as_ref()?.1 == 0 || waits(main) {
             return None;
         }
-        let before = self.seen.clone();
-        let all = self.read()?;
-        if self.seen != before {
-            // either something has changed just now, or other files belong to the game, and nobody has watched those yet
-            self.changed = self.now();
+        // The game may no longer have one that still changes. Only those can tell that have changed themselves and are left alone by now
+        if self.seen.iter().any(waits) && !self.seen.iter().any(|f| !f.is_read && !waits(f)) {
             return None;
         }
-        self.taken = before;
+        let all = self.read(QUIET)?;
+        if self.seen.iter().any(waits) {
+            // it still has it. Or there are files that are new to the game, and nobody knows yet whether those are left alone
+            return None;
+        }
+        self.taken = self.seen.clone();
         // if it is only a link that leads somewhere else now, all of them can be old
-        Some((all, self.taken.stamps.iter().flatten().map(|s| s.0).max()?.max(self.same)))
+        Some((all, self.taken.iter().filter_map(|f| Some(f.stamp.as_ref()?.0)).max()?.max(self.same)))
     }
     /// Whether the files are those that were handed over last.
     pub(crate) fn is_taken(&self) -> bool {
-        self.seen == self.taken
+        let is_same = |(now, then): (&Watched, &Watched)| now.name == then.name && now.stamp == then.stamp;
+        self.seen.len() == self.taken.len() && self.seen.iter().zip(&self.taken).all(is_same)
     }
     fn now(&self) -> Instant {
         self.clock.unwrap_or_else(Instant::now)
     }
-    /// Looks at all of them, and says whether they are as they were the last time. If not, the wait begins anew.
+    /// Looks at all of them, and says whether they are as they were the last time. Those that are not have to be left alone from now on.
     fn look(&mut self) -> bool {
-        let before = std::mem::take(&mut self.seen.stamps);
-        for (i, name) in self.seen.names.iter().enumerate() {
+        let mut is_same = true;
+        for i in 0..self.seen.len() {
+            let file = &self.seen[i];
             // some disks do not care about capital letters. So if it was not there before, its name has to be right as well
-            let was_there = i == 0 || before.get(i).is_some_and(Option::is_some);
-            let now = stamp::at(&self.folder.join(name));
-            self.seen.stamps.push(now.filter(|_| was_there || is_there(&self.folder, name)))
-        }
-        let is_same = before == self.seen.stamps;
-        if !is_same {
-            self.changed = self.now()
+            let was_there = i == 0 || file.stamp.is_some();
+            let stamp = stamp::at(&self.folder.join(&file.name));
+            let stamp = stamp.filter(|_| was_there || is_there(&self.folder, &file.name));
+            if stamp != file.stamp {
+                let changed = self.now();
+                let file = &mut self.seen[i];
+                (file.stamp, file.changed, file.is_read) = (stamp, changed, false);
+                is_same = false
+            }
         }
         is_same
     }
-    /// Reads all files. It gives them back if every one of them is still the same after the last has been read. Otherwise, one can be
-    /// from before a change and the next from after it, and nobody has ever written those two for each other.
-    fn read(&mut self) -> Option<Vec<File>> {
-        self.seen.names.truncate(1);
-        self.seen.stamps.clear();
-        let mut all = vec![];
-        while let Some(name) = self.seen.names.get(self.seen.stamps.len()).cloned() {
-            let at = self.folder.join(&name);
-            let open = fs::File::open(&at);
-            self.tell(&name);
-            let is_there = self.seen.stamps.is_empty() || is_there(&self.folder, &name);
-            self.seen.stamps.push(match &open {
-                Ok(file) if is_there => stamp::of(file),
-                // if it was not there, that stays so, also if it comes back before the last look
-                Ok(_) => None,
-                Err(e) if e.kind() == ErrorKind::NotFound => None,
-                Err(_) => stamp::at(&at),
-            });
-            if let Some(text) = open.and_then(io::read_to_string).ok().filter(|_| is_there) {
-                let file = (name, text);
-                let names = &mut self.seen.names;
-                names.extend(uses_in(&file).into_iter().filter(|n| !names.contains(n)).collect::<Vec<_>>());
-                all.push(file)
-            }
+    /// Reads the files from the main file on, and finds out which ones the game has now. It gives them back if every one of them is still
+    /// the same after the last has been read. Otherwise, one can be from before a change and the next from after it, and nobody has ever
+    /// written those two for each other.
+    ///
+    /// Those that have changed within this time stay closed, because somebody can still be writing them. They are missing in what it
+    /// gives back, and until they have been read, they name whom they named before.
+    fn read(&mut self, wait: Duration) -> Option<Vec<File>> {
+        let (before, now) = (std::mem::take(&mut self.seen), self.now());
+        let (mut names, mut all) = (vec![before[0].name.clone()], vec![]);
+        while let Some(name) = names.get(self.seen.len()).cloned() {
+            let known = before.iter().find(|f| f.name == name);
+            let file = if let Some(file) = known.filter(|f| now - f.changed < wait) {
+                file.clone()
+            } else {
+                let at = self.folder.join(&name);
+                let open = fs::File::open(&at);
+                self.tell(&name);
+                let is_there = self.seen.is_empty() || is_there(&self.folder, &name);
+                let stamp = match &open {
+                    Ok(file) if is_there => stamp::of(file),
+                    // if it was not there, that stays so, also if it comes back before the last look
+                    Ok(_) => None,
+                    Err(e) if e.kind() == ErrorKind::NotFound => None,
+                    Err(_) => stamp::at(&at),
+                };
+                // nobody has watched it yet, or it has changed since the last look
+                let changed = known.filter(|f| f.stamp == stamp).map_or_else(|| self.now(), |f| f.changed);
+                let text = open.and_then(io::read_to_string).ok().filter(|_| is_there);
+                all.extend(text.map(|t| (name.clone(), t)));
+                let uses = all.last().filter(|f| f.0 == name).map(uses_in).unwrap_or_default();
+                Watched { name, stamp, changed, is_read: true, uses }
+            };
+            names.extend(file.uses.iter().filter(|n| !names.contains(n)).cloned().collect::<Vec<_>>());
+            self.seen.push(file)
         }
         self.tell("");
         self.look().then_some(all)
