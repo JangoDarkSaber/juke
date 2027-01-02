@@ -137,6 +137,8 @@ An engine opens a game from its text, makes the first object, and lets the game 
 - **From C, or anything that can call C:** [juke.h](c_api/include/juke.h) is all of it, and `cargo build --release -p juke_c` builds the library. [gems.c](examples/gems/gems.c) plays a whole game that way.
 - **In Bevy:** `HostPlugin` and `GamePlugin` from [integrations/bevy](integrations/bevy) do it, as in [this example](examples/gems/src/lib.rs). Every object of the game gets an entity, which follows it and goes when it goes.
 
+**If a program writes Juke files while a game runs in Bevy,** it should write a new file next to the old one, and then rename it to that. The game takes in a save once its files have not changed for 50 milliseconds. This makes it unlikely that half of a file gets in. It does not rule it out, because nobody can see whether a program has finished writing.
+
 ## What works, and what does not
 
 | | Works today | Planned |

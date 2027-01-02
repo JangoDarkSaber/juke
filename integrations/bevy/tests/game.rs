@@ -1,7 +1,7 @@
 //! A game that makes and destroys its own objects, inside Bevy and without a window.
 use bevy::prelude::*;
 use bevy::time::TimeUpdateStrategy;
-use juke_bevy::{Controls, Cue, First, GameFile, GamePlugin, HostPlugin, Juke, Note, Object, Place, Saved};
+use juke_bevy::{Controls, Cue, First, GameFile, GamePlugin, HostPlugin, Juke, Note, Object, Place, QUIET, Saved};
 use std::{
     collections::BTreeMap,
     io::Write,
@@ -14,6 +14,7 @@ use std::{
 mod divide;
 #[path = "../../../tests/linked/mod.rs"]
 mod linked;
+mod quiet;
 #[path = "../../../tests/shelf/mod.rs"]
 mod shelf;
 
@@ -49,6 +50,14 @@ object Bird {
 struct Game {
     app: App,
     path: PathBuf,
+    /// How much later it is in the next frame, for the plugin. If nothing says otherwise, files that have not changed since the last
+    /// frame have been left alone for long enough.
+    frame: Duration,
+}
+/// Lets this much time pass for the plugin. Then it does not matter how long a test takes.
+fn later(files: &mut GameFile, by: Duration) -> &mut GameFile {
+    files.clock = Some(files.clock.unwrap_or_else(Instant::now) + by);
+    files
 }
 impl Game {
     fn new(name: &str, src: &str) -> Game {
@@ -64,12 +73,13 @@ impl Game {
         ))
         .insert_resource(TimeUpdateStrategy::FixedTimesteps(1));
         app.update();
-        Game { app, path }
+        Game { app, path, frame: QUIET }
     }
     /// One tick. Gives back the cues.
     fn tick(&mut self, x: f32, jump: bool) -> Vec<Cue> {
         let mut c = self.app.world_mut().resource_mut::<Controls>();
         (c.direction.x, c.jump) = (x, jump);
+        later(&mut self.app.world_mut().resource_mut::<GameFile>(), self.frame);
         self.app.update();
         self.app.world_mut().resource_mut::<Messages<Cue>>().drain().collect()
     }
@@ -562,8 +572,8 @@ fn the_plugin_finds_the_same_files_as_the_command() {
     assert!(found.iter().all(|f| f.len() == 1), "{found:?}");
     // once one of them has the right name, it is there
     std::fs::rename(root.join("Wind.jk"), root.join("wind.jk")).unwrap();
-    assert!(files.new_files().is_none(), "it has to look the same twice");
-    assert_eq!(files.new_files().map(|f| f.0.len()), Some(2));
+    assert!(later(&mut files, QUIET).new_files().is_none(), "it has to be left alone first");
+    assert_eq!(later(&mut files, QUIET).new_files().map(|f| f.0.len()), Some(2));
     std::fs::remove_dir_all(&folder).unwrap();
 }
 
@@ -620,14 +630,18 @@ fn look(way: &str) {
             }
             let (other, text) = (other.join("clouds.jk"), std::fs::read_to_string(other.join("clouds.jk")).unwrap());
             std::fs::write(&other, format!("{text}// another one\n")).unwrap();
-            assert!((0..3).all(|_| files.new_files().is_none()), "{} is not in the game", other.display())
+            assert!(
+                (0..3).all(|_| later(&mut files, QUIET).new_files().is_none()),
+                "{} is not in the game",
+                other.display()
+            )
         }
         let (at, text) = (g.real.join("clouds.jk"), std::fs::read_to_string(g.real.join("clouds.jk")).unwrap());
         for text in [format!("{text}// more\n"), text] {
             std::fs::write(&at, text).unwrap();
-            assert!(files.new_files().is_none(), "it has to look the same twice");
-            assert_eq!(files.new_files().map(|f| f.0), Some(g.found(file)), "after an edit");
-            assert!(files.new_files().is_none(), "once is enough")
+            assert!(later(&mut files, QUIET).new_files().is_none(), "it has to be left alone first");
+            assert_eq!(later(&mut files, QUIET).new_files().map(|f| f.0), Some(g.found(file)), "after an edit");
+            assert!(later(&mut files, QUIET).new_files().is_none(), "once is enough")
         }
     }
 }
@@ -916,9 +930,9 @@ object Nest {
     linked::unlink(&at);
     assert!(linked::link(&to("two"), &at));
     let mut is_taken = |n: u32| {
-        assert!(files.new_files().is_none(), "it has to look the same twice");
-        assert!(files.new_files().unwrap().0[1].1.contains(&format!("n = {n}")));
-        assert!(files.new_files().is_none(), "once is enough")
+        assert!(later(&mut files, QUIET).new_files().is_none(), "it has to be left alone first");
+        assert!(later(&mut files, QUIET).new_files().unwrap().0[1].1.contains(&format!("n = {n}")));
+        assert!(later(&mut files, QUIET).new_files().is_none(), "once is enough")
     };
     is_taken(2);
     // many disks give the number of a file that is gone to the next one
@@ -933,8 +947,8 @@ object Nest {
 }
 
 /// The files of a game and of its library can change at any point: between two looks, and while any of them is read. Whatever the
-/// plugin hands over was on the disk like that at the look before, and still is. And the last of it is what is there in the end.
-/// `GAMES=100000` tries more.
+/// plugin hands over was on the disk like that for as long as it has to be left alone, and still is. And the last of it is what is
+/// there in the end. `GAMES=100000` tries more.
 #[test]
 fn whatever_happens_the_files_are_from_one_moment() {
     let root = std::env::temp_dir().join(format!("juke-game-{}-moment", std::process::id()));
@@ -1024,9 +1038,13 @@ fn whatever_happens_the_files_are_from_one_moment() {
         (0..count).map(|_| (0..1 + rng.below(6)).map(|_| (1 + rng.below(20), ALL[rng.below(ALL.len())])).collect());
     // and somebody who does not stop while the plugin tries to open the game
     let never = (1..=410).map(|at| (at, ALL[1 + at % 2])).collect();
-    let all: Vec<Vec<_>> = pairs.chain(moments).chain(missed).chain(some).chain([never]).collect();
+    let some: Vec<Vec<_>> = some.collect();
+    let all: Vec<Vec<_>> = pairs.chain(moments).chain(missed).chain([never]).collect();
+    // between two looks, there is exactly as much time as is needed, or anything from a thousandth of a second on
+    let all: Vec<_> =
+        all.into_iter().map(|plan| (plan, false)).chain(some.into_iter().map(|plan| (plan, true))).collect();
     let mut wrong = vec![];
-    'plans: for plan in &all {
+    'plans: for (plan, is_uneven) in &all {
         for (n, (place, _)) in VERSIONS.iter().enumerate() {
             put(root.join(place).join("air/strong.jk"), &format!("part Strong {{ n = {n} }}\n"), date)
         }
@@ -1056,21 +1074,36 @@ fn whatever_happens_the_files_are_from_one_moment() {
         let tell = next.clone();
         let (mut files, mut has) = GameFile::open_while(&main, Some(Box::new(move |_| tell())));
         let mut is_right = has == (last < 100).then(is);
-        let mut quiet = 0;
-        while quiet < 6 {
-            let before = is();
+        // in two, there is a file that only more has in the game, and somebody never stops writing that one
+        let comes = |version: &str| plan.iter().any(|p| matches!(p.1, To(v) if v == version));
+        let is_busy = comes("two") && comes("more");
+        // when it was, and what there was: at every look, and after everything that the plugin does then
+        let (mut now, mut left_alone) = (Duration::ZERO, Duration::ZERO);
+        let mut there = vec![(now, is())];
+        while left_alone < QUIET * 6 {
+            let frame = if *is_uneven { Duration::from_millis(1 + rng.below(70) as u64) } else { QUIET };
+            now += frame;
             next();
-            if let Some((new, _)) = files.new_files() {
-                is_right &= new == before && new == is();
+            if is_busy {
+                std::fs::write(root.join("two/air/gusts.jk"), "a".repeat(1 + there.len() % 7)).unwrap()
+            }
+            there.push((now, is()));
+            let new = later(&mut files, frame).new_files().map(|f| f.0);
+            there.push((now, is()));
+            if let Some(new) = new {
+                let since = there.iter().rposition(|t| t.0 + QUIET <= now);
+                is_right &= since.is_some_and(|i| there[i..].iter().all(|t| t.1 == new));
                 has = Some(new)
             }
             if !is_right {
                 wrong.push(format!("{plan:?}: nobody has written this like that, or only just now: {has:?}"));
                 continue 'plans;
             }
-            quiet += (clock.lock().unwrap().now > last) as usize
+            if clock.lock().unwrap().now > last {
+                left_alone += frame
+            }
         }
-        if has != Some(is()) || (0..3).any(|_| files.new_files().is_some()) {
+        if has != Some(is()) || (0..3).any(|_| later(&mut files, QUIET).new_files().is_some()) {
             wrong.push(format!("{plan:?}: this is not the last of it, or it comes again: {has:?}"))
         }
     }

@@ -20,7 +20,8 @@ pub struct Change {
     pub from: f32,
     pub to: f32,
 }
-/// What happened to a save. `ms` runs from the file being written, or a link being changed, to the change being in place.
+/// What happened to a save. `ms` runs from the file being written, or a link being changed, to the change being in place. The wait
+/// ([`QUIET`](crate::QUIET)) is a part of that.
 #[derive(Message)]
 pub enum Saved {
     Live {
@@ -66,7 +67,8 @@ impl Plugin for HostPlugin {
     }
 }
 
-/// A save that only running code is blocking: its files, when they were written, and what it is waiting for.
+/// A save that only running code is blocking: its files, when they were written, and what it is waiting for. It goes in later, unless
+/// somebody has begun to write newer ones by then.
 #[derive(Resource, Default)]
 pub(crate) struct Held(Option<(Vec<File>, SystemTime, Refusal)>);
 
@@ -79,12 +81,17 @@ pub(crate) fn watch(
 ) {
     let (files, when, told) = match file.new_files() {
         Some((t, w)) => (t, w, None),
-        None => match held.0.take() {
+        // if these are no longer the files, it stays out, even if nobody knows yet whether the new ones are finished
+        None => match held.0.take_if(|_| file.is_taken()) {
             Some((t, w, why)) => (t, w, Some(why)),
             None => return,
         },
     };
     held.0 = None;
+    if files.is_empty() {
+        // somebody has written the main file, and it cannot be read. So far, nobody is told
+        return;
+    }
     let before = juke.tuning();
     let result = juke.reload_files(&files);
     let ms = ms_since(when);

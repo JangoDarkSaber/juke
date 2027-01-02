@@ -99,6 +99,7 @@ fn the_screen_reads_every_rule_from_the_game() {
     std::thread::sleep(std::time::Duration::from_millis(15));
     std::fs::write(&path, other).unwrap();
     look(&mut app, false);
+    std::thread::sleep(juke_bevy::QUIET);
     let ([keys, ..], hearts) = look(&mut app, false);
     assert!(keys.contains("turns 1 gem or more"), "{keys}");
     assert_eq!(hearts, 7);
