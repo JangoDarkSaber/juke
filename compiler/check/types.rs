@@ -2,7 +2,8 @@
 use super::Checker;
 use super::library::LIB;
 use crate::ir;
-use crate::names::{plain, private_in};
+use crate::libraries::can_use;
+use crate::names::{only_for, plain};
 use crate::syntax::{At, Name, Res, Type, fail};
 
 /// A type as the language knows it. Numbers carry their unit as powers of metres and seconds.
@@ -145,9 +146,14 @@ impl<'a> Checker<'a> {
             let fun = t.funs.iter().find(|f| *f.name == *name);
             let hides = field.is_some_and(|f| f.is_private) || fun.is_some_and(|f| f.is_private);
             let home = self.lines.which(t.at.line);
-            if home != here && (t.is_private || hides) {
-                let what = if t.is_private { plain(&t.name) } else { name.into() };
-                return fail(private_in(&what, &self.lines.0[home].0), at);
+            if home != here {
+                let [home, here] = [home, here].map(|f| &*self.lines.0[f].0);
+                // what is inside of a library is for that library alone
+                let is_hidden = t.is_private || !can_use(here, home);
+                if is_hidden || hides {
+                    let what = if is_hidden { plain(&t.name) } else { name.into() };
+                    return fail(only_for(&what, here, home), at);
+                }
             }
             let Some(next) = field.and_then(|f| self.things.get(&f.ty.as_ref()?.name)) else { break };
             t = next

@@ -39,7 +39,11 @@ pub fn do_what_it_says(f: &Files, keep_the_order: bool) -> Files {
         place
     };
     if keep_the_order && order.starts_with("also ") {
-        all[0].extend(quoted(order))
+        // at the end of the main file, or of the `main.jk` of a library
+        let (_, main) = order.rsplit_once(" at the end of ").unwrap();
+        let of = f.0.iter().position(|t| t.0 == main).filter(|_| main != "the main file").unwrap_or(0);
+        assert!(of > 0 || main == "the main file", "{message}");
+        all[of].extend(quoted(order))
     } else if keep_the_order {
         all[here].splice(place..place, quoted(order));
     }

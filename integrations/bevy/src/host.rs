@@ -20,7 +20,7 @@ pub struct Change {
     pub from: f32,
     pub to: f32,
 }
-/// What happened to a save. `ms` runs from the file being written to the change being in place.
+/// What happened to a save. `ms` runs from the file being written, or a link being changed, to the change being in place.
 #[derive(Message)]
 pub enum Saved {
     Live {

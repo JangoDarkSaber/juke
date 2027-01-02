@@ -14,9 +14,10 @@ Every program has a number of 64 bits. It is in the compiled code, and the runti
 | Another name that [the main file gives](../docs/specification.md#two-files-one-name) to an object | Every other name that a file gives to somebody from another file |
 | A name that means somebody else, also if the text is the same | Whether something is [private](../docs/specification.md#public-and-private), if every name still means who it did |
 | | Another spelling of the same number: `1` and `1.0`, or `100ms` and `0.1s` |
-| | The name of the file, the machine, the C compiler, and how it optimizes |
+| An object more in a library, or something else in whatever [counts](#what-counts-in-a-library) there | Anything about a part of a library that does not count |
+| | The name of the file or the library, the machine, the C compiler, and how it optimizes |
 
-Everything that the compiler reads counts, also if it makes no difference to the game. That is easier to rely on than a list of exceptions, which would have to stay right for ever. So a part that no object has counts as well: if a file that a game uses gets one more of them, the game has another number.
+Everything that the compiler reads in the files of a game counts, also if it makes no difference to the game. That is easier to rely on than a list of exceptions, which would have to stay right for ever. So a part that no object has counts as well: if a file that a game uses gets one more of them, the game has another number. There is one exception, for [libraries](#what-counts-in-a-library).
 
 **Order** always counts, because it often decides something: which objects act first, which of two `on touch` events comes first, and what is worked out first. The order of functions decides nothing, and counts all the same.
 
@@ -25,6 +26,36 @@ Everything that the compiler reads counts, also if it makes no difference to the
 - An edit that only changes comments, spaces or lines leaves the same program, and the hash of the world stays as it is.
 - The new text is compiled all the same, so messages name the lines as they are now.
 - Running tasks go over into the new code. It is the same program, so they go on at the same point and with everything that they remember, and messages about them name the new lines as well. After any other edit, a task ends in the code that it began with, and names the lines from there.
+
+## What counts in a library
+
+A [library](../docs/specification.md#libraries) is for several games, and none of them needs all of it. So from a library, only that is in the number which the game reaches:
+
+1. **Everything in the files of the game itself.** These are all files that are in no library. If somebody looks at a library by itself, it is the files of that library.
+2. **Every object of every library,** because a host can make one at any time.
+3. **Every part that somebody of these names,** and every part that one of those names, until there is nobody new. It counts wherever the name stands: as the type of a field, of a parameter or of what is in a list, in `all(Gem)`, in an event, or in front of brackets when a list gets a new one. It makes no difference whether that code can ever run.
+
+**Whoever counts does so as a whole,** with every field, tuning value, task and function. A function that nobody calls is in the number too. If it was not, a single new call could bring in everything that somebody has changed in there long before.
+
+**Nothing about the others can be noticed.** They are checked like everybody else, and that is all. The order of the game is settled with them, and then they are put behind everybody who counts:
+
+- They take no name away. `Health 2` is the second one among those who count.
+- If only they keep a list of `Coin`, then `Coin()` in the code of somebody who counts is still a call.
+- They are not in the C, apart from the lines that others have moved to because of them.
+- In a live edit, it is the same program, whatever has happened to them. Running tasks go over into the new code.
+
+**A line with `use` is not a part.** It brings in a file or a library, with its objects and its place in the order. So it can make another program also if it stands in a file in which nobody counts.
+
+**Who is who is another question.** Two things are asked about a program, and each of them has its own rule:
+
+| What is asked | What it goes by | Parts that the game does not reach |
+| --- | --- | --- |
+| Does a recording still fit? | What the game does, and the number stands for that | They do nothing, so they are left out |
+| Is this still the same object or part, after a [live edit](../docs/specification.md#who-is-who)? | Names, as long as nobody else can be meant | Somebody can be mixed up with them, so they are looked at |
+
+So a part can be left out of the number, and still be the reason why an edit is refused: if the folder of a library gets another name while there is a part of the same name somewhere else. This was decided on 1 January 2027, and is meant to stay. It only changes if there is a way to tell who is who that is more certain than a name. The other way round, the same number never means that a running game can go over to another program. Everybody in there has to be the same one as well.
+
+**No number has changed because of this.** A program without libraries has everything in its own files. So `VERSION` stays as it is. But if a file of a game becomes a library, the parts in it that nobody names do not count any more. If there are any, the game has another number from then on, and its old recordings do not fit. `tests/reached.rs` has all of this, also for random games, and `tests/libraries.rs` holds games with libraries against the same games without any.
 
 ## What it does not go by
 
@@ -43,9 +74,9 @@ Before there was this page, the number was made from the text that Rust prints f
 
 **None of it is in the number now, and nothing is lost:** all of it follows from the text, and from the rules of this version of Juke. Two programs that had different numbers before have different ones now, unless only their lines were different. `tests/identity.rs` checks that for thousands of small changes.
 
-**Files are not in it either.** A game that is divided into several files is still the same list of objects and parts. The number goes by their order, and not by the file they stand in, the names of the files, or who uses whom. `tests/files.rs` divides all games in the repository at random, and they keep their numbers.
+**Files are not in it either.** A game that is divided into several files is still the same list of objects and parts. The number goes by their order, and not by the file or the library they stand in, the names of these, or who uses whom. `tests/files.rs` divides all games in the repository at random, and they keep their numbers.
 
-**Two files can have the same name for something.** Here, everybody has a name that is there once, and that stands wherever somebody is meant. An object has the one that the host knows: its own, or the one that the main file gives it. After all objects, the parts get theirs, in the order of the game. A part has its own name if nobody has that yet. If somebody does, a space and a number follow, the first that is free from 2 on: `Health`, `Health 2`, `Health 3`. Nobody can write such a name. So the number tells two of them apart, and what a file calls them is not in it.
+**Two files can have the same name for something.** Here, everybody has a name that is there once, and that stands wherever somebody is meant. An object has the one that the host knows: its own, or the one that the main file gives it. After all objects, the parts that count get theirs, in the order of the game. A part has its own name if nobody has that yet. If somebody does, a space and a number follow, the first that is free from 2 on: `Health`, `Health 2`, `Health 3`. Nobody can write such a name. So the number tells two of them apart, and what a file calls them is not in it.
 
 **The word `private` is not in it.** As long as every name means who it did, it only decides which code compiles, and never what a game does. But whom a name means can depend on it. If `a.jk` and `b.jk` both have a `Health`, and `b.jk` hides its own, then `Health` in another file is the one in `a.jk`. If they change places in that, the same text means the other one, and that is another number: `Health 2` stands where `Health` was. It is the number that the program would have if that file had said which one it means. `tests/private.rs` hides names in real games and in random ones, and holds that against each other.
 

@@ -96,6 +96,7 @@ object Wolf {
 - **Files are looked for in the folder of the main file,** whoever names them: `use enemies/wolf` is `enemies/wolf.jk`. The names of files and folders have letters, digits and `_` in them and do not begin with a digit, and small and capital letters differ on every machine. A file that nobody names is not part of the game.
 - **The main file decides the order.** Whatever goes [by the order of the files](#10-time-and-order) goes through the main file from top to bottom, and through each file that it names at the place where it names it. What other files name changes nothing about that. Files that only others name come [after everything in the main file](#files-that-only-others-name).
 - **Two files can have the same name for something.** Whoever needs both [gives one of them another name](#two-files-one-name).
+- **Files that several games use are a [library](#libraries).**
 
 A game can be divided without changing it: if every name still means who it did and the order stays the same, it is the same program, with the same [number](#17-the-same-on-every-machine). A recorded game goes the same way. What a file calls others is only known in there, so a new file repeats the `use` lines that its things need, with [the same names](#two-files-one-name) behind `with`. For what has stayed in the old file, it uses that one as well. The order stays the same if the things that go into a file have been next to each other, and its `use` stands where they were. What is in one file stays together, so a file with things from different places changes the order.
 
@@ -108,6 +109,8 @@ The main file does not have to name every file. Those that it leaves out come af
 1. **The first round** has the files that are named in the files that the main file names. Juke looks through those in the order in which the main file names them, and through each of them from top to bottom.
 2. **The second round** has the files that are named in the files of the first round. Juke looks through these in the order of the first round, and again from top to bottom. So it goes on, round by round, until there is no new file.
 3. **A file is there once.** If the main file names it, its place is there, whoever else names it. Every other one has its place where it is named first in these rounds. Naming it again changes nothing, so files that use each other have a clear order too.
+
+In all of this, a [library](#libraries) is one file.
 
 | File | What it names, from top to bottom |
 | --- | --- |
@@ -228,6 +231,96 @@ If `garden.jk` said `plant.water = 5`, the game would not compile: `water is pri
 **The world outside needs a name for a private object as well.** If two objects would be called the same there, the main file gives one of them [another name](#two-files-one-name), also if that one is private: `use dungeon with Door as DungeonDoor`. Then this name is only for the world outside. Code cannot use it, not in the main file either, and the main file cannot call anything else that. No other file can give a private object another name, and nobody can give one to a private part.
 
 `private` is no reserved word. Wherever it does not stand in front of one of these names, it is a name itself, so a field can be called `private`.
+
+#### Libraries
+
+A **library** is a folder with files that several games can use. It is in the folder `libraries`, next to the main file of the game, and has a `main.jk` in it. That can also be a link to a folder somewhere else, so games can share one. Whoever needs it says `use library`:
+
+```juke
+// farm.jk
+use library weather
+
+object Pumpkin {
+    wet: Wet
+    size = 1
+
+    on update {
+        if wet.water > 3 {
+            size += 1
+            wet.dry()
+        }
+    }
+}
+```
+
+```juke
+// libraries/weather/main.jk
+use clouds
+
+object Weather {
+    sky: Sky
+
+    on update { sky.drift() }
+}
+part Wet {
+    water = 0
+    function dry() { water = 0 }
+}
+```
+
+```juke
+// libraries/weather/clouds.jk
+use main
+
+part Sky {
+    next = 5s
+    function drift() {
+        next -= dt
+        if next <= 0s {
+            next = 30s
+            make Cloud
+        }
+    }
+}
+object Cloud {
+    left = 10s
+    on update {
+        for each plant in all(Wet) { plant.water += dt / 1s }
+        left -= dt
+        if left <= 0s { destroy self }
+    }
+}
+```
+
+If `farm.jk` said `make Cloud`, the game would not compile: `Cloud is inside of the library weather, so only that library can use it`.
+
+- **From outside, a library is one file.** Whoever uses it can use what is public in its `main.jk`. What is in its other files is for the library alone, and for everybody else it is as if it were private there. So it can come [into the hands of others](#public-and-private) in the same ways, and that opens nothing either. `private` itself still ends at the file, also inside of a library.
+- **`use library weather` is always `libraries/weather/main.jk`,** whoever says it. A library is named with one word. With `with`, something in it gets another name as in every file: `use library weather with Wet as Damp`.
+- **In a library, paths begin in its own folder.** There, `use clouds` is the file next door, `use more/rain` is one in a folder of the library, and `use main` is its `main.jk`. Its files can use each other, as in a game.
+- **A library can use other libraries, and never a file of the game.** So nothing in the files of a game can change what a library means. Libraries cannot use each other in a circle, because those that need each other are one.
+- **What is in the folder `libraries` can only be used as a library.** `use libraries/weather/clouds` is an error, in a game and in a library. A game that keeps files of its own in a folder of that name has to give the folder another one.
+- **`library` is no reserved word.** It only means this with one more name behind it in the same line. So `use library` is the file `library.jk`, and `use library with Foo as Bar` is, too.
+
+**For the order, a library is one file as well.** Its place is where the main file of the game names it. If only others do, it is [behind everything in the main file](#files-that-only-others-name), and a library that several others need is there once. Inside of it, its `main.jk` decides in the same way: it goes from top to bottom, with each file that it names at that place, and then come those that only others in the library name. Where these files name other libraries, that counts in this order too. So nothing is ever between two objects of one library, and it can be divided without changing any game, as long as its own order stays.
+
+**The [world outside](#18-the-world-outside) hears of every object in a library,** also of those that are inside, and calls it by its own name. So no two can have the same one:
+
+| Who would be called the same | Who gives one of them another name |
+| --- | --- |
+| Two objects in one library, or an object inside and a public part in `main.jk` | The `main.jk` of that library, as in `use clouds with Cloud as RainCloud`. This is what everybody outside calls it from then on |
+| Two objects from different libraries, or one from a library and one of the game | The main file of the game, as in `use library weather with Cloud as RainCloud` |
+
+The main file of a game can name every object of a library like that. If code cannot use it, the name is only for the world outside, as for something [private](#public-and-private). No other file can do that. It does not work for parts that are inside, because the world outside never hears of parts.
+
+**A library can have more in it than a game needs.** Parts that the game does not reach are checked like everything else, but they [do not count](#17-the-same-on-every-machine). So a library can get new ones, and the recordings of its games still fit.
+
+**It can also be looked at by itself,** with `juke check libraries/weather/main.jk`. Then it finds the same other libraries as in a game. The folder decides that: a main file in `libraries/weather` is a file of this library, also if it is a small game that shows what the library can do. So do not keep a game in a folder that happens to be called `libraries`. It would be taken for a library, and would look for others next to itself.
+
+**If the folder is a link, it counts where the link is,** and not where it leads to. The library is called what the link is called, and the others that it uses are next to the link. So games that share `weather` can each have a `wind` of their own. Nothing that lies around the shared folder gets into a game. This is so for everybody who looks for files, also if somebody only looks at the library by itself.
+
+What counts then is the last library that the path names, if the path ends there. So `libraries/weather/clouds/../main.jk` is the same file of the same `weather`. Behind a link, `..` goes where the system goes. If that is out of the library, the file counts where it is.
+
+What Juke brings with it, such as `Body` and `Countdown`, is [known everywhere](#14-the-library), without `use`.
 
 ## 3. Types and units
 
@@ -740,7 +833,8 @@ New code can replace the old one between two ticks. It is checked first, and goe
 | --- | --- |
 | Other code | Everything that begins from now on uses it. Tasks that are running finish with the code that they began with |
 | Only other comments, spaces or blank lines | It is the same program. Everything goes on, running tasks too, and messages name the lines as they are now |
-| Something [is in another file now](#who-is-who), or a file has another name | The same, if the order has stayed. Messages name the files as they are now |
+| Something [is in another file now](#who-is-who), or a file or a library has another name | The same, if the order has stayed. Messages name the files as they are now |
+| A part of a library that the game [does not reach](#17-the-same-on-every-machine) is new, gone, or has something else in it | The same |
 | Something else is [private](#public-and-private) | The same, if every name still means who it did. If another file uses what is private now, the edit does not compile. If one file hides a name and another one shows it, the name can mean [somebody else](#who-is-who) from then on, and that is other code |
 | Another name that a file [gives](#two-files-one-name) to a part or an object | The same. But the world outside goes by the names that the main file gives to objects, so another one there is refused as long as one of them is in the level |
 | An object under a name that the world outside knew for another one | Refused |
@@ -762,6 +856,10 @@ An object or a part is the same one as before if it has the same name in the sam
 
 It can also move to another file, or its file can get another name. Then only its own name is left to go by, and that has to be certain: one had this name before, one has it now, and everything in it is as it was. Spaces and comments do not count. Neither does what another file calls somebody, or whether something is private. If something else has changed in it, the edit is refused. Save the move by itself first, and the change after that.
 
+The name of a file includes its folder. So if the folder of a library gets another name, everybody in there moves at once, and for each of them it has to be certain. The names of all files count for that, also those of parts that the game [does not reach](#17-the-same-on-every-machine). But nobody has to know who such a part itself is. Nothing in the world belongs to it, so it can move and change at the same time.
+
+**This is another question than whether a recording still fits.** A recording goes by what a game does. A part that the game does not reach does nothing, so it is not in the number of the program. Who is who goes by names, and somebody can be mixed up with a part that does nothing as well. So such a part can be the reason why a folder cannot get another name while the game runs, and still no recording ever depends on it.
+
 It can be taken out as well, and come back to the same file later. If nobody else has had its name since the game began, it is the same one. Otherwise everything in it has to be as it was, because another one could be in its place.
 
 The world outside can also hand over the whole game as one text without the name of a file. If another such text comes right after it, whoever is still in there is the same one. Otherwise, nobody can say where somebody in there comes from. It does not help if everything is as it was, because another one can look the same. So the own name has to do, and only if nobody else has had it since the game began. Whoever was in a file before is still known by that.
@@ -782,6 +880,10 @@ A world has a **hash**. Two worlds with the same hash go on in the same way, giv
 
 For the code, there is a **number** in it that every program has. The same program has the same number on every machine, with every compiler, and with every version of Juke that keeps its meaning. Everything that says something makes a difference to it: names, values and order. Comments, spaces, blank lines, and the line and the file in which something stands do not, and neither does a name that a file [gives to somebody else](#two-files-one-name), unless the main file gives it to an object. Whether something is [private](#public-and-private) does not either. But whom a name means does: if the same text means somebody else because of that, it is another program. [identity.md](../compiler/identity.md) says exactly what counts, and how the number is made.
 
+**From a library, only that counts which the game reaches.** In the files of the game itself, everything does. So does every object of a library, because the world outside can make one at any time. And so does every part that is named anywhere in something that counts: as a type, in a list, in the code of a function, or for all of them. Whoever counts does so with everything in there, also with a function that nobody calls. Other parts make no difference, whatever is in them and whatever they are called. Only [who is who](#who-is-who) in a live edit goes by their names too. A line with `use` is no part, so it still brings in what is in that file, and [can change the order](#files-that-only-others-name), wherever it stands.
+
+**So a file of a game can become a library and the number stays,** if `use library` stands where its `use` was. There is one exception: in the file, parts that nobody names have counted, and in the library they do not. Then the game has another number from there on, and its old recordings do not fit.
+
 ## 18. The world outside
 
 Juke runs inside of a host, such as an engine. The host hands over the text of all files, makes the first object, and lets the game run tick by tick. [juke.h](../c_api/include/juke.h) has everything that it can do.
@@ -796,15 +898,17 @@ The host hears of a step only when it is over. Juke never calls the host.
 
 A message names the line, and the file if the game has several: `Wolf.update stopped at line 9 of enemies/wolf.jk`.
 
+The files of a [library](#libraries) are handed over like all others, as `libraries/weather/main.jk` and `libraries/weather/clouds.jk`. Where a host keeps them is its own business, so several games can share them. Besides the main file, which comes first, it does not matter in which order the files are handed over. If the main file is itself in a library, it is called `libraries/weather/main.jk` as well, and the host looks for the others from the folder around `libraries`. It gets there by taking two names off the path. With `..` behind them, it would get to somewhere else if the library is a link. If there is a `..` in the path already, [the last library that it names](#libraries) is the one.
+
 From outside, an object has the name that [the main file](#two-files-one-name) has for it, and a value is named as in the code of its object: `health.left`, `body.place.x`. In a list of parts, every field has an array of its own: `offers.price`. It does not matter whether something is [private](#public-and-private). That is between files, and from outside, everything can be read, changed, tuned and made as if the word were not there.
 
 ## 19. Grammar
 
-`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `use`, `with`, `as`, `private`, `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. `private` and what it stands in front of are in the same line. After a dot or `use`, every word is only a name, as in `pause.start(1s)`.
+`LINE` is the end of a line. `SEP` is a comma, one or more ends of a line, or both. The words `use`, `library`, `with`, `as`, `private`, `on`, `each`, `to`, `at`, `list` and `of` only mean something in these places, and can be names elsewhere. `private` and what it stands in front of are in the same line. After a dot or `use`, every word is only a name, as in `pause.start(1s)`. After `use`, `library` is one as well, unless another name than `with` comes behind it in the same line.
 
 ```
 file       = { use | [ "private" ] ( object | part ) } .
-use        = "use" name { "/" name } [ "with" other { "," other } ] LINE .
+use        = "use" ( "library" name | name { "/" name } ) [ "with" other { "," other } ] LINE .
 other      = name "as" name .
 object     = "object" name "{" { member } "}" .
 part       = "part" name "{" { member } "}" .
@@ -853,4 +957,4 @@ The last thing in a block needs no `LINE` before `}`. Code can be nested 100 dee
 
 ## 20. What is not in the language
 
-So that nobody looks for it here: a word for what is public, fields that others can read and not change, names that only the files of one library know, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.
+So that nobody looks for it here: a word for what is public, fields that others can read and not change, versions of a library, a library inside of another one, a line that hands on what is in another file, calling C from Juke, a list or a part of a list as a parameter, lists that start with something in them, words for memory layout, threads, `raw` files with pointers, and text that is put together. [roadmap.md](roadmap.md) says which of these are planned.

@@ -220,15 +220,30 @@ unsafe fn look_through(files: Files, which: *mut usize, why: *mut VDiagnostic) -
 unsafe extern "C" fn juke_use_at(src: *const c_char, len: usize, i: usize, name: *mut c_char, room: usize) -> Status {
     safe(|| unsafe {
         let Some(s) = text(src, len) else { return Status::BadArgument };
-        match files::uses(s).get(i) {
-            Some(n) if n.len() < room && !name.is_null() => {
-                std::ptr::copy_nonoverlapping(n.as_ptr().cast(), name, n.len());
-                *name.add(n.len()) = 0;
-                Status::Ok
-            }
-            _ => Status::BadArgument,
-        }
+        one_of(files::uses(s), i, name, room)
     })
+}
+#[unsafe(no_mangle)]
+unsafe extern "C" fn juke_file_use_at(file: *const VFile, i: usize, name: *mut c_char, room: usize) -> Status {
+    safe(|| unsafe {
+        let Some(f) = file.as_ref() else { return Status::BadArgument };
+        let (Some(called), Some(s)) = (text(f.name, f.name_len), text(f.src, f.len)) else {
+            return Status::BadArgument;
+        };
+        one_of(files::uses_in(called, s), i, name, room)
+    })
+}
+unsafe fn one_of(names: Vec<String>, i: usize, name: *mut c_char, room: usize) -> Status {
+    match names.get(i) {
+        Some(n) if n.len() < room && !name.is_null() => {
+            unsafe {
+                std::ptr::copy_nonoverlapping(n.as_ptr().cast(), name, n.len());
+                *name.add(n.len()) = 0
+            }
+            Status::Ok
+        }
+        _ => Status::BadArgument,
+    }
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn juke_open(

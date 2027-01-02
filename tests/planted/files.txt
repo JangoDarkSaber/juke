@@ -2,13 +2,13 @@
 # run them.
 
 A file that the main file names has no place there, and comes last like all others
-compiler/files.rs, files::the_main_file_decides_who_acts_first
--            Top::Use(to, _) => tree.extend(rest[named(&to)].take().into_iter().flat_map(things)),
-+            Top::Use(to, _) => _ = named(&to),
+compiler/libraries.rs, files::the_main_file_decides_who_acts_first
+-            Has::Goes(to) => things.extend(rest.remove(&to).into_iter().flat_map(own)),
++            Has::Goes(_) => {}
 
 Files that only others name are left out
-compiler/files.rs, files::the_main_file_decides_who_acts_first
--    tree.extend(rest.into_iter().flatten().flat_map(things));
+compiler/libraries.rs, files::the_main_file_decides_who_acts_first
+-    things.extend(found.iter().filter_map(|f| rest.remove(f)).flat_map(own));
 +    drop(rest);
 
 Files that only others name follow depth-first: each one right behind whoever names it
@@ -17,24 +17,33 @@ compiler/files.rs, files::files_that_only_others_name_come_last_and_breadth_firs
 +                found.insert((read.len() + uses.len()).min(found.len()), j)
 
 A file has its place where it is named last
-compiler/files.rs, files::files_that_only_others_name_come_last_and_breadth_first
--            if !found.contains(&j) {
--                found.push(j)
--            }
-+            if !found[..=read.len()].contains(&j) {
-+                found.retain(|f| *f != j);
-+                found.push(j)
-+            }
+compiler/libraries.rs, files::files_that_only_others_name_come_last_and_breadth_first
+-            if let Has::Goes(to) = all[next][i]
+-                && seen.insert(to)
+-            {
+-                found.push(to);
++            if let Has::Goes(to) = all[next][i] {
++                if let Some(at) = found.iter().position(|f| *f == to) {
++                    if at <= next {
++                        continue;
++                    }
++                    found.remove(at);
++                    all.remove(at);
++                }
++                seen.insert(to);
++                found.push(to);
 
 Nobody hears in which file somebody is, and what to write
 compiler/names.rs, files::a_file_only_knows_what_it_names
+-            let why = match (knows.get(name), &there[..]) {
 -                (Some(Found::One(_)), _) => continue,
++            let why = match (knows.get(name), &there[..]) {
 +                (Some(Found::One(_)), _) | (None, _) => continue,
 
 An empty file is taken, although somebody is just saving it
 compiler/files.rs, files::mistakes_say_which_file_they_are_in
--        if i > 0 && all.all.is_empty() {
-+        if i > 0 && all.all.is_empty() && false {
+-        if i > 0 && all.is_empty() {
++        if i > 0 && all.is_empty() && false {
 
 Lines do not go on counting from file to file
 compiler/files.rs, files::a_divided_game_is_the_same_game

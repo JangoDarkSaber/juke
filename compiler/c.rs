@@ -1,7 +1,9 @@
 //! The intermediate form to C. Everything that knows about C is in here, in ../runtime and in toolchain.rs, so another
 //! backend can stand next to it without touching the language.
 use crate::facts;
+use crate::files::place;
 use crate::ir::*;
+use crate::libraries;
 use crate::room::with_room;
 use crate::shortcuts;
 use std::collections::{BTreeMap, BTreeSet};
@@ -102,8 +104,8 @@ const FEW: usize = 8;
 /// a link. If it is only about where a link leads to, there are no columns.
 type Reach = (Vec<(usize, usize)>, bool, bool);
 
-/// Writes the whole game as one C file. `file` is where a debugger finds the main file. The others are in its folder. If it is
-/// empty, they are called as the game calls them.
+/// Writes the whole game as one C file. `file` is where a debugger finds the main file, and the others are found from there. If it
+/// is empty, they are called as the game calls them.
 pub fn write(p: &Program, file: &str) -> String {
     with_room(|| whole(p, file))
 }
@@ -117,8 +119,14 @@ fn whole(p: &Program, file: &str) -> String {
     let own = p.lines.0.first().map_or("", |f| f.0.as_str());
     let main = Path::new([file, own, "game.jk"].into_iter().find(|f| !f.is_empty()).expect("a name"));
     let mut files = vec![(0, Quoted(&main.to_string_lossy()).to_string())];
+    // a main file that is in a library is not next to the others
+    let folder = match libraries::of(own) {
+        Some(_) if file.is_empty() => Default::default(),
+        Some(_) => place(main).0,
+        None => main.parent().unwrap_or(Path::new("")).into(),
+    };
     let others = p.lines.0.iter().skip(1);
-    files.extend(others.map(|f| (f.1, Quoted(&main.with_file_name(&f.0).to_string_lossy()).to_string())));
+    files.extend(others.map(|f| (f.1, Quoted(&folder.join(&f.0).to_string_lossy()).to_string())));
     let mut c = C {
         p,
         files,

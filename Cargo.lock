@@ -2990,6 +2990,7 @@ name = "juke_bevy"
 version = "0.1.0"
 dependencies = [
  "bevy",
+ "juke",
  "juke_c",
 ]
 

@@ -1,0 +1,224 @@
+# Mistakes with libraries. tests/planted.rs says how to read and to run them.
+
+Another name behind `use library` means a library that is called `with`
+compiler/syntax.rs, libraries::use_library_means_two_things
+-                Tok::Name(name) if &*name != "with" => {
++                Tok::Name(name) => {
+
+A path of a library is followed, and only the first word counts
+compiler/syntax.rs, libraries::use_library_means_two_things
+-                    if self.is("/") || self.is(".") {
++                    if self.is(".") {
+
+A path can lead into the folder of the libraries
+compiler/syntax.rs, libraries::no_path_leads_around_the_border
+-        if let Some(rest) = path.strip_prefix(FOLDER) {
++        if let Some(rest) = path.strip_prefix(FOLDER).filter(|_| false) {
+
+Paths in a library begin in the folder of the game
+compiler/libraries.rs, libraries::no_path_leads_around_the_border
+-        Some(name) if !path.starts_with(FOLDER) => format!("{FOLDER}{name}/{path}"),
++        Some(name) if name.is_empty() => format!("{FOLDER}{name}/{path}"),
+
+Two libraries can need each other
+compiler/files.rs, libraries::libraries_cannot_need_each_other
+-    libraries::no_circles(&read)?;
++    _ = libraries::no_circles(&read);
+
+Only two that need each other directly are a circle
+compiler/libraries.rs, libraries::libraries_cannot_need_each_other
+-        if last == here {
++        if last == here && way.len() < 3 {
+
+A name is proposed that would close a circle
+compiler/names.rs, libraries::libraries_cannot_need_each_other
+-                all.iter().copied().filter(is_open).partition(|i| goes_round(i).is_some());
++                all.iter().copied().filter(is_open).partition(|i| false && goes_round(i).is_some());
+
+A game can use what is in any file of a library
+compiler/libraries.rs, libraries::what_is_inside_of_a_library_stays_there
+-    of(from) == of(file) || opens(file).is_some()
++    of(from) == of(file) || of(file).is_some()
+
+A library can use the files of a game, if somebody else names them
+compiler/libraries.rs, libraries::what_is_inside_of_a_library_stays_there
+-    of(from) == of(file) || opens(file).is_some()
++    of(from) == of(file) || opens(file).is_some() || of(file).is_none()
+
+The border is only for names, and not for what code gets hold of in another way
+compiler/check/types.rs, libraries::what_is_inside_of_a_library_stays_there
+-                let is_hidden = t.is_private || !can_use(here, home);
++                let is_hidden = t.is_private;
+
+The same in random games
+compiler/check/types.rs, libraries::nobody_reaches_over_a_border
+-                let is_hidden = t.is_private || !can_use(here, home);
++                let is_hidden = t.is_private;
+
+The files of a library have their places one by one
+compiler/libraries.rs, libraries::a_library_has_one_place_in_the_order
+-        let is_one = self.library(f) != self.library(0);
++        let is_one = false;
+
+What a library says about others comes before what is in its files
+compiler/libraries.rs, libraries::a_game_with_libraries_is_what_the_specification_says
+-        let all = if is_one { breadth_first(f, &|f| self.alone(f)).1 } else { self.alone(f) };
++        let mut all = if is_one { breadth_first(f, &|f| self.alone(f)).1 } else { self.alone(f) };
++        all.reverse();
+
+Nobody looks whether a library tells its own objects apart
+compiler/names.rs, libraries::the_host_tells_everybody_apart
+-    nobody_shares_a_name_outside(&Game { read, home, tree, scopes: &scopes })?;
++    _ = nobody_shares_a_name_outside(&Game { read, home, tree, scopes: &scopes });
+
+An object inside can have the name of a part that everybody can use
+compiler/names.rs, libraries::the_host_tells_everybody_apart
+-    let is_open = |i: &usize| tree[*i].is_part && !tree[*i].is_private && opens(read[home[*i]].file).is_some();
++    let is_open = |i: &usize| false && !tree[*i].is_private && opens(read[home[*i]].file).is_some();
+
+An object inside cannot have the name of a part that only one file can use
+compiler/names.rs, libraries::the_host_tells_everybody_apart
+-    let is_open = |i: &usize| tree[*i].is_part && !tree[*i].is_private && opens(read[home[*i]].file).is_some();
++    let is_open = |i: &usize| tree[*i].is_part && opens(read[home[*i]].file).is_some();
+
+The host does not hear what the `main.jk` of a library calls its objects
+compiler/names.rs, libraries::the_host_tells_everybody_apart
+-        all.aliases[main].iter().filter(|a| is_ours(a.0)).for_each(|(i, called)| all.outside[*i] = called.clone())
++        all.aliases[main].iter().filter(|a| is_ours(a.0)).for_each(|(i, called)| _ = (i, called))
+
+The main file of a game cannot name what is inside of a library
+compiler/names/advice.rs, libraries::the_host_tells_everybody_apart
+-            if is_from_outside { f == 0 && of(file).is_none() } else { f == 0 || opens(file).is_some() };
++            if is_from_outside { false } else { f == 0 || opens(file).is_some() };
+
+Any file can name what is inside of a library for the host
+compiler/names/advice.rs, libraries::the_host_tells_everybody_apart
+-            if is_from_outside { f == 0 && of(file).is_none() } else { f == 0 || opens(file).is_some() };
++            if is_from_outside { true } else { f == 0 || opens(file).is_some() };
+
+A name for the host opens what is inside of a library
+compiler/names.rs, libraries::the_host_tells_everybody_apart
+-    let is_for_code = |i: usize| home[i] == f || !tree[i].is_private && can_use(r.file, read[home[i]].file);
++    let is_for_code = |i: usize| home[i] == f || !tree[i].is_private;
+
+A library by itself has to tell apart what comes from two others
+compiler/names.rs, libraries::the_host_tells_everybody_apart
+-    let is_for_a_game = |i: usize, o: usize| !is_game && of(read[0].file).is_some() && library(i) != library(o);
++    let is_for_a_game = |i: usize, o: usize| false && !is_game && library(i) != library(o);
+
+A game does not have to
+compiler/names.rs, libraries::the_host_tells_everybody_apart
+-    let is_for_a_game = |i: usize, o: usize| !is_game && of(read[0].file).is_some() && library(i) != library(o);
++    let is_for_a_game = |i: usize, o: usize| !is_game && library(i) != library(o);
+
+A name is proposed that somebody has from the `main.jk` of a library
+compiler/names/advice.rs, libraries::the_host_tells_everybody_apart
+-        let all = || scopes.ids.iter().map(|id| &id.name).chain(scopes.outside.iter().map(|o| &o.0));
++        let all = || scopes.ids.iter().map(|id| &id.name);
+
+Nobody hears that the host calls an object something else then
+compiler/names/advice.rs, libraries::the_host_tells_everybody_apart
+-            true if self.tree[stays].is_part => {
++            true if self.tree[who].is_part => {
+
+What changes in a library is to be put right in the main file of the game
+compiler/names/advice.rs, libraries::one_more_library_can_change_who_acts_first
+-        library.and_then(|l| main_of(self.read, l)).unwrap_or(0)
++        library.and_then(|l| main_of(self.read, l)).map_or(0, |_| 0)
+
+A library is proposed by the path of its file
+compiler/libraries.rs, libraries::one_more_library_can_change_who_acts_first
+-        Some(name) => format!("library {name}"),
++        Some(_) => path.into(),
+
+It is certain that old recordings do not fit, although only parts of libraries change places
+compiler/names/advice.rs, libraries::one_more_library_can_change_who_acts_first
+-        let fit = if can_count && !acts { "may not fit" } else { "do not fit" };
++        let fit = if false && can_count && !acts { "may not fit" } else { "do not fit" };
+
+A message proposes something for a main file before it is clear what the names in there mean
+compiler/names.rs, advice::nothing_else_changes_with_libraries_either
+-    every_name_is_clear(&Game { read, home, tree, scopes: &scopes })?;
+-    nobody_shares_a_name_outside(&Game { read, home, tree, scopes: &scopes })?;
++    nobody_shares_a_name_outside(&Game { read, home, tree, scopes: &scopes })?;
++    every_name_is_clear(&Game { read, home, tree, scopes: &scopes })?;
+
+A folder cannot get another name, and the message says to do one after the other
+compiler/names.rs, libraries::a_library_moves_only_if_it_is_certain_who_is_who
+-            all.find(is_unclear).map(|(w, _)| *w)
++            all.find(is_unclear).map(|(w, _)| *w).filter(|_| false)
+
+It says so as well if one after the other would do
+compiler/names.rs, names::a_second_one_of_the_same_name_can_come_in
+-                let had_it = before.get(name).is_some_and(|all| all.len() > 1) && past.last[**k].name == *name;
++                let had_it = past.last[**k].name == *name;
+
+Somebody looks at a library by itself, and it only finds what is next to it
+compiler/files.rs, command::a_library_can_be_checked_by_itself
+-    libraries.ends_with("libraries").then_some((libraries.parent()?.into(), name.into()))
++    libraries.ends_with("nowhere").then_some((libraries.parent()?.into(), name.into()))
+
+`..` stands behind a library, also if that is a link to somewhere else
+compiler/files.rs, command::a_library_can_be_a_link
+-        Some((root, library)) => (root, format!("{FOLDER}{library}/{name}")),
++        Some((_, library)) => (folder.join("../.."), format!("{FOLDER}{library}/{name}")),
+
+A link is taken for the folder that it leads to
+compiler/files.rs, command::a_library_can_be_a_link
+-    let way = absolute(here().join(folder)).unwrap_or_default();
++    let way = here().join(folder).canonicalize().unwrap_or_default();
+
+A message names the whole way to a file, and not the short one that somebody has written
+compiler/files.rs, command::a_library_can_be_checked_by_itself
+-    match named(folder).or_else(|| named(&way)).or_else(|| named(&last_named(&way)?)) {
++    match named(&way).or_else(|| named(&last_named(&way)?)) {
+
+Only what is written last can be a library, so nobody finds back to one
+compiler/files.rs, command::a_library_can_be_a_link
+-    match named(folder).or_else(|| named(&way)).or_else(|| named(&last_named(&way)?)) {
++    match named(folder).or_else(|| named(&way)) {
+
+`..` leads back to a folder that the way has been in, and it is called what the system calls it
+compiler/files.rs, command::a_library_can_be_a_link
+-            _ => match been.iter().rfind(|b| b.1 == is) {
++            _ => match been.iter().rfind(|_| false) {
+
+`..` takes away the name in front of it, also behind a link
+compiler/files.rs, command::a_library_can_be_a_link
+-            _ => match been.iter().rfind(|b| b.1 == is) {
++            _ => match been.iter().nth_back(1) {
+
+A library counts that is named on the way, wherever it ends
+compiler/files.rs, command::a_library_can_be_a_link
+-    let ends = been.into_iter().filter(|(name, is, _)| *is == end && named(name).is_some());
++    let ends = been.into_iter().filter(|(name, is, _)| (*is == end || true) && named(name).is_some());
+
+Where the system is counts more than what somebody has named
+compiler/files.rs, command::a_library_can_be_a_link
+-    ends.max_by_key(|(_, _, written)| *written > 1).map(|(name, ..)| name)
++    ends.last().map(|(name, ..)| name)
+
+The first library that is named on the way counts, and not the last
+compiler/files.rs, command::a_library_can_be_a_link
+-    ends.max_by_key(|(_, _, written)| *written > 1).map(|(name, ..)| name)
++    ends.min_by_key(|(_, _, written)| *written <= 1).map(|(name, ..)| name)
+
+Nobody asks the shell for the way, if somebody has gone through a link
+compiler/files.rs, command::a_library_can_be_a_link
+-    if is_here { shell } else { here }
++    if is_here && shell == here { shell } else { here }
+
+The shell is believed, whatever folder it speaks of
+compiler/files.rs, command::a_library_can_be_a_link
+-    if is_here { shell } else { here }
++    if is_here || shell.is_absolute() { shell } else { here }
+
+A debugger looks for all files of a library next to its main file
+compiler/c.rs, command::a_library_can_be_a_link
+-        Some(_) => place(main).0,
++        Some(_) => main.parent().unwrap_or(Path::new("")).to_path_buf(),
+
+A host that compiles by itself gives the files of a library other names
+compiler/c.rs, libraries::the_main_file_can_be_in_a_library
+-        Some(_) if file.is_empty() => Default::default(),
++        Some(_) if file.is_empty() => main.parent().unwrap_or(Path::new("")).into(),

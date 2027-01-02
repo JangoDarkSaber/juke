@@ -1,6 +1,6 @@
 //! The command `juke`: `juke check FILE` says what is wrong with a game, and `juke c FILE` prints the C that it becomes. FILE is
 //! its main file. The others are found from there.
-use juke::Files;
+use juke::{Files, files::place};
 use std::io::{ErrorKind, Write, stdout};
 use std::path::Path;
 use std::process::ExitCode;
@@ -29,8 +29,8 @@ fn main() -> ExitCode {
     let look = if what == "check" { juke::check::library } else { juke::check::check };
     let text = match look(&files) {
         Err(e) => {
-            // the others are in the folder of the main file
-            let of = if e.file == files.0[0].0 { file.into() } else { Path::new(file).with_file_name(&e.file) };
+            let (folder, main) = place(Path::new(file));
+            let of = if e.file == main { file.into() } else { folder.join(&e.file) };
             eprintln!("{}:{}:{}: {}", of.display(), e.at.line, e.at.col, e.message);
             return ExitCode::FAILURE;
         }

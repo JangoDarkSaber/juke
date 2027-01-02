@@ -108,3 +108,59 @@ A statement is said to be one line further up
 compiler/check/statements.rs, lines::messages_name_the_lines_as_they_are_now
 -        let line = s.at.line;
 +        let line = s.at.line - 1;
+
+Parts of a library that the game does not reach are in its number
+compiler/check.rs, reached::whoever_is_named_counts
+-        out: ir::Program { id: identity::id(&tree[..reached]), ..Default::default() },
++        out: ir::Program { id: identity::id(tree), ..Default::default() },
+
+They take a name away from somebody who counts
+compiler/names.rs, reached::nobody_else_takes_a_name_away
+-    let parts = |is: bool| (0..tree.len()).filter(move |i| tree[*i].is_part && reached[*i] == is);
++    let parts = |is: bool| (0..tree.len()).filter(move |i| tree[*i].is_part && (is || reached[*i]));
+
+They stay among those who count
+compiler/names.rs, reached::nobody_notices_who_is_not_reached
+-    scopes.order = [&first[..], &last].concat();
++    scopes.order = (0..tree.len()).collect();
++    _ = last;
+
+An object of a library only counts if somebody names it
+compiler/names/reached.rs, reached::whoever_is_named_counts
+-    let mut all: Vec<bool> = tree.iter().zip(home).map(|(t, f)| !t.is_part || is_own(*f)).collect();
++    let mut all: Vec<bool> = tree.iter().zip(home).map(|(_, f)| is_own(*f)).collect();
+
+A part in a file of the game only counts if somebody names it
+compiler/names/reached.rs, reached::whoever_is_named_counts
+-    let mut all: Vec<bool> = tree.iter().zip(home).map(|(t, f)| !t.is_part || is_own(*f)).collect();
++    let mut all: Vec<bool> = tree.iter().zip(home).map(|(t, f)| !t.is_part || *f > 99 && is_own(*f)).collect();
+
+Whoever is only named by a part does not count
+compiler/names/reached.rs, reached::whoever_is_named_counts
+-                next.push(*who)
++                _ = who
+
+A list in a part that nobody reaches makes a new part of a call
+compiler/names.rs, reached::a_call_stays_a_call
+-        let kept = if reached[i] { &kept_by_reached } else { &kept };
++        let kept = if reached[i] && false { &kept_by_reached } else { &kept };
+
+What the game does not reach is not checked
+compiler/check.rs, reached::what_nobody_reaches_is_checked_all_the_same
+-    for t in others.into_iter().chain(alone) {
++    for t in others.into_iter().chain(alone).filter(|t| crate::names::place(&t.name) < Some(reached)) {
+
+What it says is in the game
+compiler/check/expressions.rs, reached::nobody_notices_who_is_not_reached
+-            Ex::Text(t) => Got::new(Ty::Text, I::Text(if self.is_alone() { 0 } else { self.text(t) })),
++            Ex::Text(t) => Got::new(Ty::Text, I::Text(self.text(t))),
+
+A task comes to its end because of a part that the game does not reach
+compiler/names.rs, reached::what_runs_goes_on_if_something_else_changes
+-        let [(a, who), (b, others)] = [self, new].map(|n| (&n.all[..n.reached], n.who.get(..n.reached)));
++        let [(a, who), (b, others)] = [self, new].map(|n| (&n.all[..], n.who.get(..n.reached)));
+
+Such a part has to be the same one after a move
+compiler/names.rs, reached::what_runs_goes_on_if_something_else_changes
+-            let has_to_be = from.filter(|i| *i < self.reached && j < new.reached);
++            let has_to_be = from.filter(|i| *i < self.reached + 99 && j < new.reached + 99);
