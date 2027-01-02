@@ -14,6 +14,7 @@ use std::{
 mod divide;
 #[path = "../../../tests/linked/mod.rs"]
 mod linked;
+mod quiet;
 #[path = "../../../tests/shelf/mod.rs"]
 mod shelf;
 
