@@ -7,9 +7,12 @@ use std::{
     fs,
     io::{self, ErrorKind},
     path::{Path, PathBuf, absolute},
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
+/// For how long none of its files may have changed before a running game takes them in. This makes it unlikely that it gets half of a
+/// file, and does not rule it out. [Saving while the game runs](crate#saving-while-the-game-runs) says more.
+pub const QUIET: Duration = Duration::from_millis(50);
 /// The game's files, watched while the game runs.
 #[derive(Resource)]
 pub struct GameFile {
@@ -19,10 +22,15 @@ pub struct GameFile {
     /// The last look at them, and what the game has.
     seen: Look,
     taken: Look,
+    /// When a look last found something else than the one before.
+    changed: Instant,
     /// When everything was last as it was taken.
     same: SystemTime,
     #[doc(hidden)]
     pub while_reading: Option<WhileReading>,
+    /// For tests, which say what time it is.
+    #[doc(hidden)]
+    pub clock: Option<Instant>,
 }
 /// For tests, so that they can change something at exactly this moment. It is told the name of every file right after opening it, and
 /// nothing when all have been read.
@@ -44,7 +52,8 @@ impl GameFile {
     pub fn open_while(path: &Path, while_reading: Option<WhileReading>) -> (Self, Option<Vec<File>>) {
         let ((folder, main), same) = (place(path), SystemTime::now());
         let (path, seen) = (path.into(), Look { names: vec![main], stamps: vec![] });
-        let mut file = GameFile { path, folder, seen, taken: Look::default(), same, while_reading };
+        let (taken, changed) = (Look::default(), Instant::now());
+        let mut file = GameFile { path, folder, seen, taken, changed, same, while_reading, clock: None };
         // nothing runs yet. So if somebody is just changing something, all of it can be read again at once
         let all = (0..100).find_map(|_| file.read());
         if all.is_some() {
@@ -52,37 +61,43 @@ impl GameFile {
         }
         (file, all.filter(|a| !a.is_empty()))
     }
-    /// Report the files again on the next look, because what they held at the start could not be used.
+    /// Report the files again as if they were new, because what they held at the start could not be used.
     pub fn retry(mut self) -> Self {
         self.taken = Look::default();
         self
     }
-    /// All files, and since when they are new, once per save. Editors often write in two steps, so everything must look the same
-    /// twice running, and still when all of it has been read.
+    /// All files, and since when they are new, once per save: when nothing has changed for [`QUIET`], and everything is still the same
+    /// after all of it has been read. If the main file is there and cannot be read, there are none.
     pub fn new_files(&mut self) -> Option<(Vec<File>, SystemTime)> {
-        let is_settled = self.look();
-        if self.seen == self.taken {
+        self.look();
+        if self.is_taken() {
             self.same = SystemTime::now();
             return None;
         }
-        if !is_settled || self.seen.stamps.first()?.is_none() {
+        // an empty main file is one that somebody has only begun to write, however long that takes
+        let length = self.seen.stamps.first()?.as_ref()?.1;
+        if length == 0 || self.now() - self.changed < QUIET {
             return None;
         }
         let before = self.seen.clone();
         let all = self.read()?;
         if self.seen != before {
-            // other files belong to the game now, and those have to look the same twice as well
+            // either something has changed just now, or other files belong to the game, and nobody has watched those yet
+            self.changed = self.now();
             return None;
         }
         self.taken = before;
-        if all.first()?.1.is_empty() {
-            self.taken = Look::default();
-            return None;
-        }
         // if it is only a link that leads somewhere else now, all of them can be old
         Some((all, self.taken.stamps.iter().flatten().map(|s| s.0).max()?.max(self.same)))
     }
-    /// Looks at all of them, and says whether they are as they were the last time.
+    /// Whether the files are those that were handed over last.
+    pub(crate) fn is_taken(&self) -> bool {
+        self.seen == self.taken
+    }
+    fn now(&self) -> Instant {
+        self.clock.unwrap_or_else(Instant::now)
+    }
+    /// Looks at all of them, and says whether they are as they were the last time. If not, the wait begins anew.
     fn look(&mut self) -> bool {
         let before = std::mem::take(&mut self.seen.stamps);
         for (i, name) in self.seen.names.iter().enumerate() {
@@ -91,7 +106,11 @@ impl GameFile {
             let now = stamp::at(&self.folder.join(name));
             self.seen.stamps.push(now.filter(|_| was_there || is_there(&self.folder, name)))
         }
-        before == self.seen.stamps
+        let is_same = before == self.seen.stamps;
+        if !is_same {
+            self.changed = self.now()
+        }
+        is_same
     }
     /// Reads all files. It gives them back if every one of them is still the same after the last has been read. Otherwise, one can be
     /// from before a change and the next from after it, and nobody has ever written those two for each other.
