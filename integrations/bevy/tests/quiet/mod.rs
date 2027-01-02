@@ -38,7 +38,8 @@ fn taken(files: &mut GameFile, looks: &[Duration], steps: &[Step]) -> Vec<(Durat
 fn half_a_file_only_gets_in_after_a_long_pause() {
     let folder = folder("halves");
     let main = folder.join("nest.jk");
-    let [old, half, whole] = ["n = 1", "n = 2", "n = 2\n    m = 1"].map(|n| format!("object Nest {{\n    {n}\n}}\n"));
+    // each of them has another length. On some systems, two that come right after one another can have the same date
+    let [old, half, whole] = ["n = 10", "n = 2", "n = 2\n    m = 1"].map(|n| format!("object Nest {{\n    {n}\n}}\n"));
     let mut rng = divide::Rng(0x1f83_d9ab_fb41_bd6b);
     // with 0, every frame takes another time
     for fps in [10, 30, 60, 90, 144, 240, 1000, 0] {
